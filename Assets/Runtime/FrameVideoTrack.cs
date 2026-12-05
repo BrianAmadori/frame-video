@@ -10,8 +10,10 @@ namespace Brian.FrameVideo
     /// <remarks>
     /// When clips overlap, the later clip shows, with no crossfade.
     /// Between clips and after the last one, the surface keeps showing the last frame a clip showed:
-    /// the track never clears its surface.
-    /// While the track drives a surface, the surface neither plays nor shows its own video.
+    /// the track never clears its surface while its director's graph lives.
+    /// While the track drives a surface, the surface neither plays nor shows its own video, and a frame of its own video
+    /// that was showing goes. When the director stops or the track is bound elsewhere, the surface goes back to its own video.
+    /// A clip with no baked video does nothing.
     /// </remarks>
     [TrackColor(0.95f, 0.55f, 0.15f)]
     [TrackBindingType(typeof(FrameVideoSurface))]

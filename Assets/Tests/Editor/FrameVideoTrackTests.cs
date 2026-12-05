@@ -149,14 +149,21 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_BeforeItsFirstClip_KeepsTheSurfaceFromShowingItsOwnVideo()
         {
-            // The surface's own video would show its frame 0 on enable, if no track drove it.
+            // In the order of a running game: the surface is enabled and shows its own video, then the director evaluates
+            // before the track's first clip. The surface's own frame goes, rather than staying frozen while the track drives it.
             surface.video = twentyFrames;
-            AddClip(tenFrames, 1, 1);
-
-            EvaluateAt(0.5);
             surface.enabled = false;
             surface.enabled = true;
+            Assert.AreSame(twentyFrames, surface.showingVideo, "an undriven surface shows its own video on enable");
 
+            AddClip(tenFrames, 1, 1);
+            EvaluateAt(0.5);
+
+            Assert.IsNull(surface.showingVideo);
+
+            // A re-enable mid-shot doesn't bring the surface's own video back either.
+            surface.enabled = false;
+            surface.enabled = true;
             Assert.IsNull(surface.showingVideo);
 
             // Once the director stops, its graph is gone, nothing drives the surface, and it shows its own video again.
@@ -166,6 +173,76 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreSame(twentyFrames, surface.showingVideo);
             Assert.AreEqual(0, surface.showingFrame);
+        }
+
+        [Test]
+        public void Track_ReboundToAnotherSurface_LetsTheFirstShowItsOwnVideoAgain()
+        {
+            GameObject otherOwner = new GameObject("Other Surface");
+            FrameVideoSurface other = otherOwner.AddComponent<FrameVideoSurface>();
+
+            try
+            {
+                surface.video = twentyFrames;
+                AddClip(tenFrames, 0, 1);
+                EvaluateAt(0.55);
+                Assert.AreSame(tenFrames, surface.showingVideo);
+
+                // Rebound while the graph lives, the track drives the other surface, and the first one takes its own video back
+                // on its next update.
+                director.SetGenericBinding(track, other);
+                EvaluateAt(0.55);
+                InvokeLateUpdate(surface);
+
+                Assert.AreSame(tenFrames, other.showingVideo);
+                Assert.AreEqual(5, other.showingFrame);
+                Assert.AreSame(twentyFrames, surface.showingVideo);
+                Assert.AreEqual(0, surface.showingFrame);
+            }
+            finally
+            {
+                Object.DestroyImmediate(otherOwner);
+            }
+        }
+
+        [Test]
+        public void Track_UnbakedClipAfterABakedOne_KeepsTheLastBakedFrame()
+        {
+            FrameVideo unbaked = ScriptableObject.CreateInstance<FrameVideo>();
+
+            try
+            {
+                AddClip(tenFrames, 0, 1);
+                AddClip(unbaked, 1, 1);
+
+                EvaluateAt(0.55);
+                EvaluateAt(1.5);
+
+                Assert.AreSame(tenFrames, surface.showingVideo);
+                Assert.AreEqual(5, surface.showingFrame);
+            }
+            finally
+            {
+                Object.DestroyImmediate(unbaked);
+            }
+        }
+
+        [Test]
+        public void Track_ReversedLoopClip_StartsOnTheLastFrame()
+        {
+            // Mirrored by frame, clip time 0 of a 10-frame Loop video is frame 9, never frame 0.
+            tenFrames.wrap = FrameVideoWrap.Loop;
+            TimelineClip clip = AddClip(tenFrames, 0, 1);
+            ((FrameVideoClip)clip.asset).reverse = true;
+
+            EvaluateAt(0);
+
+            Assert.AreEqual(9, surface.showingFrame);
+        }
+
+        static void InvokeLateUpdate(FrameVideoSurface target)
+        {
+            typeof(FrameVideoSurface).GetMethod("LateUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(target, null);
         }
 
         TimelineClip AddClip(FrameVideo video, double start, double duration)

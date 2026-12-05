@@ -8,29 +8,44 @@ namespace Brian.FrameVideo
     /// </summary>
     sealed class FrameVideoMixer : PlayableBehaviour
     {
-        /// <summary>The surface this mixer last told that its graph drives it.</summary>
+        /// <summary>The surface this mixer told it drives, until a rebind, a cleared binding or the playable's destruction.</summary>
         FrameVideoSurface drivenSurface;
+
+        /// <summary>The graph the mixer named when it took <see cref="drivenSurface"/>.</summary>
+        PlayableGraph drivenGraph;
 
         public override void ProcessFrame(Playable playable, FrameData info, object playerData)
         {
             FrameVideoSurface surface = playerData as FrameVideoSurface;
-            if (surface == null)
-                return;
 
-            // The surface counts as driven for as long as this graph lives.
-            // Unity doesn't call OnPlayableDestroy when a director stops or is destroyed, so the surface checks the graph itself.
             if (surface != drivenSurface)
             {
-                surface.AddDriver(playable.GetGraph());
-                drivenSurface = surface;
+                Release();
+
+                if (surface != null)
+                {
+                    drivenGraph = playable.GetGraph();
+                    surface.AddDriver(drivenGraph);
+                    drivenSurface = surface;
+                }
             }
+
+            if (surface == null)
+                return;
 
             if (TryFindShownClip(playable, out FrameVideo video, out double time))
                 surface.Show(video, (float)time);
         }
 
+        public override void OnPlayableDestroy(Playable playable)
+        {
+            // Unity calls this in play mode, as when a shot is destroyed while its director plays. It doesn't when a graph
+            // that is only evaluated stops, such as a Timeline preview, so the surface also checks the graph's validity itself.
+            Release();
+        }
+
         /// <summary>
-        /// Finds the clip a track mixer shows now: the last input, by clip start, that plays and has a video.
+        /// Finds the clip a track mixer shows now: the last input, by clip start, that plays and has a baked video.
         /// Timeline sorts a track's clips by start before it connects them, so a later input is a later clip.
         /// </summary>
         /// <param name="mixer">The track's mixer playable.</param>
@@ -52,8 +67,9 @@ namespace Brian.FrameVideo
 
                 FrameVideoClipBehaviour clip = ((ScriptPlayable<FrameVideoClipBehaviour>)input).GetBehaviour();
 
-                // A clip with no video does nothing, as if it weren't there.
-                if (clip.video == null)
+                // A clip with no video, or one not baked yet, does nothing, as if it weren't there.
+                bool hasFrames = clip.video != null && clip.video.isBaked;
+                if (!hasFrames)
                     continue;
 
                 video = clip.video;
@@ -64,6 +80,14 @@ namespace Brian.FrameVideo
             video = null;
             time = 0;
             return false;
+        }
+
+        void Release()
+        {
+            if (drivenSurface != null)
+                drivenSurface.RemoveDriver(drivenGraph);
+
+            drivenSurface = null;
         }
     }
 }
