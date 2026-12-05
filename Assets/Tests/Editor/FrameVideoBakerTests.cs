@@ -33,10 +33,10 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_OpaqueFrame_KeepsOnlyTheBottomLeftBlockAndRebuildsItInPlace()
+        public void BakeImages_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
         {
-            // A 16x16 black frame with white only in its bottom-left 4x4 block bakes to BC1 with that one block stored.
-            string image = WriteImage("frame_0.png", 16, 16, Black, 0, 0, White);
+            // A 16x8 black frame (4x2 blocks) with white only in block 1 (x 4..7, bottom row) bakes to BC1 with that one block stored.
+            string image = WriteImage("frame_0.png", 16, 8, Black, 4, 0, 4, White);
             string streamPath = Path.Combine(folder, "Opaque.fvstream");
 
             bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
@@ -44,32 +44,17 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(isBaked);
             Assert.AreEqual(TextureFormat.DXT1, video.textureFormat);
 
-            Color32[] pixels = ReadBackFirstFrame(streamPath, out bool[] storedBlocks);
+            Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
 
-            bool[] expectedStored = new bool[16];
-            expectedStored[0] = true;
-            CollectionAssert.AreEqual(expectedStored, storedBlocks);
-
-            for (int y = 0; y < 16; y++)
-            {
-                for (int x = 0; x < 16; x++)
-                {
-                    bool isInContentBlock = x < 4 && y < 4;
-                    Color32 pixel = pixels[y * 16 + x];
-
-                    if (isInContentBlock)
-                        Assert.That(pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250, $"pixel ({x},{y}) is {pixel}, not white");
-                    else
-                        Assert.That(pixel.r <= 5 && pixel.g <= 5 && pixel.b <= 5, $"pixel ({x},{y}) is {pixel}, not black");
-                }
-            }
+            CollectionAssert.AreEqual(new[] { false, true, false, false, false, false, false, false }, storedBlocks);
+            AssertWhiteSquareOnBlack(pixels, header.width, 16, 8, 4, 0, 4);
         }
 
         [Test]
         public void BakeImages_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
         {
             // An 8x8 transparent frame with one opaque red block at the top right bakes to BC7 with only that block stored.
-            string image = WriteImage("frame_0.png", 8, 8, Transparent, 4, 4, Red);
+            string image = WriteImage("frame_0.png", 8, 8, Transparent, 4, 4, 4, Red);
             string streamPath = Path.Combine(folder, "Alpha.fvstream");
 
             bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
@@ -77,7 +62,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(isBaked);
             Assert.AreEqual(TextureFormat.BC7, video.textureFormat);
 
-            Color32[] pixels = ReadBackFirstFrame(streamPath, out bool[] storedBlocks);
+            Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader _, out bool[] storedBlocks);
 
             CollectionAssert.AreEqual(new[] { false, false, false, true }, storedBlocks);
 
@@ -96,7 +81,29 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        string WriteImage(string fileName, int width, int height, Color32 fill, int blockX, int blockY, Color32 blockColor)
+        [Test]
+        public void BakeImages_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
+        {
+            // A 6x6 black frame with a white 2x2 square at its top-right corner pads to 8x8, crops with UV 6/8 x 6/8,
+            // and reads back with the square where it was. The repeated edges fill block 3 with white, so only block 3 is stored.
+            string image = WriteImage("frame_0.png", 6, 6, Black, 4, 4, 2, White);
+            string streamPath = Path.Combine(folder, "Padded.fvstream");
+
+            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+
+            Assert.IsTrue(isBaked);
+
+            Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
+
+            Assert.AreEqual(8, header.width);
+            Assert.AreEqual(8, header.height);
+            Assert.AreEqual(0.75f, FrameVideoPadding.ContentUvSize(header.contentWidth, header.width));
+            Assert.AreEqual(0.75f, FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
+            CollectionAssert.AreEqual(new[] { false, false, false, true }, storedBlocks);
+            AssertWhiteSquareOnBlack(pixels, header.width, 6, 6, 4, 4, 2);
+        }
+
+        string WriteImage(string fileName, int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
         {
             Color32[] pixels = new Color32[width * height];
 
@@ -104,10 +111,10 @@ namespace Brian.FrameVideo.Tests
             {
                 for (int x = 0; x < width; x++)
                 {
-                    bool isInBlock = x >= blockX && x < blockX + 4 && y >= blockY && y < blockY + 4;
+                    bool isInSquare = x >= squareX && x < squareX + squareSize && y >= squareY && y < squareY + squareSize;
 
-                    if (isInBlock)
-                        pixels[y * width + x] = blockColor;
+                    if (isInSquare)
+                        pixels[y * width + x] = squareColor;
                     else
                         pixels[y * width + x] = fill;
                 }
@@ -123,9 +130,25 @@ namespace Brian.FrameVideo.Tests
             return path;
         }
 
-        static Color32[] ReadBackFirstFrame(string streamPath, out bool[] storedBlocks)
+        static void AssertWhiteSquareOnBlack(Color32[] pixels, int rowLength, int width, int height, int squareX, int squareY, int squareSize)
         {
-            FrameVideoStreamHeader header;
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    bool isInSquare = x >= squareX && x < squareX + squareSize && y >= squareY && y < squareY + squareSize;
+                    Color32 pixel = pixels[y * rowLength + x];
+
+                    if (isInSquare)
+                        Assert.That(pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250, $"pixel ({x},{y}) is {pixel}, not white");
+                    else
+                        Assert.That(pixel.r <= 5 && pixel.g <= 5 && pixel.b <= 5, $"pixel ({x},{y}) is {pixel}, not black");
+                }
+            }
+        }
+
+        static Color32[] ReadBackFirstFrame(string streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks)
+        {
             byte[] expanded;
 
             using (FileStream stream = File.OpenRead(streamPath))
