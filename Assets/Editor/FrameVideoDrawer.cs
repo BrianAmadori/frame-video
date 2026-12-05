@@ -1,0 +1,66 @@
+using System;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Draws a <see cref="FrameVideo"/> field, such as <see cref="FrameVideoSurface.video"/>, as an object field that also takes
+    /// a dropped video file or image folder. A drop reuses the frame video baked from that source,
+    /// or makes &lt;Source&gt;_FrameVideo.asset beside the source and bakes it, then assigns it.
+    /// </summary>
+    [CustomPropertyDrawer(typeof(FrameVideo))]
+    class FrameVideoDrawer : PropertyDrawer
+    {
+        public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
+        {
+            // The drop is handled first: the object field would turn a video clip or a folder away as the wrong type.
+            AcceptSourceDrop(position, property);
+            EditorGUI.ObjectField(position, property, typeof(FrameVideo), label);
+        }
+
+        static void AcceptSourceDrop(Rect position, SerializedProperty property)
+        {
+            Event current = Event.current;
+            bool isDragOverField = (current.type == EventType.DragUpdated || current.type == EventType.DragPerform) && position.Contains(current.mousePosition);
+            if (!isDragOverField)
+                return;
+
+            string sourcePath = FrameVideoSources.FindSource(DragAndDrop.objectReferences);
+            if (sourcePath == null)
+                return;
+
+            DragAndDrop.visualMode = DragAndDropVisualMode.Link;
+
+            if (current.type == EventType.DragPerform)
+            {
+                DragAndDrop.AcceptDrag();
+
+                // The bake shows a progress bar, so it runs after this GUI pass, on the same objects and field.
+                Object[] targets = property.serializedObject.targetObjects;
+                string propertyPath = property.propertyPath;
+                EditorApplication.delayCall += () => AssignFromSource(targets, propertyPath, sourcePath);
+            }
+
+            current.Use();
+        }
+
+        static void AssignFromSource(Object[] targets, string propertyPath, string sourcePath)
+        {
+            FrameVideo video = FrameVideoSources.FindOrCreate(sourcePath);
+
+            Object[] liveTargets = Array.FindAll(targets, target => target != null);
+            if (liveTargets.Length == 0)
+                return;
+
+            SerializedObject serializedObject = new SerializedObject(liveTargets);
+            SerializedProperty property = serializedObject.FindProperty(propertyPath);
+            if (property == null)
+                return;
+
+            property.objectReferenceValue = video;
+            serializedObject.ApplyModifiedProperties();
+        }
+    }
+}
