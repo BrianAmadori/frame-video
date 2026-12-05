@@ -58,9 +58,10 @@ namespace Brian.FrameVideo
 
         static void AddChange(string assetPath)
         {
-            string guid = AssetDatabase.AssetPathToGUID(assetPath);
-            if (!string.IsNullOrEmpty(guid))
-                ChangedGuids.Add(guid);
+            // Only a video file or a folder can be a source, so other imports never load the frame videos.
+            bool canBeSource = FrameVideoSources.IsVideoFile(assetPath) || AssetDatabase.IsValidFolder(assetPath);
+            if (canBeSource)
+                ChangedGuids.Add(AssetDatabase.AssetPathToGUID(assetPath));
 
             AddImageFolderChange(assetPath);
         }
@@ -101,28 +102,52 @@ namespace Brian.FrameVideo
                 Debug.Log($"Frame video '{toBake[i].name}' is a copy of another frame video, so it gets its own stream and bake.", toBake[i]);
             }
 
-            for (int i = 0; i < videos.Count; i++)
+            try
             {
-                FrameVideo video = videos[i];
-                bool needsBake = changedGuids.Contains(video.sourceGuid) && !toBake.Contains(video) && IsStale(video);
-
-                if (needsBake)
+                for (int i = 0; i < videos.Count; i++)
                 {
-                    Debug.Log($"Frame video '{video.name}' re-bakes: its source changed.", video);
-                    toBake.Add(video);
+                    FrameVideo video = videos[i];
+                    bool isCandidate = changedGuids.Contains(video.sourceGuid) && !toBake.Contains(video);
+                    if (!isCandidate)
+                        continue;
+
+                    try
+                    {
+                        if (IsStale(video))
+                        {
+                            Debug.Log($"Frame video '{video.name}' re-bakes: its source changed.", video);
+                            toBake.Add(video);
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        // One unreadable source doesn't stop the check of the others.
+                        Debug.LogException(exception, video);
+                    }
                 }
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
             }
 
             for (int i = 0; i < toBake.Count; i++)
             {
-                FrameVideoBaker.Bake(toBake[i], offersFfmpegInstall: false);
+                try
+                {
+                    FrameVideoBaker.Bake(toBake[i], offersFfmpegInstall: false);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception, toBake[i]);
+                }
             }
         }
 
         /// <summary>
         /// Returns the copies among frame videos that share a stream ID. In each group, a copy is a member with no stream file beside it,
         /// as Ctrl+D copies only the asset. When that doesn't tell them apart, the copies are the members imported in this batch.
-        /// When that doesn't either, the first member by path keeps the stream ID.
+        /// When that doesn't either, the member with the oldest stream file keeps the stream ID.
         /// </summary>
         static List<FrameVideo> FindDuplicates(List<FrameVideo> videos, HashSet<string> importedAssetPaths)
         {
@@ -159,30 +184,86 @@ namespace Brian.FrameVideo
                 bool isToldApartByImport = imported.Count > 0 && imported.Count < group.Count;
 
                 if (isToldApartByStream)
+                {
                     copies.AddRange(withoutStream);
+                }
                 else if (isToldApartByImport)
+                {
                     copies.AddRange(imported);
+                }
                 else
-                    copies.AddRange(group.GetRange(1, group.Count - 1));
+                {
+                    // A path order can't tell the original: "Ember_FrameVideo 1.asset" sorts before "Ember_FrameVideo.asset".
+                    List<FrameVideo> byStreamAge = new List<FrameVideo>(group);
+                    byStreamAge.Sort(CompareStreamAge);
+                    copies.AddRange(byStreamAge.GetRange(1, byStreamAge.Count - 1));
+                }
             }
 
             return copies;
         }
 
         /// <summary>
+        /// Orders frame videos oldest stream file first: by last write time, then by creation time,
+        /// since a Windows file copy keeps the last write time but gets a new creation time. A missing stream sorts last.
+        /// </summary>
+        static int CompareStreamAge(FrameVideo videoA, FrameVideo videoB)
+        {
+            FileInfo streamA = new FileInfo(videoA.streamPath);
+            FileInfo streamB = new FileInfo(videoB.streamPath);
+
+            int existenceOrder = streamB.Exists.CompareTo(streamA.Exists);
+            if (existenceOrder != 0)
+                return existenceOrder;
+
+            int writeOrder = streamA.LastWriteTimeUtc.CompareTo(streamB.LastWriteTimeUtc);
+            if (writeOrder != 0)
+                return writeOrder;
+
+            return streamA.CreationTimeUtc.CompareTo(streamB.CreationTimeUtc);
+        }
+
+        /// <summary>
         /// True when <paramref name="video"/>'s bake no longer matches its source and settings, or its stream file is missing.
         /// False when its source is gone, since there is nothing to bake from.
+        /// A stream written after every source file counts as up to date without reading the source,
+        /// so reimporting a whole project reads no video in full.
         /// </summary>
         static bool IsStale(FrameVideo video)
         {
-            List<string> sourceFiles = FrameVideoBaker.ListSourceFiles(AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
+            List<string> sourceFiles = FrameVideoBaker.ListSourceFiles(sourcePath);
             if (sourceFiles == null)
                 return false;
 
-            if (!File.Exists(video.streamPath))
+            FileInfo stream = new FileInfo(video.streamPath);
+            if (!stream.Exists)
                 return true;
 
-            return FrameVideoBaker.CombineBakeHash(video, FrameVideoBaker.ComputeSourceHash(sourceFiles)) != video.bakeHash;
+            // A folder's own write time changes when an image is added, removed or renamed, which the remaining images' times don't show.
+            DateTime newestSource = DateTime.MinValue;
+            if (AssetDatabase.IsValidFolder(sourcePath))
+                newestSource = Directory.GetLastWriteTimeUtc(FrameVideoSources.PhysicalPath(sourcePath));
+
+            for (int i = 0; i < sourceFiles.Count; i++)
+            {
+                DateTime written = File.GetLastWriteTimeUtc(sourceFiles[i]);
+                if (written > newestSource)
+                    newestSource = written;
+            }
+
+            bool isStreamNewest = stream.LastWriteTimeUtc > newestSource;
+
+            if (isStreamNewest)
+                return false;
+
+            string sourceHash = FrameVideoBaker.ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar("Checking frame video sources", video.name, progress));
+
+            // A canceled check leaves the bake as it is. The inspector still shows whether it is stale.
+            if (sourceHash == null)
+                return false;
+
+            return FrameVideoBaker.CombineBakeHash(video, sourceHash) != video.bakeHash;
         }
     }
 }
