@@ -10,17 +10,24 @@ namespace Brian.FrameVideo
     /// </summary>
     /// <remarks>
     /// Create the writer, call <see cref="WriteFrame"/> once per frame in order, then call <see cref="Finish"/>.
-    /// The stream must be seekable, because <see cref="Finish"/> goes back to fill in the frame table.
-    /// The writer leaves the stream open.
+    /// When the frame count is known up front, the frames go straight into the stream file, which must be seekable,
+    /// because <see cref="Finish"/> goes back to fill in the frame table.
+    /// When the frame count is known only at the end, as with a video ffmpeg decodes, the frames go into a separate frame data stream,
+    /// and <see cref="Finish"/> writes the header and then copies the frames after it.
+    /// The writer leaves every stream open.
     /// </remarks>
     public sealed class FrameVideoStreamWriter
     {
         readonly Stream stream;
+        readonly Stream frameData;
         readonly FrameVideoStreamHeader header;
-        int framesWritten;
+        readonly bool isFrameCountKnown;
+        readonly long frameDataBase;
+        readonly List<long> frameOffsets = new List<long>();
+        readonly List<int> frameSizes = new List<int>();
 
         /// <summary>
-        /// Starts a stream file on <paramref name="stream"/>.
+        /// Starts a stream file of <see cref="FrameVideoStreamHeader.frameCount"/> frames on <paramref name="stream"/>.
         /// </summary>
         /// <param name="stream">A writable, seekable stream, positioned at the file's start.</param>
         /// <param name="header">
@@ -29,23 +36,49 @@ namespace Brian.FrameVideo
         /// </param>
         public FrameVideoStreamWriter(Stream stream, FrameVideoStreamHeader header)
         {
-            bool hasEmptyBlock = header.emptyBlock != null && header.emptyBlock.Length == header.blockSize;
-            if (!hasEmptyBlock)
-                throw new ArgumentException($"The header's empty block must hold exactly {header.blockSize} bytes.", nameof(header));
+            CheckEmptyBlock(header);
 
             if (header.frameCount <= 0)
                 throw new ArgumentException("A stream needs at least one frame.", nameof(header));
 
             this.stream = stream;
             this.header = header;
+            frameData = stream;
+            isFrameCountKnown = true;
 
             header.version = FrameVideoStreamFormat.Version;
             header.frameOffsets = new long[header.frameCount];
             header.frameSizes = new int[header.frameCount];
             header.frameDataStart = FrameVideoStreamFormat.HeaderSize(header);
+            frameDataBase = header.frameDataStart;
 
             WriteHeader();
         }
+
+        /// <summary>
+        /// Starts a stream file on <paramref name="stream"/> whose frame count is known only once every frame is written.
+        /// </summary>
+        /// <param name="stream">A writable stream, positioned at the file's start. <see cref="Finish"/> writes all of the file.</param>
+        /// <param name="frameData">A writable, readable, seekable scratch stream, empty and positioned at its start, which holds the frames until <see cref="Finish"/>.</param>
+        /// <param name="header">
+        /// Every header field but the frame count and the frame table. The writer fills <see cref="FrameVideoStreamHeader.frameCount"/>,
+        /// <see cref="FrameVideoStreamHeader.frameOffsets"/>, <see cref="FrameVideoStreamHeader.frameSizes"/> and <see cref="FrameVideoStreamHeader.frameDataStart"/>.
+        /// </param>
+        public FrameVideoStreamWriter(Stream stream, Stream frameData, FrameVideoStreamHeader header)
+        {
+            CheckEmptyBlock(header);
+
+            this.stream = stream;
+            this.frameData = frameData;
+            this.header = header;
+            isFrameCountKnown = false;
+            frameDataBase = 0;
+
+            header.version = FrameVideoStreamFormat.Version;
+        }
+
+        /// <summary>The number of frames written so far.</summary>
+        public int framesWritten => frameOffsets.Count;
 
         /// <summary>
         /// Writes the next frame: its block map, then the blocks <paramref name="storedBlocks"/> marks as stored.
@@ -57,7 +90,8 @@ namespace Brian.FrameVideo
             int blockCount = header.blockCount;
             int blockSize = header.blockSize;
 
-            if (framesWritten >= header.frameCount)
+            bool isTooManyFrames = isFrameCountKnown && framesWritten >= header.frameCount;
+            if (isTooManyFrames)
                 throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, and all of them are written.");
 
             if (storedBlocks.Count != blockCount)
@@ -66,21 +100,20 @@ namespace Brian.FrameVideo
             if (compressedFrame.Length < blockCount * blockSize)
                 throw new ArgumentException($"A compressed frame needs {blockCount * blockSize} bytes, but got {compressedFrame.Length}.", nameof(compressedFrame));
 
-            long frameStart = stream.Position;
-            int size = FrameVideoBlockMap.Write(storedBlocks, stream);
+            long frameStart = frameData.Position;
+            int size = FrameVideoBlockMap.Write(storedBlocks, frameData);
 
             for (int i = 0; i < blockCount; i++)
             {
                 if (!storedBlocks[i])
                     continue;
 
-                stream.Write(compressedFrame, i * blockSize, blockSize);
+                frameData.Write(compressedFrame, i * blockSize, blockSize);
                 size += blockSize;
             }
 
-            header.frameOffsets[framesWritten] = frameStart - header.frameDataStart;
-            header.frameSizes[framesWritten] = size;
-            framesWritten++;
+            frameOffsets.Add(frameStart - frameDataBase);
+            frameSizes.Add(size);
         }
 
         /// <summary>
@@ -88,16 +121,42 @@ namespace Brian.FrameVideo
         /// </summary>
         public void Finish()
         {
-            if (framesWritten != header.frameCount)
-                throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, but {framesWritten} were written.");
+            if (isFrameCountKnown)
+            {
+                if (framesWritten != header.frameCount)
+                    throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, but {framesWritten} were written.");
 
-            long end = stream.Position;
+                long end = stream.Position;
 
-            stream.Position = 0;
+                frameOffsets.CopyTo(header.frameOffsets);
+                frameSizes.CopyTo(header.frameSizes);
+                stream.Position = 0;
+                WriteHeader();
+
+                stream.Position = end;
+                stream.Flush();
+                return;
+            }
+
+            if (framesWritten == 0)
+                throw new InvalidOperationException("A stream needs at least one frame, but none were written.");
+
+            header.frameCount = framesWritten;
+            header.frameOffsets = frameOffsets.ToArray();
+            header.frameSizes = frameSizes.ToArray();
+            header.frameDataStart = FrameVideoStreamFormat.HeaderSize(header);
             WriteHeader();
 
-            stream.Position = end;
+            frameData.Position = 0;
+            frameData.CopyTo(stream);
             stream.Flush();
+        }
+
+        static void CheckEmptyBlock(FrameVideoStreamHeader header)
+        {
+            bool hasEmptyBlock = header.emptyBlock != null && header.emptyBlock.Length == header.blockSize;
+            if (!hasEmptyBlock)
+                throw new ArgumentException($"The header's empty block must hold exactly {header.blockSize} bytes.", nameof(header));
         }
 
         void WriteHeader()

@@ -71,6 +71,61 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
+        [Test]
+        public void WriteWithFrameCountFoundAtTheEnd_GivesTheSameFileAsAKnownFrameCount()
+        {
+            // The same 3 frames (1111, 0000, 1001) written with no frame count up front give the same bytes, with a frame count of 3.
+            bool[][] storedBlocks =
+            {
+                new[] { true, true, true, true },
+                new[] { false, false, false, false },
+                new[] { true, false, false, true },
+            };
+            FrameVideoStreamHeader known = EightByEightHeader();
+            known.frameCount = 3;
+            FrameVideoStreamHeader unknown = EightByEightHeader();
+
+            using (MemoryStream knownStream = new MemoryStream())
+            {
+                using (MemoryStream unknownStream = new MemoryStream())
+                {
+                    using (MemoryStream frameData = new MemoryStream())
+                    {
+                        FrameVideoStreamWriter knownWriter = new FrameVideoStreamWriter(knownStream, known);
+                        FrameVideoStreamWriter unknownWriter = new FrameVideoStreamWriter(unknownStream, frameData, unknown);
+
+                        for (int frame = 0; frame < 3; frame++)
+                        {
+                            knownWriter.WriteFrame(storedBlocks[frame], CompressedFrame(frame));
+                            unknownWriter.WriteFrame(storedBlocks[frame], CompressedFrame(frame));
+                        }
+
+                        knownWriter.Finish();
+                        unknownWriter.Finish();
+
+                        Assert.AreEqual(3, unknown.frameCount);
+                        CollectionAssert.AreEqual(new long[] { 0, 34, 35 }, unknown.frameOffsets);
+                        CollectionAssert.AreEqual(knownStream.ToArray(), unknownStream.ToArray());
+                    }
+                }
+            }
+        }
+
+        static FrameVideoStreamHeader EightByEightHeader()
+        {
+            return new FrameVideoStreamHeader
+            {
+                width = 8,
+                height = 8,
+                contentWidth = 8,
+                contentHeight = 8,
+                framesPerSecond = 30,
+                textureFormat = Bc1TextureFormat,
+                blockSize = 8,
+                emptyBlock = new byte[8],
+            };
+        }
+
         static byte[] CompressedFrame(int frame)
         {
             byte[] bytes = new byte[32];
