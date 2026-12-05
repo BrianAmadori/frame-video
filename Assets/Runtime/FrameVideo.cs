@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 #if UNITY_EDITOR
 using System.IO;
@@ -79,6 +80,10 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>A stream file path that replaces <see cref="streamPath"/>, so tests can read a stream baked outside the project.</summary>
+        [NonSerialized]
+        internal string streamPathOverride;
+
         /// <summary>True once a bake has written frames for this video.</summary>
         public bool isBaked => frameCount > 0 && framesPerSecond > 0;
 
@@ -99,6 +104,9 @@ namespace Brian.FrameVideo
         {
             get
             {
+                if (streamPathOverride != null)
+                    return streamPathOverride;
+
 #if UNITY_EDITOR
                 string assetPath = streamAssetPath;
                 if (assetPath == null)

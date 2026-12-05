@@ -1,0 +1,140 @@
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Timeline;
+using UnityEditor.Timeline.Actions;
+using UnityEngine.Timeline;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Adds a clip to the selected Frame Video tracks from a video file, at the playhead.
+    /// It reuses the frame video baked from that file, or makes one beside it and bakes it.
+    /// Timeline accepts a dropped frame video by itself, but not a dropped video file or folder, so the track's menu offers these.
+    /// </summary>
+    [MenuEntry("Add Frame Video From Video File...")]
+    class AddFrameVideoFromVideoFile : TrackAction
+    {
+        public override ActionValidity Validate(IEnumerable<TrackAsset> tracks)
+        {
+            return FrameVideoTrackClips.Validate(tracks);
+        }
+
+        public override bool Execute(IEnumerable<TrackAsset> tracks)
+        {
+            string fullPath = EditorUtility.OpenFilePanel("Video file for the Frame Video clip", "Assets", "");
+            if (string.IsNullOrEmpty(fullPath))
+                return false;
+
+            string sourcePath = FrameVideoTrackClips.ProjectPathOf(fullPath);
+            if (!FrameVideoSources.IsVideoFile(sourcePath))
+            {
+                EditorUtility.DisplayDialog("Frame Video", $"{fullPath} isn't a video file inside this project's Assets folder.", "OK");
+                return false;
+            }
+
+            return FrameVideoTrackClips.AddFromSource(tracks, sourcePath);
+        }
+    }
+
+    /// <summary>
+    /// Adds a clip to the selected Frame Video tracks from a folder of images, at the playhead.
+    /// It reuses the frame video baked from that folder, or makes one beside it and bakes it.
+    /// </summary>
+    [MenuEntry("Add Frame Video From Image Folder...")]
+    class AddFrameVideoFromImageFolder : TrackAction
+    {
+        public override ActionValidity Validate(IEnumerable<TrackAsset> tracks)
+        {
+            return FrameVideoTrackClips.Validate(tracks);
+        }
+
+        public override bool Execute(IEnumerable<TrackAsset> tracks)
+        {
+            string fullPath = EditorUtility.OpenFolderPanel("Image folder for the Frame Video clip", "Assets", "");
+            if (string.IsNullOrEmpty(fullPath))
+                return false;
+
+            string sourcePath = FrameVideoTrackClips.ProjectPathOf(fullPath);
+            if (!FrameVideoSources.IsImageFolder(sourcePath))
+            {
+                EditorUtility.DisplayDialog("Frame Video", $"{fullPath} isn't a folder of PNG or JPG images inside this project's Assets folder.", "OK");
+                return false;
+            }
+
+            return FrameVideoTrackClips.AddFromSource(tracks, sourcePath);
+        }
+    }
+
+    /// <summary>
+    /// Makes <see cref="FrameVideoClip"/>s on Frame Video tracks.
+    /// </summary>
+    public static class FrameVideoTrackClips
+    {
+        /// <summary>
+        /// Adds a clip that shows <paramref name="video"/> to <paramref name="track"/>, starting at <paramref name="start"/> seconds,
+        /// named after the video and as long as it. A clip whose video isn't baked keeps Timeline's default length.
+        /// The creation is one undo step.
+        /// </summary>
+        public static TimelineClip AddClip(FrameVideoTrack track, FrameVideo video, double start)
+        {
+            TimelineClip clip = track.CreateClip<FrameVideoClip>();
+            FrameVideoClip asset = (FrameVideoClip)clip.asset;
+
+            asset.video = video;
+            clip.displayName = video.name;
+            clip.start = start;
+
+            if (video.isBaked)
+                clip.duration = video.length;
+
+            return clip;
+        }
+
+        internal static ActionValidity Validate(IEnumerable<TrackAsset> tracks)
+        {
+            bool isAllFrameVideoTracks = tracks.Any() && tracks.All(track => track is FrameVideoTrack);
+            if (!isAllFrameVideoTracks)
+                return ActionValidity.NotApplicable;
+
+            if (tracks.Any(track => track.lockedInHierarchy))
+                return ActionValidity.Invalid;
+
+            return ActionValidity.Valid;
+        }
+
+        /// <summary>Returns the project path, such as Assets/Videos/Embers.mp4, of a full file system path, or an empty string outside the project.</summary>
+        internal static string ProjectPathOf(string fullPath)
+        {
+            return FileUtil.GetProjectRelativePath(fullPath.Replace('\\', '/'));
+        }
+
+        /// <summary>
+        /// Adds a clip of the frame video baked from <paramref name="sourcePath"/> to each Frame Video track at the playhead,
+        /// making and baking the frame video first when there is none.
+        /// </summary>
+        internal static bool AddFromSource(IEnumerable<TrackAsset> tracks, string sourcePath)
+        {
+            FrameVideo video = FrameVideoSources.FindOrCreate(sourcePath);
+            double start = PlayheadTime(tracks);
+
+            foreach (TrackAsset track in tracks)
+            {
+                if (track is FrameVideoTrack frameVideoTrack)
+                    AddClip(frameVideoTrack, video, start);
+            }
+
+            TimelineEditor.Refresh(RefreshReason.ContentsAddedOrRemoved);
+            return true;
+        }
+
+        /// <summary>The time of the Timeline window's playhead, or the end of the tracks' clips when no director plays the timeline.</summary>
+        static double PlayheadTime(IEnumerable<TrackAsset> tracks)
+        {
+            if (TimelineEditor.inspectedDirector != null)
+                return TimelineEditor.inspectedDirector.time;
+
+            return tracks.Max(track => track.end);
+        }
+    }
+}

@@ -3,7 +3,8 @@
     "rootNamespace": "Brian.FrameVideo",
     "references": [
         "Brian.FrameVideo.Core",
-        "UnityEngine.UI"
+        "UnityEngine.UI",
+        "Unity.Timeline"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

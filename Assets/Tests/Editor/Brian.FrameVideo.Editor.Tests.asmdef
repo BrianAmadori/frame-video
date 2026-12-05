@@ -6,7 +6,8 @@
         "Brian.FrameVideo.Core",
         "Brian.FrameVideo.Editor",
         "UnityEngine.TestRunner",
-        "UnityEditor.TestRunner"
+        "UnityEditor.TestRunner",
+        "Unity.Timeline"
     ],
     "includePlatforms": [
         "Editor"

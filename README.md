@@ -24,6 +24,21 @@ Frame Video sits between the two:
 
 Changing the source or a bake setting bakes again automatically.
 
+## Playing backward
+
+Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: *Play On Enable* then plays from the video's end back to frame 0, where *Wrap* holds or loops. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that weren't read in time.
+
+## Timeline
+
+A *Frame Video* track binds to a *Frame Video Surface*. Drop a frame video asset on the track, or on empty space in the Timeline window, and Timeline makes a clip as long as the video. The clip's speed multiplier and clip-in offset pick which frame shows at each time, and scrubbing shows the exact frame.
+
+Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video baked from that source, or a new one made and baked beside it.
+
+- A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
+- When clips overlap, the later one shows, with no crossfade.
+- Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it while the director's graph lives. A clip whose frame video isn't baked does nothing.
+- While a timeline drives the surface, the surface doesn't play or show its own video, before the first clip included. When the director stops or the track is bound to another surface, the surface goes back to its own video.
+
 ## How the format works
 
 The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake compresses each whole frame, then keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
