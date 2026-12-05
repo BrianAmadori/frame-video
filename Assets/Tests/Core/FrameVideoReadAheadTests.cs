@@ -78,28 +78,42 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(new[] { 10, 11, 12, 13 }, framesToDrop);
         }
 
-        [TestCase(5, 4, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Backward)]
-        [TestCase(9, 0, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
-        [TestCase(0, 9, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Backward)]
-        [TestCase(4, 4, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Backward)]
-        [TestCase(4, 6, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
+        [TestCase(58, 0, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
+        [TestCase(59, 0, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
+        [TestCase(1, 59, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Backward)]
+        [TestCase(0, 59, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Backward)]
+        [TestCase(20, 20, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Backward)]
         [TestCase(-1, 7, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
-        public void DirectionOf_LoopOfTenFrames_FollowsTheStepAndTheWrap(int previousFrame, int frame, int previousDirection, int expectedDirection)
+        public void DirectionOf_LoopOfSixtyFrames_TakesTheShorterWayRound(int previousFrame, int frame, int previousDirection, int expectedDirection)
         {
-            // From 9 to 0 is a loop going forward, from 0 to 9 one going backward. The same frame keeps the direction,
-            // and the first frame shown (no previous one) plays forward.
-            int direction = FrameVideoReadAhead.DirectionOf(previousFrame, frame, 10, FrameVideoWrap.Loop, previousDirection);
+            // 58 to 0 is 2 frames forward across the wrap, 59 to 0 is 1; 1 to 59 is 2 back, 0 to 59 is 1 back.
+            // The same frame keeps the direction, and the first frame shown (no previous one) plays forward.
+            int direction = FrameVideoReadAhead.DirectionOf(previousFrame, frame, 60, FrameVideoWrap.Loop, ReadAheadCount, previousDirection);
+
+            Assert.AreEqual(expectedDirection, direction);
+        }
+
+        [TestCase(191, 0, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Forward)]
+        [TestCase(10, 13, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Forward)]
+        [TestCase(10, 6, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Forward)]
+        [TestCase(10, 6, FrameVideoReadAhead.Backward, FrameVideoReadAhead.Backward)]
+        [TestCase(10, 8, FrameVideoReadAhead.Forward, FrameVideoReadAhead.Backward)]
+        public void DirectionOf_HoldOfHundredNinetyTwoFrames_KeepsTheDirectionOnASeek(int previousFrame, int frame, int previousDirection, int expectedDirection)
+        {
+            // Restarting from 191 to 0 is a seek, and so is 10 to 6 (4 frames, more than the 3 read ahead): both keep the direction.
+            // 10 to 13 is 3 forward, within the read-ahead; 10 to 8 is 2 back.
+            int direction = FrameVideoReadAhead.DirectionOf(previousFrame, frame, 192, FrameVideoWrap.Hold, ReadAheadCount, previousDirection);
 
             Assert.AreEqual(expectedDirection, direction);
         }
 
         [Test]
-        public void DirectionOf_HoldFromTheLastFrameToTheFirst_PlaysBackward()
+        public void DirectionOf_LoopOfTwoFrames_FromFirstToSecond_PlaysForward()
         {
-            // Only a Loop video wraps, so a Hold video jumping from 9 to 0 went back.
-            int direction = FrameVideoReadAhead.DirectionOf(9, 0, 10, FrameVideoWrap.Hold, FrameVideoReadAhead.Forward);
+            // The step 1 is no longer than half the loop (2 / 2 = 1), so it stays forward.
+            int direction = FrameVideoReadAhead.DirectionOf(0, 1, 2, FrameVideoWrap.Loop, ReadAheadCount, FrameVideoReadAhead.Backward);
 
-            Assert.AreEqual(FrameVideoReadAhead.Backward, direction);
+            Assert.AreEqual(FrameVideoReadAhead.Forward, direction);
         }
     }
 }

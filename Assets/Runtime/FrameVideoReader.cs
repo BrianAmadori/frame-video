@@ -104,7 +104,7 @@ namespace Brian.FrameVideo
             int frameCount = headerValue.frameCount;
             frame = Mathf.Clamp(frame, 0, frameCount - 1);
 
-            direction = FrameVideoReadAhead.DirectionOf(lastFrame, frame, frameCount, video.wrap, direction);
+            direction = FrameVideoReadAhead.DirectionOf(lastFrame, frame, frameCount, video.wrap, ReadAheadCount, direction);
             lastFrame = frame;
 
             Slot shown;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Brian.FrameVideo
@@ -51,34 +52,37 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the direction a video plays in, from the frame shown before and the frame to show now:
-        /// <see cref="Forward"/> or <see cref="Backward"/>. The rules, in order:
-        /// the first frame shown plays forward; the same frame again keeps <paramref name="previousDirection"/>;
-        /// a Loop video going from its last frame to frame 0 plays forward, and from frame 0 to its last frame backward;
-        /// otherwise a lower frame plays backward and a higher one forward.
+        /// <see cref="Forward"/> or <see cref="Backward"/>.
+        /// The step between the two frames decides it. On a Loop video, the step is the shorter way round,
+        /// so going from 58 to 0 on a 60-frame loop is 2 frames forward.
+        /// The same frame, and a seek (a step longer than <paramref name="readAheadCount"/>, such as restarting a Hold video),
+        /// keep <paramref name="previousDirection"/>. The first frame shown plays forward.
         /// </summary>
         /// <param name="previousFrame">The frame shown before, or -1 when none was.</param>
         /// <param name="frame">The frame to show now.</param>
         /// <param name="frameCount">The video's number of frames.</param>
         /// <param name="wrap">What the video shows past its ends.</param>
+        /// <param name="readAheadCount">How many frames the reader reads ahead. A longer step is a seek.</param>
         /// <param name="previousDirection">The direction the video played in before.</param>
-        public static int DirectionOf(int previousFrame, int frame, int frameCount, FrameVideoWrap wrap, int previousDirection)
+        public static int DirectionOf(int previousFrame, int frame, int frameCount, FrameVideoWrap wrap, int readAheadCount, int previousDirection)
         {
             if (previousFrame < 0)
                 return Forward;
 
-            if (frame == previousFrame)
+            int step = frame - previousFrame;
+
+            if (wrap == FrameVideoWrap.Loop)
+            {
+                step = (step % frameCount + frameCount) % frameCount;
+                if (step > frameCount / 2)
+                    step -= frameCount;
+            }
+
+            bool isSeek = Math.Abs(step) > readAheadCount;
+            if (step == 0 || isSeek)
                 return previousDirection;
 
-            bool isLoop = wrap == FrameVideoWrap.Loop;
-            int lastFrame = frameCount - 1;
-
-            if (isLoop && previousFrame == lastFrame && frame == 0)
-                return Forward;
-
-            if (isLoop && previousFrame == 0 && frame == lastFrame)
-                return Backward;
-
-            if (frame < previousFrame)
+            if (step < 0)
                 return Backward;
 
             return Forward;

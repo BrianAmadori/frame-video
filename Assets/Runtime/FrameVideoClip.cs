@@ -60,7 +60,7 @@ namespace Brian.FrameVideo
             if (!reverse)
                 return clipTime;
 
-            return FrameVideoTiming.Reverse(clipTime, video.length);
+            return FrameVideoTiming.Reverse(clipTime, video.framesPerSecond, video.frameCount);
         }
     }
 }

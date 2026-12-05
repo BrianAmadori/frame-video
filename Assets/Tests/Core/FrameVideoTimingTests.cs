@@ -31,15 +31,19 @@ namespace Brian.FrameVideo.Tests
         }
 
         [TestCase(FrameVideoWrap.Hold, 0.0, 59)]
-        [TestCase(FrameVideoWrap.Hold, 0.5, 45)]
+        [TestCase(FrameVideoWrap.Hold, 0.5, 44)]
+        [TestCase(FrameVideoWrap.Hold, 1.95, 1)]
         [TestCase(FrameVideoWrap.Hold, 2.0, 0)]
         [TestCase(FrameVideoWrap.Hold, 2.5, 0)]
-        [TestCase(FrameVideoWrap.Loop, 2.5, 45)]
-        public void Reverse_ClipTime_ShowsTheVideoBackward(FrameVideoWrap wrap, double clipTime, int expectedFrame)
+        [TestCase(FrameVideoWrap.Loop, 0.0, 59)]
+        [TestCase(FrameVideoWrap.Loop, 2.0, 59)]
+        [TestCase(FrameVideoWrap.Loop, 2.5, 44)]
+        public void Reverse_ClipTime_MirrorsTheForwardFrame(FrameVideoWrap wrap, double clipTime, int expectedFrame)
         {
-            // A 60-frame video at 30 fps lasts 2 s. Reversed, clip time 0 is video time 2.0, which Hold clamps to frame 59;
-            // 0.5 is 1.5, frame 45; 2.0 is 0, frame 0; 2.5 is -0.5, which Hold keeps at frame 0 and Loop wraps to 1.5, frame 45.
-            double videoTime = FrameVideoTiming.Reverse(clipTime, 2.0);
+            // A 60-frame video at 30 fps. Forward, t shows frame floor(30 t), so backward shows 59 minus that:
+            // t 0 is frame 0 forward, 59 back; t 0.5 is 15, so 44; t 1.95 is 58, so 1; t 2.0 is 60, so -1, which Hold keeps
+            // at 0 and Loop wraps to 59; t 2.5 is 75, so -16, which Hold keeps at 0 and Loop wraps to 44.
+            double videoTime = FrameVideoTiming.Reverse(clipTime, 30, 60);
 
             int frame = FrameVideoTiming.FrameAt(videoTime, 30, 60, wrap);
 

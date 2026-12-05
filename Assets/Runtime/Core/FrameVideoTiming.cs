@@ -40,13 +40,19 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the video time that plays a video of <paramref name="length"/> seconds backward:
-        /// <paramref name="time"/> 0 is the video's end, and <paramref name="length"/> is its start.
-        /// Pass the result to <see cref="FrameAt"/>, which applies the wrap.
+        /// Returns the video time that plays a video backward at <paramref name="time"/> seconds:
+        /// the middle of the frame that mirrors the frame forward playback would show.
+        /// Time 0 shows the last frame, and each frame lasts as long as it does forward.
+        /// Pass the result to <see cref="FrameAt"/>, which applies the wrap past frame 0.
         /// </summary>
-        public static double Reverse(double time, double length)
+        /// <param name="time">The backward playback time in seconds.</param>
+        /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
+        /// <param name="frameCount">The video's number of frames.</param>
+        public static double Reverse(double time, double framesPerSecond, int frameCount)
         {
-            return length - time;
+            long forwardFrame = (long)Math.Floor(time * framesPerSecond);
+            long mirroredFrame = frameCount - 1 - forwardFrame;
+            return (mirroredFrame + 0.5) / framesPerSecond;
         }
     }
 }
