@@ -26,7 +26,57 @@ Changing the source or a bake setting bakes again automatically.
 
 ## Playing backward
 
-Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: *Play On Enable* then plays from the video's end back to frame 0, where *Wrap* holds or loops. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that weren't read in time.
+Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: playing then starts from the video's end and goes back to frame 0, where *Wrap* finishes or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video finishes at once and holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that showed late because they weren't read in time. A frame that can't be read at all doesn't count there: `OnError` reports it.
+
+## Playback API
+
+Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and hears about it through C# events, modeled on Unity's `VideoPlayer` and the HTML media element.
+
+- `state` is `Stopped`, `Playing`, `Paused` or `Finished`, and `isPlaying` is true while it is `Playing`.
+- `Play()` starts from the start when stopped or finished: frame 0, or the last frame at a negative *Speed*. From paused, it continues where it is.
+- `Pause()` keeps the frame on screen. `Stop()` goes back to the start frame and keeps it on screen.
+- `playbackTime` is the playback clock in seconds, from 0 to `length`, and `frame` is the frame showing. Setting either one seeks. A stopped or finished surface becomes paused there, so `Play()` continues from the seek.
+- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback, and a stopped or disabled surface's `playbackTime` reads its start.
+- The playback calls act in play mode only, on an enabled surface. In edit mode they do nothing, since edit mode shows *Time* as the Animation window keys it.
+
+| Event | Fires when |
+|---|---|
+| `OnStateChanged(surface, previous, current)` | `state` changes, before the event for the new state |
+| `OnStarted` | it plays from stopped or finished |
+| `OnPaused`, `OnResumed` | it pauses, or plays again from paused |
+| `OnStopped` | `Stop()`, or the object is disabled |
+| `OnFinished` | a Hold video reaches its end (frame 0 at a negative speed), once |
+| `OnLooped` | a Loop video wraps, once per wrap, also several in one frame |
+| `OnSeeked` | `playbackTime` or `frame` is set |
+| `OnFrameChanged(surface, frame)` | a different frame shows, from any source |
+| `OnFrameReadLate(surface, frame)` | a frame showed late because the main thread waited for its read, also when a handler moved on before its `OnFrameChanged` (*Frames Read Late* counts these) |
+| `OnError(surface, message)` | the stream file is missing or unreadable, once per failure |
+
+The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. Each step (an update, a playback call, a seek) raises its events after the surface's state and frame are updated, in this order: `OnLooped`, `OnStateChanged` and the new state's event, `OnSeeked`, then `OnFrameChanged` and `OnFrameReadLate`. A handler can call `Play()` or `Stop()`: its own events follow the ones already under way, and frame events wait until every state change is reported. Every state change is raised, in the order it happened, so each `previous` is the last `current` reported. Two kinds of event are dropped when a handler moves on: an `OnLooped` after playback changed, and an `OnFrameChanged` for a frame that another frame has replaced. Each handler runs on its own: one that throws is logged, and the handlers after it still run.
+
+Disabling the object, unloading its scene and leaving play mode all stop playback, so they raise `OnStateChanged` and `OnStopped`. A handler on an object that may already be destroyed by then should check for that (`if (this == null) return;`) or unsubscribe in its own `OnDisable`.
+
+A Timeline track, an Animator keying *Time*, and `Show()` drive the surface from outside and don't change `state`, though `OnFrameChanged`, `OnFrameReadLate` and `OnError` still fire for them. While a track drives the surface, `Play()` and the other calls change only the state, and the track keeps control of the frame. Once code calls the playback API, the playback clock picks the surface's own frame until the object is disabled, so an Animator's keyed *Time* no longer shows.
+
+A one-shot UI effect that hides itself when it ends, placed on the surface's object, whose frame video has *Wrap* set to Hold, with *Play On Enable* on:
+
+```csharp
+using Brian.FrameVideo;
+using UnityEngine;
+
+public class OneShotEffect : MonoBehaviour
+{
+    [SerializeField] FrameVideoSurface surface;
+
+    void OnEnable() => surface.OnFinished += Hide;
+    void OnDisable() => surface.OnFinished -= Hide;
+
+    void Hide(FrameVideoSurface finished) => gameObject.SetActive(false);
+
+    // Enabling the object again plays the effect from the start, since enabling the surface calls Play.
+    public void PlayAgain() => gameObject.SetActive(true);
+}
+```
 
 ## Timeline
 
@@ -38,6 +88,22 @@ Timeline doesn't take a dropped video file or image folder. Right-click the trac
 - When clips overlap, the later one shows, with no crossfade.
 - Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it while the director's graph lives. A clip whose frame video isn't baked does nothing.
 - While a timeline drives the surface, the surface doesn't play or show its own video, before the first clip included. When the director stops or the track is bound to another surface, the surface goes back to its own video.
+
+## Renderers
+
+On an object with a renderer, the surface sets the frame on the material's *Texture Property* (`_BaseMap` by default, for URP shaders) through a material property block, so the material asset never changes. On a renderer with several materials, *Material Index* picks the one that shows the frames, and the others keep their own textures. The slot's own property block replaces the renderer-wide one, and Unity doesn't merge the two, so values another script sets on the whole renderer's block (`SetPropertyBlock(block)` with no index), such as a tint, don't reach the video's slot while frames show. Set them on the slot instead (`SetPropertyBlock(block, materialIndex)`), reading its block first: the surface reads it before each frame, so they stay. Changing *Texture Property* or *Material Index* moves the frame at once, also while a Timeline track holds it. Adding a surface to a renderer whose shader has `_MainTex` and no `_BaseMap` picks `_MainTex`. The surface also scales the property's `_ST` vector to crop the bake's padding, on top of the material's own tiling. When the surface shows nothing, its override comes off and the material's own texture shows again. Keep the material's mapped UV range, from offset to offset plus tiling, within 0 to 1 on each axis (a flipped axis, with negative tiling, included): frames are clamped, so UVs past the frame show stretched edge pixels instead of repeating the video. Two limits of putting the material back: per-slot values that another script sets after the surface's first frame are cleared with the surface's override when it stops, and on a slot that already had its own property block, the surface's texture and scale and offset stay as an override (set to that block's earlier values) rather than coming off.
+
+## Builds
+
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. The build step copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+
+The build stops, with a list, when a frame video can't ship:
+
+- it isn't baked;
+- it has no stream ID, or shares one with another frame video;
+- its stream file is missing, can't be read, or doesn't match the asset's bake result. A Git LFS file that wasn't pulled looks like this.
+
+The check reads only the stream files, so a build machine needs no ffmpeg. Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
 ## How the format works
 

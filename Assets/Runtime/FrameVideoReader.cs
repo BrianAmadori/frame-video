@@ -65,6 +65,7 @@ namespace Brian.FrameVideo
         int direction = FrameVideoReadAhead.Forward;
 
         int missCountValue;
+        string lastErrorValue;
 
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
@@ -81,10 +82,13 @@ namespace Brian.FrameVideo
         public FrameVideoStreamHeader header => headerValue;
 
         /// <summary>
-        /// The number of <see cref="Take"/> calls that had to wait for their frame, because the read-ahead hadn't read it yet.
-        /// The first frame and a jump always do. Playing steadily forward or backward shouldn't.
+        /// The number of <see cref="Take"/> calls that had to wait for their frame, because the read-ahead hadn't read it yet, and got it.
+        /// The first frame and a jump always do. Playing steadily forward or backward shouldn't. A frame that fails to read doesn't count.
         /// </summary>
         public int missCount => missCountValue;
+
+        /// <summary>Why the last failed <see cref="Take"/> got no frame: the stream file couldn't be opened or a frame couldn't be read. Null before any failure.</summary>
+        public string lastError => lastErrorValue;
 
         /// <summary>
         /// Returns frame <paramref name="frame"/> of <paramref name="video"/>, rebuilt into the full compressed frame its texture expects,
@@ -110,6 +114,7 @@ namespace Brian.FrameVideo
             Slot shown;
             byte[] shownPixels;
             bool mustReadHere = false;
+            bool isMissed;
 
             lock (gate)
             {
@@ -134,9 +139,8 @@ namespace Brian.FrameVideo
 
                 shown = FindHeld(frame);
 
-                bool isReady = shown != null && shown.state == SlotState.Ready;
-                if (!isReady)
-                    missCountValue++;
+                // Counted only once the frame is read, so a frame that fails is an error, not a late frame.
+                isMissed = shown == null || shown.state != SlotState.Ready;
 
                 if (shown == null)
                     shown = Claim(FindFreeSlot(true), frame);
@@ -173,7 +177,13 @@ namespace Brian.FrameVideo
                 }
 
                 if (shown.state != SlotState.Ready)
+                {
+                    lastErrorValue = $"Frame video '{video.name}' can't read frame {frame} of its stream file {openPath}.";
                     return null;
+                }
+
+                if (isMissed)
+                    missCountValue++;
 
                 return shown.pixels;
             }
@@ -265,7 +275,8 @@ namespace Brian.FrameVideo
                 failedPath = path;
                 failedBakeHash = bakeHash;
                 failedWriteTime = writeTime;
-                Debug.LogWarning($"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}", video);
+                lastErrorValue = $"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}";
+                Debug.LogWarning(lastErrorValue, video);
                 return false;
             }
 
