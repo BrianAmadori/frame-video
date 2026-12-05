@@ -24,7 +24,8 @@ namespace Brian.FrameVideo
         {
             Event current = Event.current;
             bool isDragOverField = (current.type == EventType.DragUpdated || current.type == EventType.DragPerform) && position.Contains(current.mousePosition);
-            if (!isDragOverField)
+            bool acceptsDrop = isDragOverField && GUI.enabled;
+            if (!acceptsDrop)
                 return;
 
             string sourcePath = FrameVideoSources.FindSource(DragAndDrop.objectReferences);
