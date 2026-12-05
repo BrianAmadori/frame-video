@@ -29,6 +29,9 @@ namespace Brian.FrameVideo
         [Tooltip("In play mode, play the video from its start each time the object is enabled. Turn it off to key Time instead.")]
         public bool playOnEnable = true;
 
+        [Tooltip("How fast Play On Enable plays: 1 is normal speed, 2 twice as fast. A negative speed plays backward from the video's end, holding or looping at frame 0 by the video's Wrap.")]
+        public float speed = 1;
+
         [Tooltip("The playback time in seconds the surface shows in edit mode, and in play mode while Play On Enable is off. Animatable.")]
         public float time;
 
@@ -38,6 +41,7 @@ namespace Brian.FrameVideo
         string shownBakeHash;
         int shownFrame = -1;
         Rect shownContentUv;
+        /// <summary>The video time Play On Enable shows. It starts at 0, or at the video's end for a negative speed.</summary>
         float playTime;
 
         /// <summary>The <see cref="video"/> the surface last showed by itself.</summary>
@@ -77,6 +81,12 @@ namespace Brian.FrameVideo
         /// <summary>The index of the frame the surface shows, or -1 when it shows nothing.</summary>
         internal int showingFrame => shownFrame;
 
+        /// <summary>
+        /// The number of frames the surface had to wait for since it was enabled, because the read-ahead hadn't read them yet.
+        /// The first frame and a jump always count. Playing steadily forward or backward shouldn't add to it.
+        /// </summary>
+        public int framesReadLate => reader != null ? reader.missCount : 0;
+
         float currentTime
         {
             get
@@ -114,7 +124,8 @@ namespace Brian.FrameVideo
 
         void OnEnable()
         {
-            playTime = 0;
+            bool startsAtEnd = speed < 0 && video != null && video.isBaked;
+            playTime = startsAtEnd ? video.length : 0;
             isShowingExternalFrame = false;
             ShowFields(currentTime);
         }
@@ -135,8 +146,8 @@ namespace Brian.FrameVideo
             if (!isPlayingThisFrame)
                 return;
 
-            // Time advances before the frame shows, as an Animator's does. OnEnable already showed time 0.
-            playTime += Time.deltaTime;
+            // Time advances before the frame shows, as an Animator's does. OnEnable already showed the start.
+            playTime += Time.deltaTime * speed;
             ShowFields(playTime);
         }
 

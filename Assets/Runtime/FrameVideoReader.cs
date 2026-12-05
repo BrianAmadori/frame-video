@@ -8,8 +8,9 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Reads one surface's frames from a frame video's stream file.
-    /// It keeps a ring of 4 frame buffers: the shown frame and the 3 frames after it,
-    /// which the shared background worker reads while the video plays forward.
+    /// It keeps a ring of 4 frame buffers: the shown frame and the 3 frames after it in the playing direction,
+    /// which the shared background worker reads while the video plays forward or backward.
+    /// The reader tells the direction from the frames it is asked for, so callers pass only the frame.
     /// Call it from the main thread only, and dispose it when the surface stops showing frames.
     /// </summary>
     public sealed class FrameVideoReader : IDisposable
@@ -57,6 +58,14 @@ namespace Brian.FrameVideo
         DateTime failedWriteTime;
         bool isDisposed;
 
+        /// <summary>The frame the last <see cref="Take"/> asked for, or -1 before the first one on the open stream.</summary>
+        int lastFrame = -1;
+
+        /// <summary>The direction the video last played in: <see cref="FrameVideoReadAhead.Forward"/> or <see cref="FrameVideoReadAhead.Backward"/>.</summary>
+        int direction = FrameVideoReadAhead.Forward;
+
+        int missCountValue;
+
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
         {
@@ -70,6 +79,12 @@ namespace Brian.FrameVideo
 
         /// <summary>The header of the open stream file, or null before a <see cref="Take"/> opens one.</summary>
         public FrameVideoStreamHeader header => headerValue;
+
+        /// <summary>
+        /// The number of <see cref="Take"/> calls that had to wait for their frame, because the read-ahead hadn't read it yet.
+        /// The first frame and a jump always do. Playing steadily forward or backward shouldn't.
+        /// </summary>
+        public int missCount => missCountValue;
 
         /// <summary>
         /// Returns frame <paramref name="frame"/> of <paramref name="video"/>, rebuilt into the full compressed frame its texture expects,
@@ -89,6 +104,9 @@ namespace Brian.FrameVideo
             int frameCount = headerValue.frameCount;
             frame = Mathf.Clamp(frame, 0, frameCount - 1);
 
+            direction = FrameVideoReadAhead.DirectionOf(lastFrame, frame, frameCount, video.wrap, direction);
+            lastFrame = frame;
+
             Slot shown;
             byte[] shownPixels;
             bool mustReadHere = false;
@@ -103,7 +121,7 @@ namespace Brian.FrameVideo
                         heldFrames.Add(slots[i].frame);
                 }
 
-                FrameVideoReadAhead.Plan(frame, frameCount, video.wrap, ReadAheadCount, heldFrames, framesToDrop, framesToRequest);
+                FrameVideoReadAhead.Plan(frame, frameCount, video.wrap, ReadAheadCount, direction, heldFrames, framesToDrop, framesToRequest);
 
                 for (int i = 0; i < RingSize; i++)
                 {
@@ -115,6 +133,11 @@ namespace Brian.FrameVideo
                 }
 
                 shown = FindHeld(frame);
+
+                bool isReady = shown != null && shown.state == SlotState.Ready;
+                if (!isReady)
+                    missCountValue++;
+
                 if (shown == null)
                     shown = Claim(FindFreeSlot(true), frame);
 
@@ -286,6 +309,35 @@ namespace Brian.FrameVideo
 
             openPath = null;
             openBakeHash = null;
+            lastFrame = -1;
+            direction = FrameVideoReadAhead.Forward;
+        }
+
+        /// <summary>The frames the reader's buffers hold or are reading, for tests.</summary>
+        internal List<int> GetHeldFrames()
+        {
+            List<int> held = new List<int>(RingSize);
+
+            lock (gate)
+            {
+                for (int i = 0; i < RingSize; i++)
+                {
+                    if (slots[i].state != SlotState.Free)
+                        held.Add(slots[i].frame);
+                }
+            }
+
+            return held;
+        }
+
+        /// <summary>True when <paramref name="frame"/> is read and ready to show, for tests.</summary>
+        internal bool IsReady(int frame)
+        {
+            lock (gate)
+            {
+                Slot slot = FindHeld(frame);
+                return slot != null && slot.state == SlotState.Ready;
+            }
         }
 
         /// <summary>

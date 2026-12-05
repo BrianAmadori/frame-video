@@ -11,11 +11,20 @@ namespace Brian.FrameVideo
     [CustomEditor(typeof(FrameVideoSurface))]
     class FrameVideoSurfaceEditor : Editor
     {
+        static readonly GUIContent FramesReadLateLabel = new GUIContent("Frames Read Late", "Frames the surface waited for since it was enabled, because the read-ahead hadn't read them yet. The first frame and a jump count. Steady playback, forward or backward, shouldn't add to it.");
+
+        /// <summary>Keeps the frames-read-late count current while the game plays.</summary>
+        public override bool RequiresConstantRepaint()
+        {
+            return Application.isPlaying;
+        }
+
         public override void OnInspectorGUI()
         {
             DrawDefaultInspector();
 
             FrameVideoSurface surface = (FrameVideoSurface)target;
+            EditorGUILayout.LabelField(FramesReadLateLabel, new GUIContent(surface.framesReadLate.ToString()));
             bool hasOtherGraphic = surface.TryGetComponent(out Graphic graphic) && !(graphic is FrameVideoImage);
             if (!hasOtherGraphic)
                 return;
