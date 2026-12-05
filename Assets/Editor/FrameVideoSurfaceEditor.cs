@@ -42,7 +42,7 @@ namespace Brian.FrameVideo
             EditorGUILayout.LabelField(FramesReadLateLabel, new GUIContent(surface.framesReadLate.ToString()));
 
             if (hasRenderer)
-                WarnOnMissingTextureProperty(surface, renderer);
+                WarnAboutRendererSetup(surface, renderer);
 
             bool hasOtherGraphic = surface.TryGetComponent(out Graphic graphic) && !(graphic is FrameVideoImage);
             if (!hasOtherGraphic)
@@ -57,12 +57,48 @@ namespace Brian.FrameVideo
             }
         }
 
-        static void WarnOnMissingTextureProperty(FrameVideoSurface surface, Renderer renderer)
+        /// <summary>
+        /// Warns about a renderer setup on which the frames don't show as the scene suggests: no material at the slot,
+        /// a material without the texture property, a [NoScaleOffset] property that can't crop the bake's padding,
+        /// or tiling above 1, which stretches the clamped frame's edges instead of repeating it.
+        /// </summary>
+        static void WarnAboutRendererSetup(FrameVideoSurface surface, Renderer renderer)
         {
-            Material material = renderer.sharedMaterial;
-            bool lacksProperty = material != null && !string.IsNullOrEmpty(surface.textureProperty) && !material.HasProperty(surface.textureProperty);
-            if (lacksProperty)
-                EditorGUILayout.HelpBox($"Material {material.name} has no {surface.textureProperty} property, so the frames don't show. Set Texture Property to its main texture, such as _BaseMap in URP or _MainTex in built-in shaders.", MessageType.Warning);
+            Material[] materials = renderer.sharedMaterials;
+            bool hasSlot = surface.materialIndex >= 0 && surface.materialIndex < materials.Length;
+            if (!hasSlot)
+            {
+                EditorGUILayout.HelpBox($"The renderer has {materials.Length} material slots, so Material Index {surface.materialIndex} shows nothing.", MessageType.Warning);
+                return;
+            }
+
+            Material material = materials[surface.materialIndex];
+            string property = surface.textureProperty;
+            if (material == null || string.IsNullOrEmpty(property))
+                return;
+
+            if (!material.HasProperty(property))
+            {
+                EditorGUILayout.HelpBox($"Material {material.name} has no {property} property, so the frames don't show. Set Texture Property to its main texture, such as _BaseMap in URP or _MainTex in built-in shaders.", MessageType.Warning);
+                return;
+            }
+
+            Shader shader = material.shader;
+            int propertyIndex = shader.FindPropertyIndex(property);
+            bool hasNoScaleOffset = propertyIndex >= 0 && (shader.GetPropertyFlags(propertyIndex) & UnityEngine.Rendering.ShaderPropertyFlags.NoScaleOffset) != 0;
+            FrameVideo video = surface.video;
+            bool hasPadding = video != null && video.isBaked && (video.contentWidth < video.width || video.contentHeight < video.height);
+
+            if (hasNoScaleOffset && hasPadding)
+                EditorGUILayout.HelpBox($"{shader.name} marks {property} [NoScaleOffset], so the surface can't crop the bake's padding: {video.width - video.contentWidth} px on the right and {video.height - video.contentHeight} px at the top will show.", MessageType.Warning);
+
+            if (!hasNoScaleOffset)
+            {
+                Vector2 tiling = material.GetTextureScale(property);
+                bool tilesAboveOne = Mathf.Abs(tiling.x) > 1 || Mathf.Abs(tiling.y) > 1;
+                if (tilesAboveOne)
+                    EditorGUILayout.HelpBox($"Material {material.name} tiles {property} {tiling.x} x {tiling.y}. Frames are clamped textures, so tiling above 1 stretches their edge pixels rather than repeating the video. Use tiling of 1 or less.", MessageType.Warning);
+            }
         }
 
         /// <summary>
