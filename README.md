@@ -34,12 +34,20 @@ Effects that are mostly black or transparent shrink a lot. In one 231-frame spar
 
 - BC1 and BC7 only: PC, PlayStation and Xbox GPUs read them. Other platforms would need another format.
 - Large files for full-frame videos.
-- The automatic ffmpeg install is planned for Windows only. On macOS and Linux, ffmpeg comes from your package manager.
+- The automatic ffmpeg install is Windows only. On macOS and Linux, ffmpeg comes from your package manager.
 - No audio. Play sound through your audio system.
 
 ## ffmpeg
 
-This repository doesn't include ffmpeg. The editor tool runs it only to read source videos during a bake, and it never ships in a game build. When ffmpeg is missing on Windows, the tool will offer to download an official build and check it against a known checksum.
+This repository doesn't include ffmpeg. The editor tool runs `ffmpeg` and `ffprobe` only to read source videos during a bake, and they never ship in a game build.
+
+The bake looks for them in this order:
+
+1. The path set in *Preferences > Frame Video*: the `ffmpeg` executable, or its folder. `ffprobe` must sit beside it.
+2. The install folder, `%LOCALAPPDATA%/FrameVideo/ffmpeg/<version>/`.
+3. The `PATH`. On macOS and Linux, also `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
+
+When none is found on Windows, the tool offers to install ffmpeg 9.1, the essentials build by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) from its [GitHub release](https://github.com/GyanD/codexffmpeg/releases/tag/9.1). It downloads the zip, checks it against a SHA-256 pinned in the code, and extracts `ffmpeg.exe` and `ffprobe.exe` into the install folder. No admin rights are needed.
 
 ## How this was built
 

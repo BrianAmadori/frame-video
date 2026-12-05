@@ -6,7 +6,9 @@
   "unity": "2021.3",
   "dependencies": {
     "com.unity.timeline": "1.6.5",
-    "com.unity.ugui": "1.0.0"
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0",
+    "com.unity.modules.video": "1.0.0"
   },
   "keywords": [
     "video",

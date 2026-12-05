@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using NUnit.Framework;
 using UnityEditor;
@@ -101,6 +102,103 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0.75f, FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
             CollectionAssert.AreEqual(new[] { false, false, false, true }, storedBlocks);
             AssertWhiteSquareOnBlack(pixels, header.width, 6, 6, 4, 4, 2);
+        }
+
+        [Test]
+        public void BakeVideoFile_TestPattern_BakesEveryFrameAtTheVideosOwnRateAndSize()
+        {
+            // A 2-second 32x16 test pattern at 10 fps, with frame rate 0, bakes to 20 opaque BC1 frames of 32x16 at 10 fps.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern.mkv");
+            video.frameRate = 0;
+
+            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern.fvstream"));
+
+            Assert.IsTrue(isBaked);
+            Assert.AreEqual(20, video.frameCount);
+            Assert.AreEqual(32, video.width);
+            Assert.AreEqual(16, video.height);
+            Assert.AreEqual(10f, video.framesPerSecond);
+            Assert.AreEqual(TextureFormat.DXT1, video.textureFormat);
+        }
+
+        [Test]
+        public void BakeVideoFile_RequestedFrameRate_BakesAtThatRateInsteadOfTheVideos()
+        {
+            // A 2-second test pattern at 25 fps, baked at frame rate 10, gives 2 x 10 = 20 frames at 10 fps, not 50.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=25 -t 2", "pattern25.mkv");
+            video.frameRate = 10;
+
+            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
+
+            Assert.IsTrue(isBaked);
+            Assert.AreEqual(20, video.frameCount);
+            Assert.AreEqual(10f, video.framesPerSecond);
+        }
+
+        [Test]
+        public void BakeVideoFile_WhiteTopRightQuarter_ReadsBackWithTheTopRowsOnTop()
+        {
+            // A 32x16 black video with white at x 16..31 in its top 8 rows, as ffmpeg draws it from the top down.
+            // Unity's rows run bottom-up, so the rebuilt frame is black on the left, and on the right white above y 8 and black below.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i color=c=black:s=32x16:r=10:d=1,drawbox=x=16:y=0:w=16:h=8:color=white:t=fill", "quarter.mkv");
+            string streamPath = Path.Combine(folder, "Quarter.fvstream");
+            video.frameRate = 0;
+
+            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
+
+            Assert.IsTrue(isBaked);
+            Assert.AreEqual(10, video.frameCount);
+
+            Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
+
+            Assert.AreEqual(32, header.width);
+            Assert.AreEqual(16, header.height);
+
+            for (int y = 0; y < 16; y++)
+            {
+                for (int x = 0; x < 32; x++)
+                {
+                    bool isWhite = x >= 16 && y >= 8;
+                    Color32 pixel = pixels[y * 32 + x];
+
+                    if (isWhite)
+                        Assert.That(pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250, $"pixel ({x},{y}) is {pixel}, not white");
+                    else
+                        Assert.That(pixel.r <= 5 && pixel.g <= 5 && pixel.b <= 5, $"pixel ({x},{y}) is {pixel}, not black");
+                }
+            }
+        }
+
+        static string FindFfmpegOrIgnore(out string ffprobePath)
+        {
+            if (!FrameVideoFfmpeg.TryFind(out string ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _))
+                Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video to run the video bake tests.");
+
+            return ffmpegPath;
+        }
+
+        string MakeVideo(string ffmpegPath, string inputArguments, string fileName)
+        {
+            // FFV1 is lossless and built into ffmpeg, so the hard edges come back exact and no codec library is needed.
+            string videoPath = Path.Combine(folder, fileName);
+            ProcessStartInfo startInfo = new ProcessStartInfo(ffmpegPath, $"-y -v error -nostdin {inputArguments} -c:v ffv1 \"{videoPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+            };
+
+            using (Process process = Process.Start(startInfo))
+            {
+                string errors = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+                Assert.AreEqual(0, process.ExitCode, $"ffmpeg couldn't make the test video: {errors}");
+            }
+
+            return videoPath;
         }
 
         string WriteImage(string fileName, int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)

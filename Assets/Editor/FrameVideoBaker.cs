@@ -11,7 +11,8 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Bakes a frame video from its source, a folder of images read in natural order, into the stream file beside the asset.
+    /// Bakes a frame video from its source into the stream file beside the asset.
+    /// The source is a video file, which ffmpeg decodes, or a folder of images read in natural order.
     /// </summary>
     public static class FrameVideoBaker
     {
@@ -26,23 +27,21 @@ namespace Brian.FrameVideo
 
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
-        /// <summary>Source hashes by <see cref="SourceSignature"/>, so the inspector doesn't read every image each time it opens.</summary>
+        /// <summary>Source hashes by <see cref="SourceSignature"/>, so hashing the same unchanged files again reads nothing.</summary>
         static readonly Dictionary<string, string> SourceHashBySignature = new Dictionary<string, string>();
 
         /// <summary>
-        /// Bakes <paramref name="video"/> from the folder its <see cref="FrameVideo.sourceGuid"/> names,
+        /// Bakes <paramref name="video"/> from the video file or image folder its <see cref="FrameVideo.sourceGuid"/> names,
         /// replaces the stream file beside the asset, and saves the asset.
         /// Shows a progress bar the user can cancel. Returns false when the bake is canceled or fails, and logs why it failed.
         /// </summary>
-        public static bool Bake(FrameVideo video)
+        /// <param name="video">The frame video to bake.</param>
+        /// <param name="offersFfmpegInstall">
+        /// True to ask the user to install ffmpeg when a video file needs it and none is found.
+        /// Pass false for a bake the user didn't ask for, such as one a source change starts.
+        /// </param>
+        public static bool Bake(FrameVideo video, bool offersFfmpegInstall = true)
         {
-            string folder = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
-            if (!AssetDatabase.IsValidFolder(folder))
-            {
-                Debug.LogError($"Frame video '{video.name}' can't bake: its source folder is missing.", video);
-                return false;
-            }
-
             string streamAssetPath = video.streamAssetPath;
             if (streamAssetPath == null)
             {
@@ -50,8 +49,38 @@ namespace Brian.FrameVideo
                 return false;
             }
 
-            List<string> images = ListImages(folder);
-            bool isBaked = BakeImages(video, images, video.streamPath);
+            string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
+            bool isBaked;
+
+            if (AssetDatabase.IsValidFolder(sourcePath))
+            {
+                isBaked = BakeImages(video, ListImages(sourcePath), video.streamPath);
+            }
+            else if (FrameVideoSources.IsVideoFile(sourcePath))
+            {
+                string ffmpegPath;
+                string ffprobePath;
+                bool hasFfmpeg;
+
+                if (offersFfmpegInstall)
+                    hasFfmpeg = FrameVideoFfmpeg.FindOrOfferInstall(out ffmpegPath, out ffprobePath);
+                else
+                    hasFfmpeg = FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _);
+
+                if (!hasFfmpeg)
+                {
+                    Debug.LogError($"Frame video '{video.name}' can't bake its video: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.", video);
+                    return false;
+                }
+
+                isBaked = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), video.streamPath);
+            }
+            else
+            {
+                Debug.LogError($"Frame video '{video.name}' can't bake: its source, a video file or a folder of images, is missing.", video);
+                return false;
+            }
+
             if (!isBaked)
                 return false;
 
@@ -61,7 +90,28 @@ namespace Brian.FrameVideo
             EditorUtility.SetDirty(video);
             AssetDatabase.SaveAssetIfDirty(video);
             AssetDatabase.ImportAsset(streamAssetPath);
+
+            // An edit-mode surface shows the new frames on its next update.
+            EditorApplication.QueuePlayerLoopUpdate();
             return true;
+        }
+
+        /// <summary>
+        /// Returns the full paths of the files a frame video bakes from the source at <paramref name="sourcePath"/>:
+        /// the images of a folder in natural order, or the one video file. Returns null when the source is neither.
+        /// </summary>
+        public static List<string> ListSourceFiles(string sourcePath)
+        {
+            if (string.IsNullOrEmpty(sourcePath))
+                return null;
+
+            if (AssetDatabase.IsValidFolder(sourcePath))
+                return ListImages(sourcePath);
+
+            if (FrameVideoSources.IsVideoFile(sourcePath))
+                return new List<string> { FrameVideoSources.PhysicalPath(sourcePath) };
+
+            return null;
         }
 
         /// <summary>
@@ -70,7 +120,7 @@ namespace Brian.FrameVideo
         public static List<string> ListImages(string folder)
         {
             List<string> images = new List<string>();
-            string fullFolder = Path.GetFullPath(FileUtil.GetPhysicalPath(folder));
+            string fullFolder = FrameVideoSources.PhysicalPath(folder);
 
             if (!Directory.Exists(fullFolder))
                 return images;
@@ -79,15 +129,19 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < files.Length; i++)
             {
-                string extension = Path.GetExtension(files[i]).ToLowerInvariant();
-                bool isImage = Array.IndexOf(ImageExtensions, extension) >= 0;
-
-                if (isImage)
+                if (IsImageFile(files[i]))
                     images.Add(files[i]);
             }
 
             ImageSequenceOrder.Sort(images);
             return images;
+        }
+
+        /// <summary>True when <paramref name="path"/> names a PNG or JPG file, the images a folder source bakes from.</summary>
+        public static bool IsImageFile(string path)
+        {
+            string extension = Path.GetExtension(path).ToLowerInvariant();
+            return Array.IndexOf(ImageExtensions, extension) >= 0;
         }
 
         /// <summary>
@@ -116,9 +170,7 @@ namespace Brian.FrameVideo
             try
             {
                 LoadImage(decoded, imagePaths[0], File.ReadAllBytes(imagePaths[0]));
-                FitToMaxSize(decoded.width, decoded.height, video.maxSize, out int contentWidth, out int contentHeight);
-                int width = FrameVideoPadding.PadToBlock(contentWidth);
-                int height = FrameVideoPadding.PadToBlock(contentHeight);
+                FrameVideoSize.Fit(decoded.width, decoded.height, video.maxSize, out int contentWidth, out int contentHeight);
 
                 bool hasAlpha;
                 if (video.format == FrameVideoFormat.Auto)
@@ -132,26 +184,9 @@ namespace Brian.FrameVideo
                     hasAlpha = video.format == FrameVideoFormat.BC7;
                 }
 
-                TextureFormat textureFormat = TextureFormat.DXT1;
-                int blockSize = Bc1BlockSize;
-                if (hasAlpha)
-                {
-                    textureFormat = TextureFormat.BC7;
-                    blockSize = Bc7BlockSize;
-                }
-
-                FrameVideoStreamHeader header = new FrameVideoStreamHeader
-                {
-                    width = width,
-                    height = height,
-                    contentWidth = contentWidth,
-                    contentHeight = contentHeight,
-                    frameCount = imagePaths.Count,
-                    framesPerSecond = video.frameRate,
-                    textureFormat = (int)textureFormat,
-                    blockSize = blockSize,
-                    emptyBlock = CompressEmptyBlock(textureFormat, hasAlpha, blockSize),
-                };
+                FrameEncoder encoder = new FrameEncoder(contentWidth, contentHeight, video.frameRate, hasAlpha, video.blackThreshold);
+                FrameVideoStreamHeader header = encoder.header;
+                header.frameCount = imagePaths.Count;
 
                 string sourceSignature = SourceSignature(imagePaths);
                 string sourceHash;
@@ -161,8 +196,7 @@ namespace Brian.FrameVideo
                     using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
                         FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, header);
-                        byte[] paddedPixels = new byte[width * height * 4];
-                        bool[] storedBlocks = new bool[header.blockCount];
+                        byte[] contentPixels = new byte[contentWidth * contentHeight * 4];
 
                         for (int frame = 0; frame < imagePaths.Count; frame++)
                         {
@@ -172,7 +206,7 @@ namespace Brian.FrameVideo
                                 return false;
 
                             byte[] bytes = File.ReadAllBytes(imagePaths[frame]);
-                            AppendSourceImage(sourceHasher, imagePaths[frame], bytes);
+                            AppendSourceFile(sourceHasher, imagePaths[frame], bytes);
                             LoadImage(decoded, imagePaths[frame], bytes);
 
                             Color32[] pixels = decoded.GetPixels32();
@@ -180,9 +214,8 @@ namespace Brian.FrameVideo
                             if (needsResize)
                                 pixels = Resize(pixels, decoded.width, decoded.height, contentWidth, contentHeight);
 
-                            Pad(pixels, contentWidth, contentHeight, width, height, hasAlpha, paddedPixels);
-                            FrameVideoBlockMap.FindStoredBlocks(paddedPixels, width, height, hasAlpha, video.blackThreshold, storedBlocks);
-                            writer.WriteFrame(storedBlocks, Compress(paddedPixels, width, height, textureFormat, header.expandedFrameSize));
+                            CopyToBytes(pixels, contentPixels);
+                            encoder.Encode(contentPixels, writer);
                         }
 
                         writer.Finish();
@@ -193,15 +226,7 @@ namespace Brian.FrameVideo
 
                 ReplaceStream(tempPath, streamPath);
                 CacheSourceHash(sourceSignature, sourceHash);
-
-                video.width = width;
-                video.height = height;
-                video.contentWidth = contentWidth;
-                video.contentHeight = contentHeight;
-                video.frameCount = imagePaths.Count;
-                video.framesPerSecond = video.frameRate;
-                video.textureFormat = textureFormat;
-                video.bakeHash = CombineBakeHash(video, sourceHash);
+                ApplyResult(video, encoder, sourceHash);
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -220,20 +245,163 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the hash of the source images' names and contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
-        /// Reads every image, unless the same files, with the same sizes and last write times, were hashed or baked before.
+        /// Bakes the video file at <paramref name="videoPath"/> into a stream file at <paramref name="streamPath"/>,
+        /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
+        /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size the settings ask for,
+        /// and the bake reads its raw frames one at a time.
+        /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate.
+        /// Writes temp files first and replaces the stream only when every frame is baked.
+        /// Doesn't save the asset. Returns false when the bake is canceled or fails, and logs why it failed.
         /// </summary>
-        public static string ComputeSourceHash(IReadOnlyList<string> imagePaths)
+        public static bool BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath)
         {
-            string signature = SourceSignature(imagePaths);
+            string tempPath = streamPath + "~";
+            string frameDataPath = streamPath + ".frames~";
+            string videoName = Path.GetFileName(videoPath);
+
+            try
+            {
+                FfmpegArguments.CommandLineRules rules = FfmpegArguments.HostRules;
+
+                EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
+                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
+
+                string sourceHash = ComputeSourceHash(new[] { videoPath }, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
+                if (sourceHash == null)
+                    return false;
+
+                FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
+
+                bool hasAlpha = probe.hasAlpha;
+                if (video.format != FrameVideoFormat.Auto)
+                    hasAlpha = video.format == FrameVideoFormat.BC7;
+
+                // The source's own rate passes to ffmpeg as the fraction ffprobe printed, so a rate such as 30000/1001 stays exact.
+                string frameRate = probe.frameRate;
+                float framesPerSecond = probe.framesPerSecond;
+                if (video.frameRate > 0)
+                {
+                    frameRate = FfmpegArguments.FormatFrameRate(video.frameRate);
+                    framesPerSecond = video.frameRate;
+                }
+
+                FrameEncoder encoder = new FrameEncoder(contentWidth, contentHeight, framesPerSecond, hasAlpha, video.blackThreshold);
+                int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
+                string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
+
+                using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
+                {
+                    using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                        {
+                            FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, encoder.header);
+                            byte[] contentPixels = new byte[contentWidth * contentHeight * 4];
+
+                            int frame = 0;
+                            bool IsCanceled() => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, VideoProgressInfo(videoName, frame, expectedFrameCount), VideoProgress(frame, expectedFrameCount));
+
+                            while (true)
+                            {
+                                frame = writer.framesWritten;
+                                if (IsCanceled())
+                                    return false;
+
+                                // The read also asks about Cancel while ffmpeg is slow to write the next frame.
+                                int read = ffmpeg.ReadFully(contentPixels, IsCanceled);
+                                if (read < 0)
+                                    return false;
+
+                                if (read == 0)
+                                    break;
+
+                                if (read < contentPixels.Length)
+                                {
+                                    ffmpeg.CheckExitCode();
+                                    throw new InvalidDataException($"ffmpeg ended inside frame {frame} of {videoName}.");
+                                }
+
+                                encoder.Encode(contentPixels, writer);
+                            }
+
+                            ffmpeg.CheckExitCode();
+
+                            if (writer.framesWritten == 0)
+                                throw new InvalidDataException($"ffmpeg decoded no frames from {videoName}.");
+
+                            writer.Finish();
+                        }
+                    }
+                }
+
+                ReplaceStream(tempPath, streamPath);
+                ApplyResult(video, encoder, sourceHash);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
+            {
+                Debug.LogError($"Frame video '{video.name}' failed to bake {videoName}: {exception.Message}", video);
+                return false;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+
+                if (File.Exists(frameDataPath))
+                    File.Delete(frameDataPath);
+            }
+        }
+
+        /// <summary>
+        /// Returns the hash of the source files' names and contents, in the given order: the images of a folder, or one video file.
+        /// Pass it to <see cref="CombineBakeHash"/>.
+        /// Reads every file, unless the same files, with the same sizes and last write times, were hashed or baked before.
+        /// </summary>
+        public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles)
+        {
+            return ComputeSourceHash(sourceFiles, _ => false);
+        }
+
+        /// <summary>
+        /// Returns the hash of the source files, as <see cref="ComputeSourceHash(IReadOnlyList{string})"/> does,
+        /// or null when <paramref name="isCanceled"/> returns true.
+        /// While it reads, it calls <paramref name="isCanceled"/> with the fraction of the bytes read so far, from 0 to 1.
+        /// </summary>
+        public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles, Func<float, bool> isCanceled)
+        {
+            string signature = SourceSignature(sourceFiles);
             if (SourceHashBySignature.TryGetValue(signature, out string cachedHash))
                 return cachedHash;
 
+            long totalBytes = 0;
+
+            for (int i = 0; i < sourceFiles.Count; i++)
+            {
+                totalBytes += new FileInfo(sourceFiles[i]).Length;
+            }
+
+            long readBytes = 0;
+
+            bool IsCanceledAfter(int count)
+            {
+                readBytes += count;
+                return isCanceled((float)readBytes / Math.Max(1, totalBytes));
+            }
+
             using (BakeHasher hasher = new BakeHasher())
             {
-                for (int i = 0; i < imagePaths.Count; i++)
+                for (int i = 0; i < sourceFiles.Count; i++)
                 {
-                    AppendSourceImage(hasher, imagePaths[i], File.ReadAllBytes(imagePaths[i]));
+                    using (FileStream file = new FileStream(sourceFiles[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        hasher.Append($"{Path.GetFileName(sourceFiles[i])} {file.Length}");
+
+                        if (!hasher.Append(file, IsCanceledAfter))
+                            return null;
+                    }
                 }
 
                 string hash = hasher.Finish();
@@ -262,17 +430,17 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns a key that changes whenever an image is added, removed, renamed, resized or written:
-        /// each image's path, size and last write time.
+        /// Returns a key that changes whenever a source file is added, removed, renamed, resized or written:
+        /// each file's path, size and last write time.
         /// </summary>
-        static string SourceSignature(IReadOnlyList<string> imagePaths)
+        static string SourceSignature(IReadOnlyList<string> sourceFiles)
         {
             StringBuilder signature = new StringBuilder();
 
-            for (int i = 0; i < imagePaths.Count; i++)
+            for (int i = 0; i < sourceFiles.Count; i++)
             {
-                FileInfo file = new FileInfo(imagePaths[i]);
-                signature.Append(imagePaths[i]).Append('|').Append(file.Length).Append('|').Append(file.LastWriteTimeUtc.Ticks).Append('\n');
+                FileInfo file = new FileInfo(sourceFiles[i]);
+                signature.Append(sourceFiles[i]).Append('|').Append(file.Length).Append('|').Append(file.LastWriteTimeUtc.Ticks).Append('\n');
             }
 
             return signature.ToString();
@@ -286,9 +454,12 @@ namespace Brian.FrameVideo
             SourceHashBySignature[signature] = hash;
         }
 
-        static void AppendSourceImage(BakeHasher hasher, string imagePath, byte[] bytes)
+        /// <summary>
+        /// Adds a source file's name, size and contents to <paramref name="hasher"/>, the same way <see cref="ComputeSourceHash"/> does.
+        /// </summary>
+        static void AppendSourceFile(BakeHasher hasher, string path, byte[] bytes)
         {
-            hasher.Append($"{Path.GetFileName(imagePath)} {bytes.Length}");
+            hasher.Append($"{Path.GetFileName(path)} {bytes.Length}");
             hasher.Append(bytes);
         }
 
@@ -300,6 +471,23 @@ namespace Brian.FrameVideo
                 return progress;
 
             return 0.5f + progress * 0.5f;
+        }
+
+        static string VideoProgressInfo(string videoName, int frame, int expectedFrameCount)
+        {
+            if (expectedFrameCount <= 0)
+                return $"{videoName}: frame {frame + 1}";
+
+            return $"{videoName}: frame {frame + 1} of about {expectedFrameCount}";
+        }
+
+        static float VideoProgress(int frame, int expectedFrameCount)
+        {
+            // ffprobe's duration only estimates the frame count, so the bar stops short of full until ffmpeg ends.
+            if (expectedFrameCount <= 0)
+                return 0;
+
+            return Mathf.Min(0.99f, (float)frame / expectedFrameCount);
         }
 
         static bool TryFindAlpha(IReadOnlyList<string> imagePaths, Texture2D decoded, out bool hasAlpha)
@@ -338,13 +526,6 @@ namespace Brian.FrameVideo
         {
             if (!decoded.LoadImage(bytes))
                 throw new InvalidDataException($"{imagePath} isn't a PNG or JPG image Unity can read.");
-        }
-
-        static void FitToMaxSize(int sourceWidth, int sourceHeight, int maxSize, out int width, out int height)
-        {
-            float scale = Mathf.Min(1f, (float)maxSize / Mathf.Max(sourceWidth, sourceHeight));
-            width = Mathf.Max(1, Mathf.RoundToInt(sourceWidth * scale));
-            height = Mathf.Max(1, Mathf.RoundToInt(sourceHeight * scale));
         }
 
         /// <summary>
@@ -411,11 +592,25 @@ namespace Brian.FrameVideo
             return target;
         }
 
+        static void CopyToBytes(Color32[] pixels, byte[] rgba32)
+        {
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 pixel = pixels[i];
+                int target = i * 4;
+
+                rgba32[target] = pixel.r;
+                rgba32[target + 1] = pixel.g;
+                rgba32[target + 2] = pixel.b;
+                rgba32[target + 3] = pixel.a;
+            }
+        }
+
         /// <summary>
-        /// Copies the picture into the bottom-left corner of the padded frame, as RGBA32 bytes,
+        /// Copies the picture, RGBA32 bytes with the bottom row first, into the bottom-left corner of the padded frame,
         /// and fills the padding on the right and top by repeating the picture's edge pixels.
         /// </summary>
-        static void Pad(Color32[] pixels, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, byte[] padded)
+        static void Pad(byte[] pixels, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, byte[] padded)
         {
             // Repeated edges keep bilinear sampling at the crop from blending in black or transparent pixels.
             // The padding is under 4 pixels, so each padding pixel repeats a picture pixel of the same 4x4 block.
@@ -426,19 +621,36 @@ namespace Brian.FrameVideo
 
                 for (int x = 0; x < width; x++)
                 {
-                    Color32 pixel = pixels[sourceRow + Mathf.Min(x, contentWidth - 1)];
+                    int source = (sourceRow + Mathf.Min(x, contentWidth - 1)) * 4;
                     int target = (y * width + x) * 4;
 
-                    padded[target] = pixel.r;
-                    padded[target + 1] = pixel.g;
-                    padded[target + 2] = pixel.b;
-                    padded[target + 3] = pixel.a;
+                    padded[target] = pixels[source];
+                    padded[target + 1] = pixels[source + 1];
+                    padded[target + 2] = pixels[source + 2];
+                    padded[target + 3] = pixels[source + 3];
 
                     // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
                     if (!hasAlpha)
                         padded[target + 3] = 255;
                 }
             }
+        }
+
+        /// <summary>
+        /// Writes the bake result into <paramref name="video"/>: the frame size, frame count, frame rate, texture format and bake hash.
+        /// </summary>
+        static void ApplyResult(FrameVideo video, FrameEncoder encoder, string sourceHash)
+        {
+            FrameVideoStreamHeader header = encoder.header;
+
+            video.width = header.width;
+            video.height = header.height;
+            video.contentWidth = header.contentWidth;
+            video.contentHeight = header.contentHeight;
+            video.frameCount = header.frameCount;
+            video.framesPerSecond = header.framesPerSecond;
+            video.textureFormat = encoder.textureFormat;
+            video.bakeHash = CombineBakeHash(video, sourceHash);
         }
 
         static byte[] Compress(byte[] rgba32, int width, int height, TextureFormat textureFormat, int expectedSize)
@@ -491,6 +703,65 @@ namespace Brian.FrameVideo
                 File.Move(tempPath, streamPath);
         }
 
+        /// <summary>
+        /// Turns one frame of picture pixels at a time into a stored frame: pads it to whole blocks, finds its stored blocks,
+        /// compresses it to BC1 or BC7, and writes it.
+        /// </summary>
+        sealed class FrameEncoder
+        {
+            /// <summary>The stream header every frame shares. The frame count is left for the caller or the writer to fill.</summary>
+            public readonly FrameVideoStreamHeader header;
+
+            /// <summary>The compressed format of the frames: BC7 for a video with alpha, BC1 otherwise.</summary>
+            public readonly TextureFormat textureFormat;
+
+            readonly bool hasAlpha;
+            readonly int blackThreshold;
+            readonly byte[] paddedPixels;
+            readonly bool[] storedBlocks;
+
+            public FrameEncoder(int contentWidth, int contentHeight, float framesPerSecond, bool hasAlpha, int blackThreshold)
+            {
+                this.hasAlpha = hasAlpha;
+                this.blackThreshold = blackThreshold;
+
+                textureFormat = TextureFormat.DXT1;
+                int blockSize = Bc1BlockSize;
+                if (hasAlpha)
+                {
+                    textureFormat = TextureFormat.BC7;
+                    blockSize = Bc7BlockSize;
+                }
+
+                header = new FrameVideoStreamHeader
+                {
+                    width = FrameVideoPadding.PadToBlock(contentWidth),
+                    height = FrameVideoPadding.PadToBlock(contentHeight),
+                    contentWidth = contentWidth,
+                    contentHeight = contentHeight,
+                    framesPerSecond = framesPerSecond,
+                    textureFormat = (int)textureFormat,
+                    blockSize = blockSize,
+                    emptyBlock = CompressEmptyBlock(textureFormat, hasAlpha, blockSize),
+                };
+
+                paddedPixels = new byte[header.width * header.height * 4];
+                storedBlocks = new bool[header.blockCount];
+            }
+
+            /// <summary>
+            /// Encodes one frame and writes it with <paramref name="writer"/>.
+            /// </summary>
+            /// <param name="contentPixels">The picture, contentWidth x contentHeight RGBA32 pixels with the bottom row first.</param>
+            /// <param name="writer">The writer of the stream file the frame belongs to.</param>
+            public void Encode(byte[] contentPixels, FrameVideoStreamWriter writer)
+            {
+                Pad(contentPixels, header.contentWidth, header.contentHeight, header.width, header.height, hasAlpha, paddedPixels);
+                FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, hasAlpha, blackThreshold, storedBlocks);
+                writer.WriteFrame(storedBlocks, Compress(paddedPixels, header.width, header.height, textureFormat, header.expandedFrameSize));
+            }
+        }
+
         sealed class BakeHasher : IDisposable
         {
             readonly SHA256 sha = SHA256.Create();
@@ -503,6 +774,27 @@ namespace Brian.FrameVideo
             public void Append(byte[] bytes)
             {
                 sha.TransformBlock(bytes, 0, bytes.Length, null, 0);
+            }
+
+            /// <summary>
+            /// Adds the rest of <paramref name="stream"/>, read in pieces, as <see cref="Append(byte[])"/> would add all of it at once.
+            /// Calls <paramref name="isCanceledAfter"/> with each piece's byte count, and returns false, with the stream part read,
+            /// once it returns true.
+            /// </summary>
+            public bool Append(Stream stream, Func<int, bool> isCanceledAfter)
+            {
+                byte[] buffer = new byte[1024 * 1024];
+                int count;
+
+                while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    sha.TransformBlock(buffer, 0, count, null, 0);
+
+                    if (isCanceledAfter(count))
+                        return false;
+                }
+
+                return true;
             }
 
             public string Finish()
