@@ -30,5 +30,15 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(expected, value);
             Assert.AreEqual(data.Length, offset);
         }
+
+        [Test]
+        public void Read_RejectsAValueAboveIntMaxValue()
+        {
+            // Four full bytes then 0x08 sets bit 31, one past int.MaxValue.
+            byte[] data = { 0xFF, 0xFF, 0xFF, 0xFF, 0x08 };
+            int offset = 0;
+
+            Assert.Throws<InvalidDataException>(() => VariableLengthInteger.Read(data, ref offset, data.Length));
+        }
     }
 }

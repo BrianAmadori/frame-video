@@ -77,7 +77,7 @@ namespace Brian.FrameVideo.Tests
 
             for (int i = 0; i < bytes.Length; i++)
             {
-                bytes[i] = BlockByte(frame, i / 8);
+                bytes[i] = (byte)(frame * 16 + i / 8 + 1);
             }
 
             return bytes;
@@ -92,7 +92,7 @@ namespace Brian.FrameVideo.Tests
                 int block = i / 8;
 
                 if (storedBlocks[block])
-                    bytes[i] = BlockByte(frame, block);
+                    bytes[i] = (byte)(frame * 16 + block + 1);
                 else
                     bytes[i] = emptyBlock[i % 8];
             }
@@ -100,9 +100,5 @@ namespace Brian.FrameVideo.Tests
             return bytes;
         }
 
-        static byte BlockByte(int frame, int block)
-        {
-            return (byte)(frame * 16 + block + 1);
-        }
     }
 }

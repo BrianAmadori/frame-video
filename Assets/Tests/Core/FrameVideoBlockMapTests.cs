@@ -128,6 +128,17 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(expected, destination);
         }
 
+        [Test]
+        public void Expand_RejectsAFrameLongerThanItsMapAndStoredBlocks()
+        {
+            // The map 0,1,3 stores one 8-byte block, so 3 + 8 = 11 bytes, and a 12th byte means the runs don't match the frame.
+            List<byte> frameData = new List<byte> { 0, 1, 3 };
+            frameData.AddRange(Filled(8, 0x11));
+            frameData.Add(0x00);
+
+            Assert.Throws<InvalidDataException>(() => FrameVideoBlockMap.Expand(frameData.ToArray(), frameData.Count, 4, Filled(8, 0x00), new byte[32]));
+        }
+
         static byte[] MakeFrame(int width, int height, byte r, byte g, byte b, byte a)
         {
             byte[] pixels = new byte[width * height * 4];

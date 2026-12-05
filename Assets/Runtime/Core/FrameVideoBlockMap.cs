@@ -146,8 +146,9 @@ namespace Brian.FrameVideo
             while (block < blockCount)
             {
                 int run = VariableLengthInteger.Read(frameData, ref cursor, frameDataLength);
-                if (run > blockCount - block)
-                    throw new InvalidDataException($"The block map's runs add up to more than the frame's {blockCount} blocks.");
+                bool isValidRun = run >= 0 && run <= blockCount - block;
+                if (!isValidRun)
+                    throw new InvalidDataException($"The block map holds a run of {run}, outside the frame's remaining {blockCount - block} blocks.");
 
                 if (storedBlocks != null)
                 {
@@ -167,6 +168,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Rebuilds the full compressed frame a texture expects from one frame's data:
         /// each stored block goes back in its place, and <paramref name="emptyBlock"/> fills every other block.
+        /// Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't fill the frame's data exactly.
         /// </summary>
         /// <param name="frameData">One frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameDataLength">The number of bytes in <paramref name="frameData"/> that belong to the frame.</param>
@@ -210,6 +212,10 @@ namespace Brian.FrameVideo
                 block += run;
                 runIsStored = !runIsStored;
             }
+
+            bool fillsFrameData = blockCursor == frameDataLength;
+            if (!fillsFrameData)
+                throw new InvalidDataException($"The frame's block map and stored blocks take {blockCursor} bytes, but the frame holds {frameDataLength}.");
         }
 
         static void CheckBlockAligned(int width, int height)

@@ -48,6 +48,12 @@ namespace Brian.FrameVideo
 
                 byte current = data[offset];
                 offset++;
+
+                // The fifth byte holds bits 28 to 30 only, so the value stays within int.MaxValue.
+                bool overflows = shift == 28 && (current & 0x7F) > 0x07;
+                if (overflows)
+                    throw new InvalidDataException("A variable-length integer is larger than int.MaxValue.");
+
                 value |= (current & 0x7F) << shift;
 
                 bool isLastByte = (current & 0x80) == 0;

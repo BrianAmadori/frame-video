@@ -24,6 +24,12 @@ namespace Brian.FrameVideo
         /// <summary>The extension of a stream file.</summary>
         public const string FileExtension = ".fvstream";
 
+        /// <summary>The numeric value of Unity's <c>TextureFormat.DXT1</c>, the BC1 format.</summary>
+        public const int Bc1TextureFormat = 10;
+
+        /// <summary>The numeric value of Unity's <c>TextureFormat.BC7</c>.</summary>
+        public const int Bc7TextureFormat = 25;
+
         const int TableEntrySize = sizeof(long) + sizeof(int);
 
         /// <summary>
@@ -54,9 +60,17 @@ namespace Brian.FrameVideo
                 header.textureFormat = reader.ReadInt32();
                 header.blockSize = reader.ReadInt32();
 
-                bool isValid = header.width > 0 && header.height > 0 && header.frameCount > 0 && header.blockSize > 0;
-                if (!isValid)
-                    throw new InvalidDataException("The stream header holds an empty frame size, frame count or block size.");
+                bool isBlockAligned = header.width > 0 && header.height > 0 && header.width % FrameVideoBlockMap.BlockPixels == 0 && header.height % FrameVideoBlockMap.BlockPixels == 0;
+                if (!isBlockAligned)
+                    throw new InvalidDataException($"The stream's frame size {header.width}x{header.height} isn't a positive multiple of {FrameVideoBlockMap.BlockPixels}.");
+
+                bool hasKnownBlockSize = header.blockSize == BlockSizeOf(header.textureFormat);
+                if (!hasKnownBlockSize)
+                    throw new InvalidDataException($"The stream's texture format {header.textureFormat} doesn't match its block size {header.blockSize}.");
+
+                bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
+                if (!fitsFrameTable)
+                    throw new InvalidDataException($"The stream's frame count {header.frameCount} doesn't fit its {stream.Length}-byte file.");
 
                 header.emptyBlock = reader.ReadBytes(header.blockSize);
                 header.frameOffsets = new long[header.frameCount];
@@ -69,8 +83,35 @@ namespace Brian.FrameVideo
                 }
 
                 header.frameDataStart = stream.Position;
+                long frameDataLength = stream.Length - header.frameDataStart;
+
+                for (int i = 0; i < header.frameCount; i++)
+                {
+                    long offset = header.frameOffsets[i];
+                    int size = header.frameSizes[i];
+                    bool fitsFile = offset >= 0 && size > 0 && offset + size <= frameDataLength;
+
+                    if (!fitsFile)
+                        throw new InvalidDataException($"Frame {i}'s table entry (offset {offset}, size {size}) falls outside the file.");
+                }
+
                 return header;
             }
+        }
+
+        /// <summary>
+        /// Returns the size in bytes of one compressed 4x4 block in <paramref name="textureFormat"/>, or 0 for a format a stream can't hold.
+        /// </summary>
+        /// <param name="textureFormat">The numeric value of Unity's <c>TextureFormat</c>.</param>
+        public static int BlockSizeOf(int textureFormat)
+        {
+            if (textureFormat == Bc1TextureFormat)
+                return 8;
+
+            if (textureFormat == Bc7TextureFormat)
+                return 16;
+
+            return 0;
         }
 
         /// <summary>
@@ -83,8 +124,11 @@ namespace Brian.FrameVideo
         /// <param name="destination">Receives the frame's data. Must hold <see cref="FrameVideoStreamHeader.largestFrameSize"/> bytes.</param>
         public static int ReadFrame(Stream stream, FrameVideoStreamHeader header, int frame, byte[] destination)
         {
-            if (frame < 0 || frame >= header.frameCount)
+            bool isInStream = frame >= 0 && frame < header.frameCount;
+            if (!isInStream)
+            {
                 throw new ArgumentOutOfRangeException(nameof(frame), frame, $"The stream has {header.frameCount} frames.");
+            }
 
             int size = header.frameSizes[frame];
             stream.Position = header.frameDataStart + header.frameOffsets[frame];
