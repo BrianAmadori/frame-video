@@ -40,6 +40,7 @@ namespace Brian.FrameVideo.Tests
             // frame 9 from 0 to 0.1 s, frame 8 from 0.1 to 0.2 s, and so on.
             tenFrames.wrap = wrap;
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
+            surface.playModeForTests = true;
             surface.Play();
             surface.video = tenFrames;
             surface.speed = -1;
@@ -64,6 +65,7 @@ namespace Brian.FrameVideo.Tests
             // e = 1.05 s: 9 - floor(10.5) = -1, which Hold keeps at frame 0 and Loop wraps to frame 9.
             tenFrames.wrap = wrap;
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
+            surface.playModeForTests = true;
             surface.Play();
             surface.video = tenFrames;
             surface.speed = -1;
@@ -107,6 +109,7 @@ namespace Brian.FrameVideo.Tests
         public void PlayFor_PositiveSpeed_StartsOnTheFirstFrame()
         {
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
+            surface.playModeForTests = true;
             surface.Play();
             surface.video = tenFrames;
 

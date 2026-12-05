@@ -16,8 +16,8 @@ namespace Brian.FrameVideo
     /// </summary>
     /// <remarks>
     /// With <see cref="playOnEnable"/> on, the surface calls <see cref="Play"/> each time it is enabled in play mode, so its video plays from the start.
-    /// Code controls playback with <see cref="Play"/>, <see cref="Pause"/>, <see cref="Stop"/>, <see cref="playbackTime"/> and <see cref="frame"/>,
-    /// and hears about it through the events, which fire in play mode only.
+    /// Code controls playback in play mode with <see cref="Play"/>, <see cref="Pause"/>, <see cref="Stop"/>, <see cref="playbackTime"/> and <see cref="frame"/>,
+    /// and hears about it through the events, which fire in play mode only. In edit mode the playback calls do nothing.
     /// With Play On Enable off and no playback call made, an Animator or the Animation window keys <see cref="time"/>.
     /// A Timeline track, an Animator keying <see cref="time"/>, and <see cref="Show"/> drive the surface from outside: they don't change <see cref="state"/>.
     /// While a <see cref="FrameVideoTrack"/> drives the surface, the surface neither plays nor shows its own video, and the playback calls change only the state.
@@ -75,8 +75,38 @@ namespace Brian.FrameVideo
         FrameVideo errorVideo;
         string errorBakeHash;
 
-        /// <summary>Lets EditMode tests receive the events, which otherwise fire only in play mode.</summary>
-        internal bool raisesEventsInEditMode;
+        /// <summary>The video the clock started for. Another video restarts the clock from its own start.</summary>
+        FrameVideo clockVideo;
+
+        /// <summary>Lets EditMode tests act as play mode: the playback calls work and the events fire.</summary>
+        internal bool playModeForTests;
+
+        enum PendingEventKind { Looped, StateChange, Seeked, Frame, Error }
+
+        /// <summary>An event a step queued, raised once the step has updated the state and the frame.</summary>
+        struct PendingEvent
+        {
+            public PendingEventKind kind;
+            public int version;
+            public FrameVideoPlaybackState previous;
+            public FrameVideoPlaybackState current;
+            public FrameVideo video;
+            public string bakeHash;
+            public int frame;
+            public bool isReadLate;
+            public string message;
+        }
+
+        readonly List<PendingEvent> pendingEvents = new List<PendingEvent>();
+        bool isRaisingEvents;
+
+        /// <summary>A frame the last show put on screen, waiting for its step to queue its events after the state events.</summary>
+        bool hasUnreportedFrame;
+        FrameVideo unreportedVideo;
+        string unreportedBakeHash;
+        int unreportedFrame;
+        bool isUnreportedFrameLate;
+        string unreportedError;
 
         /// <summary>True once the clock has its start for the video it plays, which waits until the surface has a baked video.</summary>
         bool hasPlayStart;
@@ -150,7 +180,10 @@ namespace Brian.FrameVideo
             }
         }
 
-        bool raisesEvents => Application.isPlaying || raisesEventsInEditMode;
+        bool isInPlayMode => Application.isPlaying || playModeForTests;
+
+        /// <summary>True when the playback calls act: in play mode, on an active and enabled surface.</summary>
+        bool canControlPlayback => isInPlayMode && isActiveAndEnabled;
 
         bool isExternalFrameStanding => isShowingExternalFrame && video == appliedVideo && time == appliedTime;
 
@@ -163,6 +196,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// The number of frames the surface had to wait for since it was enabled, because the read-ahead hadn't read them yet.
         /// The first frame and a jump always count. Playing steadily forward or backward shouldn't add to it.
+        /// A frame that couldn't be read doesn't count: <see cref="OnError"/> reports it.
         /// </summary>
         public int framesReadLate => reader != null ? reader.missCount : 0;
 
@@ -176,7 +210,8 @@ namespace Brian.FrameVideo
         /// The playback clock: the position in the surface's own video in seconds, from 0 to <see cref="length"/>.
         /// Playing moves it by <see cref="speed"/> times the frame time. Setting it seeks: the frame there shows, a stopped or finished
         /// surface becomes paused there, and <see cref="OnSeeked"/> fires. A Hold video keeps the value between 0 and the length,
-        /// and a Loop video wraps it. Without a baked video, or on a disabled surface, setting it does nothing.
+        /// and a Loop video wraps it. Without a baked video, in edit mode, or on a disabled surface, setting it does nothing.
+        /// A stopped or disabled surface reads its start: 0, or the length at a negative speed.
         /// </summary>
         public double playbackTime
         {
@@ -242,15 +277,25 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Plays the surface's own video. From Stopped or Finished, playing starts from the start: frame 0, or the last frame
-        /// when <see cref="speed"/> is negative. From Paused, it continues from where it is. Playing already, it does nothing.
-        /// A frame from a <see cref="Show"/> call stops standing. While a track drives the surface, only the state changes.
-        /// On a disabled surface it does nothing, as the other playback calls do: Play On Enable plays it when it is enabled.
+        /// when <see cref="speed"/> is negative. From Paused, it continues from where it is. Already playing, it only takes the frame
+        /// back from a standing <see cref="Show"/> frame. A frame from a <see cref="Show"/> call stops standing in every case.
+        /// While a track drives the surface, only the state changes.
+        /// In edit mode, and on a disabled surface, it does nothing, as the other playback calls do: edit mode shows <see cref="time"/>,
+        /// and Play On Enable plays the surface when it is enabled.
         /// </summary>
         public void Play()
         {
-            FrameVideoPlaybackState previous = playbackState;
-            if (previous == FrameVideoPlaybackState.Playing || !isActiveAndEnabled)
+            if (!canControlPlayback)
                 return;
+
+            FrameVideoPlaybackState previous = playbackState;
+            if (previous == FrameVideoPlaybackState.Playing)
+            {
+                TakeFrame();
+                ShowClockFrame();
+                FlushEvents();
+                return;
+            }
 
             if (previous != FrameVideoPlaybackState.Paused)
                 RestartClock();
@@ -258,26 +303,29 @@ namespace Brian.FrameVideo
             TakeFrame();
             int version = SetState(FrameVideoPlaybackState.Playing);
             ShowClockFrame();
-            RaiseStateEvents(previous, FrameVideoPlaybackState.Playing, version);
+            EnqueueStateChange(previous, FrameVideoPlaybackState.Playing, version);
+            FlushEvents();
         }
 
-        /// <summary>Pauses a playing surface. The frame stays on screen. Not playing, it does nothing.</summary>
+        /// <summary>Pauses a playing surface. The frame stays on screen. Not playing, in edit mode or disabled, it does nothing.</summary>
         public void Pause()
         {
-            if (playbackState != FrameVideoPlaybackState.Playing || !isActiveAndEnabled)
+            if (!canControlPlayback || playbackState != FrameVideoPlaybackState.Playing)
                 return;
 
             int version = SetState(FrameVideoPlaybackState.Paused);
-            RaiseStateEvents(FrameVideoPlaybackState.Playing, FrameVideoPlaybackState.Paused, version);
+            EnqueueStateChange(FrameVideoPlaybackState.Playing, FrameVideoPlaybackState.Paused, version);
+            FlushEvents();
         }
 
         /// <summary>
         /// Stops playback and goes back to the start: frame 0, or the last frame when <see cref="speed"/> is negative, kept on screen.
         /// A frame from a <see cref="Show"/> call stops standing. While a track drives the surface, the track keeps its frame.
+        /// In edit mode, and on a disabled surface, it does nothing.
         /// </summary>
         public void Stop()
         {
-            if (!isActiveAndEnabled)
+            if (!canControlPlayback)
                 return;
 
             FrameVideoPlaybackState previous = playbackState;
@@ -287,7 +335,9 @@ namespace Brian.FrameVideo
             ShowClockFrame();
 
             if (previous != FrameVideoPlaybackState.Stopped)
-                RaiseStateEvents(previous, FrameVideoPlaybackState.Stopped, version);
+                EnqueueStateChange(previous, FrameVideoPlaybackState.Stopped, version);
+
+            FlushEvents();
         }
 
         /// <summary>
@@ -299,9 +349,9 @@ namespace Brian.FrameVideo
         /// </summary>
         public void Show(FrameVideo video, float time)
         {
-            // Set first, so a handler of the frame events that calls Play or Stop takes the frame back for good.
             isShowingExternalFrame = true;
             ShowFrame(video, FrameOf(video, time));
+            FlushEvents();
         }
 
         /// <summary>
@@ -335,26 +385,32 @@ namespace Brian.FrameVideo
         {
             playbackState = FrameVideoPlaybackState.Stopped;
             usesClock = false;
-            hasPlayStart = false;
-            clock = 0;
+            RestartClock();
             isShowingExternalFrame = false;
 
-            if (Application.isPlaying && playOnEnable)
+            if (isInPlayMode && playOnEnable)
+            {
                 Play();
-            else
-                ShowFields(time);
+                return;
+            }
+
+            ShowFields(time);
+            FlushEvents();
         }
 
         void OnDisable()
         {
+            // A disabled surface is stopped, with its clock at the start, as after Stop.
             FrameVideoPlaybackState previous = playbackState;
             int version = SetState(FrameVideoPlaybackState.Stopped);
             usesClock = false;
-            hasPlayStart = false;
+            RestartClock();
             Release();
 
             if (previous != FrameVideoPlaybackState.Stopped)
-                RaiseStateEvents(previous, FrameVideoPlaybackState.Stopped, version);
+                EnqueueStateChange(previous, FrameVideoPlaybackState.Stopped, version);
+
+            FlushEvents();
         }
 
         void OnDestroy()
@@ -374,17 +430,21 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Plays the surface's own video on by <paramref name="deltaTime"/> seconds at <see cref="speed"/>, shows the frame, then raises
         /// the events, so handlers see the new state and frame. Does nothing unless playing.
-        /// The first call after a start that waited for a baked video shows the start. Later ones advance the clock first, as an Animator does.
+        /// The first call after a start that waited for a baked video shows the start, and so does the first call after <see cref="video"/>
+        /// changes: a new video plays from its own start, with no wraps counted from the old clock. Later calls advance the clock first,
+        /// as an Animator does.
         /// </summary>
         internal void PlayFor(float deltaTime)
         {
             if (playbackState != FrameVideoPlaybackState.Playing)
                 return;
 
+            SyncClockToVideo();
             bool startsNow = StartClock();
             if (startsNow || !hasPlayStart)
             {
                 ShowClockFrame();
+                FlushEvents();
                 return;
             }
 
@@ -392,13 +452,15 @@ namespace Brian.FrameVideo
             int version = isFinished ? SetState(FrameVideoPlaybackState.Finished) : playbackVersion;
             ShowClockFrame();
 
-            for (int i = 0; i < loops && version == playbackVersion; i++)
+            for (int i = 0; i < loops; i++)
             {
-                Raise(OnLooped);
+                Enqueue(new PendingEvent { kind = PendingEventKind.Looped, version = version });
             }
 
             if (isFinished)
-                RaiseStateEvents(FrameVideoPlaybackState.Playing, FrameVideoPlaybackState.Finished, version);
+                EnqueueStateChange(FrameVideoPlaybackState.Playing, FrameVideoPlaybackState.Finished, version);
+
+            FlushEvents();
         }
 
         /// <summary>Puts the clock back at the start, or leaves it to wait for a baked video.</summary>
@@ -421,8 +483,16 @@ namespace Brian.FrameVideo
 
             playsBackward = speed < 0;
             clock = FrameVideoPlaybackClock.StartOf(ClockLength(), playsBackward);
+            clockVideo = video;
             hasPlayStart = true;
             return true;
+        }
+
+        /// <summary>Lets the clock start again from the start of a <see cref="video"/> other than the one it started for.</summary>
+        void SyncClockToVideo()
+        {
+            if (hasPlayStart && clockVideo != video)
+                hasPlayStart = false;
         }
 
         /// <summary>The video's length from its frame count and rate, in double precision. Call it only with a baked video.</summary>
@@ -437,24 +507,27 @@ namespace Brian.FrameVideo
             if (video == null || !video.isBaked)
                 return -1;
 
+            SyncClockToVideo();
             StartClock();
             return FrameVideoPlaybackClock.FrameAt(clock, video.framesPerSecond, video.frameCount, video.wrap, playsBackward);
         }
 
         void Seek(double position)
         {
-            if (video == null || !video.isBaked || !isActiveAndEnabled)
+            if (!canControlPlayback || video == null || !video.isBaked)
                 return;
 
+            SyncClockToVideo();
             StartClock();
             SeekTo(position);
         }
 
         void SeekToFrame(int target)
         {
-            if (video == null || !video.isBaked || !isActiveAndEnabled)
+            if (!canControlPlayback || video == null || !video.isBaked)
                 return;
 
+            SyncClockToVideo();
             StartClock();
             int clamped = Mathf.Clamp(target, 0, video.frameCount - 1);
             SeekTo(FrameVideoPlaybackClock.FrameStart(clamped, video.framesPerSecond, playsBackward));
@@ -462,7 +535,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Moves the clock to <paramref name="position"/> and shows its frame. A stopped or finished surface becomes paused there,
-        /// so <see cref="Play"/> continues from it. Raises <see cref="OnSeeked"/>, then the state events.
+        /// since it is no longer at its start or end, so <see cref="Play"/> continues from it. Raises the state events, then
+        /// <see cref="OnSeeked"/>, then the frame events.
         /// </summary>
         void SeekTo(double position)
         {
@@ -474,13 +548,11 @@ namespace Brian.FrameVideo
             int version = SetState(leavesEnd ? FrameVideoPlaybackState.Paused : previous);
             ShowClockFrame();
 
-            if (version != playbackVersion)
-                return;
-
-            Raise(OnSeeked);
-
             if (leavesEnd)
-                RaiseStateEvents(previous, FrameVideoPlaybackState.Paused, version);
+                EnqueueStateChange(previous, FrameVideoPlaybackState.Paused, version);
+
+            Enqueue(new PendingEvent { kind = PendingEventKind.Seeked, version = version });
+            FlushEvents();
         }
 
         /// <summary>Lets the clock pick the surface's own frame, and ends a standing <see cref="Show"/> frame.</summary>
@@ -490,7 +562,7 @@ namespace Brian.FrameVideo
             isShowingExternalFrame = false;
         }
 
-        /// <summary>Sets the state and marks a playback change. Returns the new version, which the events raised for the change compare against.</summary>
+        /// <summary>Sets the state and marks a playback change. Returns the new version, which the events queued for the change carry.</summary>
         int SetState(FrameVideoPlaybackState newState)
         {
             playbackState = newState;
@@ -498,20 +570,100 @@ namespace Brian.FrameVideo
             return playbackVersion;
         }
 
-        /// <summary>
-        /// Raises <see cref="OnStateChanged"/>, then the event for the new state. Stops once a handler has changed playback since
-        /// <paramref name="version"/>, as when an OnFinished handler calls Play, so no stale event follows.
-        /// </summary>
-        void RaiseStateEvents(FrameVideoPlaybackState previous, FrameVideoPlaybackState current, int version)
+        // Events. Each step (an update, Play, Pause, Stop, a seek, a Show, a keyed time) queues its events in this order:
+        // OnLooped once per wrap, OnStateChanged and the new state's event, OnSeeked, then OnFrameChanged and OnFrameReadLate.
+        // The queue is raised after the step has updated the state and the frame. A handler that changes playback queues its
+        // own events after the ones already queued. A queued OnLooped or state change goes stale once playback changed since
+        // its step, and a frame event once its frame no longer shows; stale events are dropped. A state change that has
+        // started raising always raises its specific event too. The events fire in play mode only.
+
+        void EnqueueStateChange(FrameVideoPlaybackState previous, FrameVideoPlaybackState current, int version)
         {
-            if (version != playbackVersion)
+            Enqueue(new PendingEvent { kind = PendingEventKind.StateChange, previous = previous, current = current, version = version });
+        }
+
+        void Enqueue(PendingEvent pending)
+        {
+            if (isInPlayMode)
+                pendingEvents.Add(pending);
+        }
+
+        /// <summary>Queues the frame or error the last show left unreported, then raises everything queued, unless a raise is already under way.</summary>
+        void FlushEvents()
+        {
+            if (unreportedError != null)
+            {
+                Enqueue(new PendingEvent { kind = PendingEventKind.Error, message = unreportedError });
+                unreportedError = null;
+            }
+
+            if (hasUnreportedFrame)
+            {
+                Enqueue(new PendingEvent { kind = PendingEventKind.Frame, video = unreportedVideo, bakeHash = unreportedBakeHash, frame = unreportedFrame, isReadLate = isUnreportedFrameLate });
+                hasUnreportedFrame = false;
+                unreportedVideo = null;
+            }
+
+            if (isRaisingEvents)
                 return;
 
-            Raise(OnStateChanged, previous, current);
+            isRaisingEvents = true;
 
-            if (version != playbackVersion)
-                return;
+            try
+            {
+                // Handlers may queue more events, which this loop reaches in turn.
+                for (int i = 0; i < pendingEvents.Count; i++)
+                {
+                    RaisePending(pendingEvents[i]);
+                }
+            }
+            finally
+            {
+                pendingEvents.Clear();
+                isRaisingEvents = false;
+            }
+        }
 
+        void RaisePending(PendingEvent pending)
+        {
+            switch (pending.kind)
+            {
+                case PendingEventKind.Looped:
+                    if (pending.version == playbackVersion)
+                        Raise(OnLooped);
+                    break;
+
+                case PendingEventKind.StateChange:
+                    if (pending.version != playbackVersion)
+                        break;
+
+                    Raise(OnStateChanged, pending.previous, pending.current);
+                    RaiseStateEvent(pending.previous, pending.current);
+                    break;
+
+                case PendingEventKind.Seeked:
+                    Raise(OnSeeked);
+                    break;
+
+                case PendingEventKind.Frame:
+                    bool stillShows = shownVideo == pending.video && shownFrame == pending.frame && shownBakeHash == pending.bakeHash;
+                    if (!stillShows)
+                        break;
+
+                    Raise(OnFrameChanged, pending.frame);
+
+                    if (pending.isReadLate)
+                        Raise(OnFrameReadLate, pending.frame);
+                    break;
+
+                case PendingEventKind.Error:
+                    Raise(OnError, pending.message);
+                    break;
+            }
+        }
+
+        void RaiseStateEvent(FrameVideoPlaybackState previous, FrameVideoPlaybackState current)
+        {
             switch (current)
             {
                 case FrameVideoPlaybackState.Playing:
@@ -529,51 +681,59 @@ namespace Brian.FrameVideo
             }
         }
 
-        // The events fire in play mode only. A handler's exception is logged and doesn't stop playback,
-        // though the handlers after it on the same event miss that one call.
+        // Each handler is called on its own, so one that throws is logged and the handlers after it still run.
 
         void Raise(Action<FrameVideoSurface> handlers)
         {
-            if (handlers == null || !raisesEvents)
+            if (handlers == null)
                 return;
 
-            try
+            foreach (Delegate handler in handlers.GetInvocationList())
             {
-                handlers(this);
-            }
-            catch (Exception exception)
-            {
-                Debug.LogException(exception, this);
+                try
+                {
+                    ((Action<FrameVideoSurface>)handler)(this);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception, this);
+                }
             }
         }
 
         void Raise<T>(Action<FrameVideoSurface, T> handlers, T value)
         {
-            if (handlers == null || !raisesEvents)
+            if (handlers == null)
                 return;
 
-            try
+            foreach (Delegate handler in handlers.GetInvocationList())
             {
-                handlers(this, value);
-            }
-            catch (Exception exception)
-            {
-                Debug.LogException(exception, this);
+                try
+                {
+                    ((Action<FrameVideoSurface, T>)handler)(this, value);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception, this);
+                }
             }
         }
 
         void Raise(Action<FrameVideoSurface, FrameVideoPlaybackState, FrameVideoPlaybackState> handlers, FrameVideoPlaybackState previous, FrameVideoPlaybackState current)
         {
-            if (handlers == null || !raisesEvents)
+            if (handlers == null)
                 return;
 
-            try
+            foreach (Delegate handler in handlers.GetInvocationList())
             {
-                handlers(this, previous, current);
-            }
-            catch (Exception exception)
-            {
-                Debug.LogException(exception, this);
+                try
+                {
+                    ((Action<FrameVideoSurface, FrameVideoPlaybackState, FrameVideoPlaybackState>)handler)(this, previous, current);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception, this);
+                }
             }
         }
 
@@ -581,22 +741,20 @@ namespace Brian.FrameVideo
         {
             // Shows a time that code wrote, after any Animator has written its keys this frame.
             if (!usesClock)
-            {
                 ShowFields(time);
-                return;
-            }
-
-            // A paused, stopped or finished frame is pushed again, so a renderer target change applies to it.
-            if (playbackState != FrameVideoPlaybackState.Playing)
-                ShowClockFrame();
+            else if (playbackState != FrameVideoPlaybackState.Playing)
+                ShowClockFrame(); // A paused, stopped or finished frame is pushed again, so a renderer target change applies to it.
             else if (isDriven || isExternalFrameStanding)
                 ShowHeldFrameOnNewTarget();
+
+            FlushEvents();
         }
 
         void OnDidApplyAnimationProperties()
         {
             // Unity sends this message after an Animator or the Animation window writes the surface's animated fields.
             ShowCurrent();
+            FlushEvents();
         }
 
 #if UNITY_EDITOR
@@ -609,8 +767,11 @@ namespace Brian.FrameVideo
 
         void ShowAfterValidate()
         {
-            if (this != null)
-                ShowCurrent();
+            if (this == null)
+                return;
+
+            ShowCurrent();
+            FlushEvents();
         }
 
         void Reset()
@@ -750,10 +911,12 @@ namespace Brian.FrameVideo
             if (isShown)
                 return;
 
-            Raise(OnFrameChanged, frame);
-
-            if (isReadLate)
-                Raise(OnFrameReadLate, frame);
+            // The step that showed it queues its events after its state events.
+            hasUnreportedFrame = true;
+            unreportedVideo = frameVideo;
+            unreportedBakeHash = frameVideo.bakeHash;
+            unreportedFrame = frame;
+            isUnreportedFrameLate = isReadLate;
         }
 
         /// <summary>
@@ -763,13 +926,13 @@ namespace Brian.FrameVideo
         void ReportError(FrameVideo frameVideo, int frame)
         {
             bool isReported = isErrorReported && errorVideo == frameVideo && errorBakeHash == frameVideo.bakeHash;
-            if (isReported || !raisesEvents)
+            if (isReported || !isInPlayMode)
                 return;
 
             isErrorReported = true;
             errorVideo = frameVideo;
             errorBakeHash = frameVideo.bakeHash;
-            Raise(OnError, reader.lastError ?? $"Frame video '{frameVideo.name}' can't read frame {frame}.");
+            unreportedError = reader.lastError ?? $"Frame video '{frameVideo.name}' can't read frame {frame}.";
         }
 
         /// <summary>

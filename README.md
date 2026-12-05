@@ -26,7 +26,7 @@ Changing the source or a bake setting bakes again automatically.
 
 ## Playing backward
 
-Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: playing then starts from the video's end and goes back to frame 0, where *Wrap* finishes or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video finishes at once and holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that weren't read in time.
+Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: playing then starts from the video's end and goes back to frame 0, where *Wrap* finishes or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video finishes at once and holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that showed late because they weren't read in time. A frame that can't be read at all doesn't count there: `OnError` reports it.
 
 ## Playback API
 
@@ -36,7 +36,8 @@ Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and h
 - `Play()` starts from the start when stopped or finished: frame 0, or the last frame at a negative *Speed*. From paused, it continues where it is.
 - `Pause()` keeps the frame on screen. `Stop()` goes back to the start frame and keeps it on screen.
 - `playbackTime` is the playback clock in seconds, from 0 to `length`, and `frame` is the frame showing. Setting either one seeks. A stopped or finished surface becomes paused there, so `Play()` continues from the seek.
-- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback, and on a disabled surface the playback calls do nothing.
+- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback, and a stopped or disabled surface's `playbackTime` reads its start.
+- The playback calls act in play mode only, on an enabled surface. In edit mode they do nothing, since edit mode shows *Time* as the Animation window keys it.
 
 | Event | Fires when |
 |---|---|
@@ -48,10 +49,12 @@ Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and h
 | `OnLooped` | a Loop video wraps, once per wrap, also several in one frame |
 | `OnSeeked` | `playbackTime` or `frame` is set |
 | `OnFrameChanged(surface, frame)` | a different frame shows, from any source |
-| `OnFrameReadLate(surface, frame)` | the main thread waited for a frame (*Frames Read Late* counts these) |
+| `OnFrameReadLate(surface, frame)` | a frame showed late because the main thread waited for its read (*Frames Read Late* counts these) |
 | `OnError(surface, message)` | the stream file is missing or unreadable, once per failure |
 
-The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. They fire after the surface's state and frame are updated, so a handler can call `Play()` or `Stop()`. An exception in a handler is logged and playback goes on.
+The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. Each step (an update, a playback call, a seek) raises its events after the surface's state and frame are updated, in this order: `OnLooped`, `OnStateChanged` and the new state's event, `OnSeeked`, then `OnFrameChanged` and `OnFrameReadLate`. A handler can call `Play()` or `Stop()`: its own events follow the ones already under way, and the rest of the step's events that its change made stale are dropped, such as a frame that no longer shows. Each handler runs on its own: one that throws is logged, and the handlers after it still run.
+
+Disabling the object, unloading its scene and leaving play mode all stop playback, so they raise `OnStateChanged` and `OnStopped`. A handler on an object that may already be destroyed by then should check for that (`if (this == null) return;`) or unsubscribe in its own `OnDisable`.
 
 A Timeline track, an Animator keying *Time*, and `Show()` drive the surface from outside and don't change `state`, though `OnFrameChanged`, `OnFrameReadLate` and `OnError` still fire for them. While a track drives the surface, `Play()` and the other calls change only the state, and the track keeps control of the frame. Once code calls the playback API, the playback clock picks the surface's own frame until the object is disabled, so an Animator's keyed *Time* no longer shows.
 
