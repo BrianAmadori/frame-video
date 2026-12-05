@@ -380,8 +380,12 @@ namespace Brian.FrameVideo
         /// </summary>
         void ShowOnRenderer(Renderer target)
         {
+            // With no property to show on, the frame set on the old one comes off.
             if (string.IsNullOrEmpty(textureProperty))
+            {
+                RestoreRenderer();
                 return;
+            }
 
             Material material = SharedMaterialAt(target, materialIndex);
             bool hasSlot = materialIndex >= 0 && materialIndex < SharedMaterials.Count;
@@ -416,8 +420,14 @@ namespace Brian.FrameVideo
                 materialScaleOffset.z * shownContentUv.width,
                 materialScaleOffset.w * shownContentUv.height);
 
-            // Reading the slot's block first keeps what other scripts set on it.
-            target.GetPropertyBlock(propertyBlock, materialIndex);
+            // A slot's own block replaces the renderer-wide block for that slot, and Unity doesn't merge the two.
+            // A slot that had its own block keeps it, with the frame added. A slot that had none starts from the renderer-wide block,
+            // read again on each write, so a tint another script sets on the whole renderer still shows on the video.
+            if (slotHadBlock)
+                target.GetPropertyBlock(propertyBlock, materialIndex);
+            else
+                target.GetPropertyBlock(propertyBlock);
+
             propertyBlock.SetTexture(textureId, texture);
             propertyBlock.SetVector(scaleOffsetId, scaleOffset);
             target.SetPropertyBlock(propertyBlock, materialIndex);

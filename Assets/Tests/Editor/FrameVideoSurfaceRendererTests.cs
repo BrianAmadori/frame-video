@@ -116,6 +116,41 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Show_KeepsTheRendererWideBlocksValuesOnTheSlot_AndRestoreClearsTheSlot()
+        {
+            // A slot's own block replaces the renderer-wide one for that slot, so the tint another script set renderer-wide
+            // must be carried into the slot's block while frames show, and the slot must have no block of its own afterwards.
+            MaterialPropertyBlock rendererWide = new MaterialPropertyBlock();
+            rendererWide.SetColor("_BaseColor", Color.red);
+            meshRenderer.SetPropertyBlock(rendererWide);
+
+            ShowVideo();
+
+            MaterialPropertyBlock slot = BlockAt(0);
+            Assert.AreEqual(Color.red, slot.GetColor("_BaseColor"));
+            Assert.AreEqual("Ember", slot.GetTexture("_MainTex").name);
+
+            surface.enabled = false;
+
+            Assert.IsTrue(BlockAt(0).isEmpty, "the slot has no block of its own after restore");
+            MaterialPropertyBlock stillRendererWide = new MaterialPropertyBlock();
+            meshRenderer.GetPropertyBlock(stillRendererWide);
+            Assert.AreEqual(Color.red, stillRendererWide.GetColor("_BaseColor"), "the renderer-wide block applies again");
+        }
+
+        [Test]
+        public void ClearingTheTextureProperty_TakesTheFrameOff()
+        {
+            ShowVideo();
+
+            surface.textureProperty = "";
+            typeof(FrameVideoSurface).GetMethod("LateUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(surface, null);
+
+            Assert.AreSame(video, surface.showingVideo, "the surface still shows the video, on nothing");
+            Assert.IsTrue(BlockAt(0).isEmpty);
+        }
+
+        [Test]
         public void Reset_OnABuiltInShaderRenderer_PicksMainTex()
         {
             Object.DestroyImmediate(surface);
