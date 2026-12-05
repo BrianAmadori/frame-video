@@ -4,7 +4,9 @@
     "references": [
         "Brian.FrameVideo",
         "Brian.FrameVideo.Core",
-        "UnityEngine.UI"
+        "UnityEngine.UI",
+        "Unity.Timeline",
+        "Unity.Timeline.Editor"
     ],
     "includePlatforms": [
         "Editor"

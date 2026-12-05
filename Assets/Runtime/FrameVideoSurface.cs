@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Playables;
 #if UNITY_EDITOR
 using UnityEditor;
 using UnityEngine.UI;
@@ -14,6 +16,7 @@ namespace Brian.FrameVideo
     /// <remarks>
     /// With <see cref="playOnEnable"/> on, the surface plays its video from the start each time it is enabled in play mode.
     /// With it off, an Animator or the Animation window keys <see cref="time"/>, and code or a track calls <see cref="Show"/>.
+    /// While a <see cref="FrameVideoTrack"/> drives the surface, the surface neither plays nor shows its own video.
     /// </remarks>
     [ExecuteAlways]
     [DisallowMultipleComponent]
@@ -46,9 +49,33 @@ namespace Brian.FrameVideo
         /// <summary>True while a frame from a <see cref="Show"/> call stands, until <see cref="video"/> or <see cref="time"/> change.</summary>
         bool isShowingExternalFrame;
 
+        /// <summary>The playable graphs of the Timeline tracks that drive the surface. A destroyed graph drops out on the next check.</summary>
+        readonly List<PlayableGraph> drivingGraphs = new List<PlayableGraph>(1);
+
+        /// <summary>True while a live Timeline graph drives the surface. Then only its <see cref="Show"/> calls show frames.</summary>
+        bool isDriven
+        {
+            get
+            {
+                for (int i = drivingGraphs.Count - 1; i >= 0; i--)
+                {
+                    if (!drivingGraphs[i].IsValid())
+                        drivingGraphs.RemoveAt(i);
+                }
+
+                return drivingGraphs.Count > 0;
+            }
+        }
+
         bool isSelfPlaying => Application.isPlaying && playOnEnable;
 
         bool isExternalFrameStanding => isShowingExternalFrame && video == appliedVideo && time == appliedTime;
+
+        /// <summary>The video whose frame the surface shows, or null when it shows nothing.</summary>
+        internal FrameVideo showingVideo => shownVideo;
+
+        /// <summary>The index of the frame the surface shows, or -1 when it shows nothing.</summary>
+        internal int showingFrame => shownFrame;
 
         float currentTime
         {
@@ -74,6 +101,17 @@ namespace Brian.FrameVideo
             isShowingExternalFrame = true;
         }
 
+        /// <summary>
+        /// Notes that a Timeline track in <paramref name="graph"/> drives the surface. Until that graph is destroyed,
+        /// as when its director stops, the surface stops playing by itself and stops showing its own <see cref="video"/> and <see cref="time"/>,
+        /// so a gap between clips keeps the last frame a clip showed. After that, the last frame stays until the surface's own fields change.
+        /// </summary>
+        internal void AddDriver(PlayableGraph graph)
+        {
+            if (!drivingGraphs.Contains(graph))
+                drivingGraphs.Add(graph);
+        }
+
         void OnEnable()
         {
             playTime = 0;
@@ -93,7 +131,7 @@ namespace Brian.FrameVideo
 
         void Update()
         {
-            bool isPlayingThisFrame = isSelfPlaying && !isExternalFrameStanding;
+            bool isPlayingThisFrame = isSelfPlaying && !isDriven && !isExternalFrameStanding;
             if (!isPlayingThisFrame)
                 return;
 
@@ -139,11 +177,11 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Shows the serialized <see cref="video"/> at <paramref name="shownTime"/>,
-        /// unless a frame from a <see cref="Show"/> call still stands.
+        /// unless a track drives the surface or a frame from a <see cref="Show"/> call still stands.
         /// </summary>
         void ShowFields(float shownTime)
         {
-            if (isExternalFrameStanding)
+            if (isDriven || isExternalFrameStanding)
                 return;
 
             isShowingExternalFrame = false;
