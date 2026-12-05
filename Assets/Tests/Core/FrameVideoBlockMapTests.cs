@@ -1,0 +1,178 @@
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+
+namespace Brian.FrameVideo.Tests
+{
+    public class FrameVideoBlockMapTests
+    {
+        [Test]
+        public void FindStoredBlocks_Opaque_StoresOnlyTheBlockWithAColoredPixel()
+        {
+            // An 8x8 black frame with pixel (1,1) red: only block 0 (x 0..3, y 0..3) holds content.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
+            SetPixel(pixels, 8, 1, 1, 255, 0, 0, 255);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, 0, stored);
+
+            CollectionAssert.AreEqual(new[] { true, false, false, false }, stored);
+        }
+
+        [TestCase(0, new[] { true, false, false, false })]
+        [TestCase(8, new[] { false, false, false, false })]
+        public void FindStoredBlocks_Opaque_TreatsChannelsAtOrBelowTheThresholdAsBlack(int blackThreshold, bool[] expected)
+        {
+            // Pixel (1,1) at (5,5,5) is content with threshold 0 and black with threshold 8.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
+            SetPixel(pixels, 8, 1, 1, 5, 5, 5, 255);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, blackThreshold, stored);
+
+            CollectionAssert.AreEqual(expected, stored);
+        }
+
+        [Test]
+        public void FindStoredBlocks_Alpha_StoresOnlyBlocksWithAPixelAboveAlphaZero()
+        {
+            // Rows count from the bottom, so pixel (6,5) sits in block row 1, block column 1: block 3.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 0);
+            SetPixel(pixels, 8, 6, 5, 0, 0, 0, 10);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored);
+
+            CollectionAssert.AreEqual(new[] { false, false, false, true }, stored);
+        }
+
+        [Test]
+        public void FindStoredBlocks_Alpha_StoresAnOpaqueBlackPixel()
+        {
+            // In an alpha video, black with alpha 255 is content: pixel (2,6) puts block 2 in the stream.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 0);
+            SetPixel(pixels, 8, 2, 6, 0, 0, 0, 255);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored);
+
+            CollectionAssert.AreEqual(new[] { false, false, true, false }, stored);
+        }
+
+        [TestCase(new[] { true, false, true, false }, new[] { 0, 1, 1, 1, 1 })]
+        [TestCase(new[] { true, true, true, true }, new[] { 0, 4 })]
+        [TestCase(new[] { false, false, false, false }, new[] { 4 })]
+        [TestCase(new[] { true, false, false, true }, new[] { 0, 1, 2, 1 })]
+        public void GetRuns_AlternatesEmptyAndStoredRunsStartingWithEmpty(bool[] storedBlocks, int[] expectedRuns)
+        {
+            List<int> runs = new List<int>();
+
+            FrameVideoBlockMap.GetRuns(storedBlocks, runs);
+
+            CollectionAssert.AreEqual(expectedRuns, runs);
+        }
+
+        [TestCase(new[] { true, false, true, false }, 5)]
+        [TestCase(new[] { true, true, true, true }, 2)]
+        [TestCase(new[] { false, false, false, false }, 1)]
+        [TestCase(new[] { true, false, false, true }, 4)]
+        public void Write_TakesOneBytePerShortRun(bool[] storedBlocks, int expectedSize)
+        {
+            using (MemoryStream output = new MemoryStream())
+            {
+                int size = FrameVideoBlockMap.Write(storedBlocks, output);
+
+                Assert.AreEqual(expectedSize, size);
+                Assert.AreEqual(expectedSize, output.Length);
+            }
+        }
+
+        [Test]
+        public void Read_ReturnsTheStoredFlagsTheMapWasWrittenFrom()
+        {
+            bool[] written = { true, false, false, true };
+            bool[] read = new bool[4];
+
+            using (MemoryStream output = new MemoryStream())
+            {
+                FrameVideoBlockMap.Write(written, output);
+                byte[] map = output.ToArray();
+
+                int mapEnd = FrameVideoBlockMap.Read(map, map.Length, 4, read);
+
+                Assert.AreEqual(4, mapEnd);
+            }
+
+            CollectionAssert.AreEqual(written, read);
+        }
+
+        [Test]
+        public void Expand_PutsStoredBlocksInPlaceAndTheEmptyBlockEverywhereElse()
+        {
+            // Stored 1,0,1,0 with blocks A (0x11) and B (0x22) rebuilds to A, E, B, E.
+            byte[] blockA = Filled(8, 0x11);
+            byte[] blockB = Filled(8, 0x22);
+            byte[] emptyBlock = Filled(8, 0x00);
+            List<byte> frameData = new List<byte> { 0, 1, 1, 1, 1 };
+            frameData.AddRange(blockA);
+            frameData.AddRange(blockB);
+            byte[] destination = new byte[32];
+
+            FrameVideoBlockMap.Expand(frameData.ToArray(), frameData.Count, 4, emptyBlock, destination);
+
+            List<byte> expected = new List<byte>();
+            expected.AddRange(blockA);
+            expected.AddRange(emptyBlock);
+            expected.AddRange(blockB);
+            expected.AddRange(emptyBlock);
+            CollectionAssert.AreEqual(expected, destination);
+        }
+
+        [Test]
+        public void Expand_RejectsAFrameLongerThanItsMapAndStoredBlocks()
+        {
+            // The map 0,1,3 stores one 8-byte block, so 3 + 8 = 11 bytes, and a 12th byte means the runs don't match the frame.
+            List<byte> frameData = new List<byte> { 0, 1, 3 };
+            frameData.AddRange(Filled(8, 0x11));
+            frameData.Add(0x00);
+
+            Assert.Throws<InvalidDataException>(() => FrameVideoBlockMap.Expand(frameData.ToArray(), frameData.Count, 4, Filled(8, 0x00), new byte[32]));
+        }
+
+        static byte[] MakeFrame(int width, int height, byte r, byte g, byte b, byte a)
+        {
+            byte[] pixels = new byte[width * height * 4];
+
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                pixels[i] = r;
+                pixels[i + 1] = g;
+                pixels[i + 2] = b;
+                pixels[i + 3] = a;
+            }
+
+            return pixels;
+        }
+
+        static void SetPixel(byte[] pixels, int width, int x, int y, byte r, byte g, byte b, byte a)
+        {
+            int pixel = (y * width + x) * 4;
+            pixels[pixel] = r;
+            pixels[pixel + 1] = g;
+            pixels[pixel + 2] = b;
+            pixels[pixel + 3] = a;
+        }
+
+        static byte[] Filled(int length, byte value)
+        {
+            byte[] bytes = new byte[length];
+
+            for (int i = 0; i < length; i++)
+            {
+                bytes[i] = value;
+            }
+
+            return bytes;
+        }
+    }
+}
