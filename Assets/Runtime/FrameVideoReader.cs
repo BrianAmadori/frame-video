@@ -134,16 +134,7 @@ namespace Brian.FrameVideo
             }
 
             if (mustReadHere)
-            {
-                bool isRead = ReadInto(shownPixels, frame);
-
-                lock (gate)
-                {
-                    shown.isReading = false;
-                    shown.state = SlotFinishedState(isRead);
-                    Monitor.PulseAll(gate);
-                }
-            }
+                ReadIntoSlot(shown, shownPixels, frame, shown.generation);
 
             lock (gate)
             {
@@ -195,17 +186,7 @@ namespace Brian.FrameVideo
                 frame = slot.frame;
             }
 
-            bool isRead = ReadInto(slot.pixels, frame);
-
-            lock (gate)
-            {
-                slot.isReading = false;
-
-                if (slot.generation == generation)
-                    slot.state = SlotFinishedState(isRead);
-
-                Monitor.PulseAll(gate);
-            }
+            ReadIntoSlot(slot, slot.pixels, frame, generation);
         }
 
         bool Open(FrameVideo video)
@@ -296,28 +277,45 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads one frame and rebuilds it into a slot's buffer. Mark the slot as reading first,
-        /// so no other read and no reuse of the slot touches the buffer meanwhile.
+        /// Reads one frame, rebuilds it into a slot's buffer, then marks the slot ready or failed and no longer reading.
+        /// Mark the slot as reading first, so no other read and no reuse of the slot touches the buffer meanwhile.
         /// </summary>
-        bool ReadInto(byte[] pixels, int frame)
+        /// <param name="slot">The slot that receives the frame.</param>
+        /// <param name="pixels">The slot's buffer.</param>
+        /// <param name="frame">The frame to read.</param>
+        /// <param name="generation">The slot's generation when the read started. A slot that moved on since keeps its new state.</param>
+        void ReadIntoSlot(Slot slot, byte[] pixels, int frame, int generation)
         {
+            bool isRead = false;
+
             try
             {
                 lock (fileGate)
                 {
-                    if (stream == null)
-                        return false;
-
-                    int size = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, frameData);
-                    FrameVideoBlockMap.Expand(frameData, size, headerValue.blockCount, headerValue.emptyBlock, pixels);
+                    if (stream != null)
+                    {
+                        int size = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, frameData);
+                        FrameVideoBlockMap.Expand(frameData, size, headerValue.blockCount, headerValue.emptyBlock, pixels);
+                        isRead = true;
+                    }
                 }
-
-                return true;
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is ObjectDisposedException)
             {
                 Debug.LogWarning($"A frame video stream file failed to read frame {frame}: {exception.Message}");
-                return false;
+            }
+            finally
+            {
+                // Clearing the flag even when the read throws keeps Close from waiting on it forever.
+                lock (gate)
+                {
+                    slot.isReading = false;
+
+                    if (slot.generation == generation)
+                        slot.state = SlotFinishedState(isRead);
+
+                    Monitor.PulseAll(gate);
+                }
             }
         }
 
