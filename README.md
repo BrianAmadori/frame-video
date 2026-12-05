@@ -39,6 +39,22 @@ Timeline doesn't take a dropped video file or image folder. Right-click the trac
 - Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it while the director's graph lives. A clip whose frame video isn't baked does nothing.
 - While a timeline drives the surface, the surface doesn't play or show its own video, before the first clip included. When the director stops or the track is bound to another surface, the surface goes back to its own video.
 
+## Renderers
+
+On an object with a renderer, the surface sets the frame on the material's *Texture Property* (`_BaseMap` by default, for URP shaders) through a material property block, so the material asset never changes. Adding a surface to a renderer whose shader has `_MainTex` and no `_BaseMap` picks `_MainTex`. The surface also scales the property's `_ST` vector to crop the bake's padding, on top of the material's own tiling. When the surface shows nothing, the material's own texture comes back.
+
+## Builds
+
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. The build step copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+
+The build stops, with a list, when a frame video can't ship:
+
+- it isn't baked;
+- it has no stream ID, or shares one with another frame video;
+- its stream file is missing, can't be read, or doesn't match the asset's bake result. A Git LFS file that wasn't pulled looks like this.
+
+The check reads only the stream files, so a build machine needs no ffmpeg.
+
 ## How the format works
 
 The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake compresses each whole frame, then keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
