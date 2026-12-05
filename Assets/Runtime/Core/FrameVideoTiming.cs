@@ -10,7 +10,8 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Returns the index of the frame shown at <paramref name="time"/> seconds into the video.
         /// A frame shows from its own start time until the next frame's start time.
-        /// Times before 0 show the first frame. Times past the end follow <paramref name="wrap"/>.
+        /// Times outside the video follow <paramref name="wrap"/>: Hold shows frame 0 before the start and the last frame past the end,
+        /// and Loop wraps both ways, so -0.5 s in a 2 s video shows the frame at 1.5 s.
         /// </summary>
         /// <param name="time">Playback time in seconds.</param>
         /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
@@ -24,18 +25,28 @@ namespace Brian.FrameVideo
             if (frameCount <= 0)
                 throw new ArgumentOutOfRangeException(nameof(frameCount), frameCount, "A frame video needs at least one frame.");
 
-            if (time <= 0)
-                return 0;
-
             long frame = (long)Math.Floor(time * framesPerSecond);
 
             if (wrap == FrameVideoWrap.Loop)
-                return (int)(frame % frameCount);
+                return (int)((frame % frameCount + frameCount) % frameCount);
+
+            if (frame <= 0)
+                return 0;
 
             if (frame >= frameCount)
                 return frameCount - 1;
 
             return (int)frame;
+        }
+
+        /// <summary>
+        /// Returns the video time that plays a video of <paramref name="length"/> seconds backward:
+        /// <paramref name="time"/> 0 is the video's end, and <paramref name="length"/> is its start.
+        /// Pass the result to <see cref="FrameAt"/>, which applies the wrap.
+        /// </summary>
+        public static double Reverse(double time, double length)
+        {
+            return length - time;
         }
     }
 }
