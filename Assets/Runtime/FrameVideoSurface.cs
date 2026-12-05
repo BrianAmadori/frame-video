@@ -38,6 +38,10 @@ namespace Brian.FrameVideo
         [Tooltip("On a renderer, the material's texture property that shows the frames. The surface sets it through a material property block, so no material asset changes. _BaseMap suits URP shaders, _MainTex built-in ones.")]
         public string textureProperty = "_BaseMap";
 
+        [Tooltip("On a renderer with several materials, the index of the one that shows the frames. The others keep their own textures.")]
+        [Min(0)]
+        public int materialIndex;
+
         FrameVideoReader reader;
         Texture2D texture;
         FrameVideo shownVideo;
@@ -57,16 +61,30 @@ namespace Brian.FrameVideo
         /// <summary>True once Play On Enable has its start for the video it plays, which waits until the surface has a baked video.</summary>
         bool hasPlayStart;
 
+        static readonly List<Material> SharedMaterials = new List<Material>();
+
         MaterialPropertyBlock propertyBlock;
 
-        /// <summary>The renderer the surface last set a frame on, so showing nothing can put its material's own texture back.</summary>
+        /// <summary>The renderer the surface last set a frame on, so showing nothing can take the override off again.</summary>
         Renderer shownRenderer;
 
         string propertyIdsName;
         int textureId;
         int scaleOffsetId;
+        int shownMaterialIndex;
+        string shownTextureName;
         int shownTextureId;
         int shownScaleOffsetId;
+
+        /// <summary>
+        /// What the renderer's material slot held before the surface's first write: whether it had a property block at all,
+        /// and that block's texture and scale and offset, so showing nothing can put them back.
+        /// </summary>
+        bool slotHadBlock;
+        bool slotHadTexture;
+        Texture slotTexture;
+        bool slotHadScaleOffset;
+        Vector4 slotScaleOffset;
 
         /// <summary>The <see cref="video"/> the surface last showed by itself.</summary>
         FrameVideo appliedVideo;
@@ -356,13 +374,22 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets the frame texture on <paramref name="target"/>'s <see cref="textureProperty"/> through a material property block,
-        /// and its scale and offset (the property's _ST vector) so the bake's padding is cropped. The material's own tiling stays.
+        /// Sets the frame texture on <paramref name="target"/>'s <see cref="textureProperty"/>, on the material slot <see cref="materialIndex"/> only,
+        /// through a material property block, and its scale and offset (the property's _ST vector) so the bake's padding is cropped.
+        /// The material's own tiling and offset stay.
         /// </summary>
         void ShowOnRenderer(Renderer target)
         {
             if (string.IsNullOrEmpty(textureProperty))
                 return;
+
+            Material material = SharedMaterialAt(target, materialIndex);
+            bool hasSlot = materialIndex >= 0 && materialIndex < SharedMaterials.Count;
+            if (!hasSlot)
+            {
+                RestoreRenderer();
+                return;
+            }
 
             if (propertyIdsName != textureProperty)
             {
@@ -371,35 +398,52 @@ namespace Brian.FrameVideo
                 scaleOffsetId = Shader.PropertyToID(textureProperty + "_ST");
             }
 
-            // A new renderer or property name gets the frame; the one before gets its material's own texture back.
-            bool isNewTarget = target != shownRenderer || textureId != shownTextureId;
-            if (isNewTarget)
-                RestoreRenderer();
-
             if (propertyBlock == null)
                 propertyBlock = new MaterialPropertyBlock();
 
-            Vector4 materialScaleOffset = MaterialScaleOffset(target.sharedMaterial, scaleOffsetId);
+            // A new renderer, slot or property name gets the frame; the one before gets its own look back.
+            bool isNewTarget = target != shownRenderer || materialIndex != shownMaterialIndex || textureId != shownTextureId;
+            if (isNewTarget)
+            {
+                RestoreRenderer();
+                CaptureSlot(target);
+            }
+
+            Vector4 materialScaleOffset = MaterialScaleOffset(material, scaleOffsetId);
             Vector4 scaleOffset = new Vector4(
                 materialScaleOffset.x * shownContentUv.width,
                 materialScaleOffset.y * shownContentUv.height,
                 materialScaleOffset.z * shownContentUv.width,
                 materialScaleOffset.w * shownContentUv.height);
 
-            // Reading the block first keeps what other scripts set on the renderer.
-            target.GetPropertyBlock(propertyBlock);
+            // Reading the slot's block first keeps what other scripts set on it.
+            target.GetPropertyBlock(propertyBlock, materialIndex);
             propertyBlock.SetTexture(textureId, texture);
             propertyBlock.SetVector(scaleOffsetId, scaleOffset);
-            target.SetPropertyBlock(propertyBlock);
+            target.SetPropertyBlock(propertyBlock, materialIndex);
 
             shownRenderer = target;
+            shownMaterialIndex = materialIndex;
+            shownTextureName = textureProperty;
             shownTextureId = textureId;
             shownScaleOffsetId = scaleOffsetId;
         }
 
+        /// <summary>Records what the material slot's property block held before the surface's first write to it.</summary>
+        void CaptureSlot(Renderer target)
+        {
+            target.GetPropertyBlock(propertyBlock, materialIndex);
+            slotHadBlock = !propertyBlock.isEmpty;
+            slotHadTexture = slotHadBlock && propertyBlock.HasTexture(textureId);
+            slotTexture = slotHadTexture ? propertyBlock.GetTexture(textureId) : null;
+            slotHadScaleOffset = slotHadBlock && propertyBlock.HasVector(scaleOffsetId);
+            slotScaleOffset = slotHadScaleOffset ? propertyBlock.GetVector(scaleOffsetId) : default;
+        }
+
         /// <summary>
-        /// Puts the material's own texture and scale and offset back on the renderer the surface last set a frame on.
-        /// A material with no texture there gets the white texture, the default of Unity's shaders.
+        /// Takes the surface's override off the material slot it last set a frame on. A slot that had no property block before
+        /// is cleared, so later edits to the material show. A slot that had one gets back what it held: its own texture and
+        /// scale and offset, or the material's, or the shader's declared default texture.
         /// </summary>
         void RestoreRenderer()
         {
@@ -409,18 +453,66 @@ namespace Brian.FrameVideo
             if (target == null || propertyBlock == null)
                 return;
 
-            Material material = target.sharedMaterial;
-            Texture materialTexture = null;
-            if (material != null && material.HasProperty(shownTextureId))
-                materialTexture = material.GetTexture(shownTextureId);
+            if (!slotHadBlock)
+            {
+                target.SetPropertyBlock(null, shownMaterialIndex);
+                return;
+            }
 
-            if (materialTexture == null)
-                materialTexture = Texture2D.whiteTexture;
+            Material material = SharedMaterialAt(target, shownMaterialIndex);
 
-            target.GetPropertyBlock(propertyBlock);
-            propertyBlock.SetTexture(shownTextureId, materialTexture);
-            propertyBlock.SetVector(shownScaleOffsetId, MaterialScaleOffset(material, shownScaleOffsetId));
-            target.SetPropertyBlock(propertyBlock);
+            Texture restoredTexture = slotHadTexture ? slotTexture : null;
+            if (!slotHadTexture && material != null && material.HasProperty(shownTextureId))
+                restoredTexture = material.GetTexture(shownTextureId);
+
+            if (restoredTexture == null)
+                restoredTexture = ShaderDefaultTexture(material, shownTextureName);
+
+            Vector4 restoredScaleOffset = slotHadScaleOffset ? slotScaleOffset : MaterialScaleOffset(material, shownScaleOffsetId);
+
+            target.GetPropertyBlock(propertyBlock, shownMaterialIndex);
+            propertyBlock.SetTexture(shownTextureId, restoredTexture);
+            propertyBlock.SetVector(shownScaleOffsetId, restoredScaleOffset);
+            target.SetPropertyBlock(propertyBlock, shownMaterialIndex);
+        }
+
+        /// <summary>Returns the renderer's shared material at <paramref name="index"/>, or null. Fills <see cref="SharedMaterials"/>.</summary>
+        static Material SharedMaterialAt(Renderer target, int index)
+        {
+            target.GetSharedMaterials(SharedMaterials);
+
+            if (index < 0 || index >= SharedMaterials.Count)
+                return null;
+
+            return SharedMaterials[index];
+        }
+
+        /// <summary>The default texture the material's shader declares for <paramref name="propertyName"/>, such as white or black.</summary>
+        static Texture ShaderDefaultTexture(Material material, string propertyName)
+        {
+            Shader shader = material != null ? material.shader : null;
+            int propertyIndex = shader != null ? shader.FindPropertyIndex(propertyName) : -1;
+            if (propertyIndex < 0)
+                return Texture2D.whiteTexture;
+
+            switch (shader.GetPropertyTextureDefaultName(propertyIndex))
+            {
+                case "black":
+                    return Texture2D.blackTexture;
+                case "gray":
+                case "grey":
+                    return Texture2D.grayTexture;
+                case "linearGray":
+                case "linearGrey":
+                    return Texture2D.linearGrayTexture;
+                case "bump":
+                case "normal":
+                    return Texture2D.normalTexture;
+                case "red":
+                    return Texture2D.redTexture;
+                default:
+                    return Texture2D.whiteTexture;
+            }
         }
 
         static Vector4 MaterialScaleOffset(Material material, int scaleOffsetId)

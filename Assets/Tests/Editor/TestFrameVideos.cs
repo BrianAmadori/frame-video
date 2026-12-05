@@ -12,13 +12,13 @@ namespace Brian.FrameVideo.Tests
     static class TestFrameVideos
     {
         /// <summary>
-        /// Bakes <paramref name="frameCount"/> black 8x8 frames at 10 fps into <paramref name="folder"/>, as &lt;name&gt;.fvstream,
-        /// with the stream ID &lt;name&gt;-id. Destroy the returned frame video when done.
+        /// Bakes <paramref name="frameCount"/> black frames of <paramref name="width"/> x <paramref name="height"/> at 10 fps
+        /// into <paramref name="folder"/>, as &lt;name&gt;.fvstream, with the stream ID &lt;name&gt;-id. Destroy the returned frame video when done.
         /// </summary>
-        public static FrameVideo BakeBlack(string folder, string name, int frameCount)
+        public static FrameVideo BakeBlack(string folder, string name, int frameCount, int width = 8, int height = 8)
         {
-            Texture2D image = new Texture2D(8, 8, TextureFormat.RGBA32, false);
-            Color32[] pixels = new Color32[64];
+            Texture2D image = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            Color32[] pixels = new Color32[width * height];
             for (int i = 0; i < pixels.Length; i++)
             {
                 pixels[i] = new Color32(0, 0, 0, 255);
