@@ -9,7 +9,8 @@ namespace Brian.FrameVideo
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
     /// The frames live in a stream file beside the asset, with the asset's name and the .fvstream extension.
-    /// Make one with Assets > Create > Frame Video on a folder of images.
+    /// Make one with Assets > Create > Frame Video on a video file or a folder of images,
+    /// or by dropping either on a frame video field.
     /// </summary>
     public class FrameVideo : ScriptableObject
     {
@@ -18,11 +19,11 @@ namespace Brian.FrameVideo
         [Min(4)]
         public int maxSize = 2048;
 
-        [Tooltip("The frames per second the baked frames play at. Must be above 0.")]
+        [Tooltip("The frames per second the baked frames play at. 0 keeps a video file's own frame rate. A folder of images needs a rate above 0.")]
         [Min(0)]
         public float frameRate = 30;
 
-        [Tooltip("The compressed format of the baked frames. Auto picks BC7 when any source pixel has alpha below 255, otherwise BC1.")]
+        [Tooltip("The compressed format of the baked frames. Auto picks BC7 when the source has alpha, otherwise BC1.")]
         public FrameVideoFormat format = FrameVideoFormat.Auto;
 
         [Tooltip("How the frame texture samples between pixels.")]
@@ -57,7 +58,7 @@ namespace Brian.FrameVideo
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
 
-        [Tooltip("The GUID of the source the frames were baked from: a folder of images.")]
+        [Tooltip("The GUID of the source the frames were baked from: a video file or a folder of images.")]
         public string sourceGuid;
 
         [Tooltip("A GUID string that names the stream file in a build. The first bake writes it.")]
