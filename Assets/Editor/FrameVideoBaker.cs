@@ -19,7 +19,15 @@ namespace Brian.FrameVideo
         const int Bc1BlockSize = 8;
         const int Bc7BlockSize = 16;
 
+        /// <summary>Changes whenever the bake writes different bytes from the same source and settings, so older bakes show as stale.</summary>
+        const int BakeVersion = 2;
+
+        const int MaxCachedSourceHashes = 32;
+
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
+
+        /// <summary>Source hashes by <see cref="SourceSignature"/>, so the inspector doesn't read every image each time it opens.</summary>
+        static readonly Dictionary<string, string> SourceHashBySignature = new Dictionary<string, string>();
 
         /// <summary>
         /// Bakes <paramref name="video"/> from the folder its <see cref="FrameVideo.sourceGuid"/> names,
@@ -43,7 +51,7 @@ namespace Brian.FrameVideo
             }
 
             List<string> images = ListImages(folder);
-            bool isBaked = BakeImages(video, images, Path.GetFullPath(streamAssetPath));
+            bool isBaked = BakeImages(video, images, video.streamPath);
             if (!isBaked)
                 return false;
 
@@ -62,7 +70,7 @@ namespace Brian.FrameVideo
         public static List<string> ListImages(string folder)
         {
             List<string> images = new List<string>();
-            string fullFolder = Path.GetFullPath(folder);
+            string fullFolder = Path.GetFullPath(FileUtil.GetPhysicalPath(folder));
 
             if (!Directory.Exists(fullFolder))
                 return images;
@@ -145,6 +153,7 @@ namespace Brian.FrameVideo
                     emptyBlock = CompressEmptyBlock(textureFormat, hasAlpha, blockSize),
                 };
 
+                string sourceSignature = SourceSignature(imagePaths);
                 string sourceHash;
 
                 using (BakeHasher sourceHasher = new BakeHasher())
@@ -183,6 +192,7 @@ namespace Brian.FrameVideo
                 }
 
                 ReplaceStream(tempPath, streamPath);
+                CacheSourceHash(sourceSignature, sourceHash);
 
                 video.width = width;
                 video.height = height;
@@ -210,11 +220,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the hash of the source images' names and contents, in the given order.
-        /// Pass it to <see cref="CombineBakeHash"/>. Reads every image.
+        /// Returns the hash of the source images' names and contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
+        /// Reads every image, unless the same files, with the same sizes and last write times, were hashed or baked before.
         /// </summary>
         public static string ComputeSourceHash(IReadOnlyList<string> imagePaths)
         {
+            string signature = SourceSignature(imagePaths);
+            if (SourceHashBySignature.TryGetValue(signature, out string cachedHash))
+                return cachedHash;
+
             using (BakeHasher hasher = new BakeHasher())
             {
                 for (int i = 0; i < imagePaths.Count; i++)
@@ -222,7 +236,9 @@ namespace Brian.FrameVideo
                     AppendSourceImage(hasher, imagePaths[i], File.ReadAllBytes(imagePaths[i]));
                 }
 
-                return hasher.Finish();
+                string hash = hasher.Finish();
+                CacheSourceHash(signature, hash);
+                return hash;
             }
         }
 
@@ -235,6 +251,7 @@ namespace Brian.FrameVideo
             using (BakeHasher hasher = new BakeHasher())
             {
                 hasher.Append($"stream format {FrameVideoStreamFormat.Version}");
+                hasher.Append($"bake {BakeVersion}");
                 hasher.Append($"max size {video.maxSize}");
                 hasher.Append($"frame rate {video.frameRate.ToString("R", CultureInfo.InvariantCulture)}");
                 hasher.Append($"format {video.format}");
@@ -242,6 +259,31 @@ namespace Brian.FrameVideo
                 hasher.Append($"source {sourceHash}");
                 return hasher.Finish();
             }
+        }
+
+        /// <summary>
+        /// Returns a key that changes whenever an image is added, removed, renamed, resized or written:
+        /// each image's path, size and last write time.
+        /// </summary>
+        static string SourceSignature(IReadOnlyList<string> imagePaths)
+        {
+            StringBuilder signature = new StringBuilder();
+
+            for (int i = 0; i < imagePaths.Count; i++)
+            {
+                FileInfo file = new FileInfo(imagePaths[i]);
+                signature.Append(imagePaths[i]).Append('|').Append(file.Length).Append('|').Append(file.LastWriteTimeUtc.Ticks).Append('\n');
+            }
+
+            return signature.ToString();
+        }
+
+        static void CacheSourceHash(string signature, string hash)
+        {
+            if (SourceHashBySignature.Count >= MaxCachedSourceHashes)
+                SourceHashBySignature.Clear();
+
+            SourceHashBySignature[signature] = hash;
         }
 
         static void AppendSourceImage(BakeHasher hasher, string imagePath, byte[] bytes)
@@ -370,29 +412,21 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Copies the picture into the bottom-left corner of the padded frame, as RGBA32 bytes.
+        /// Copies the picture into the bottom-left corner of the padded frame, as RGBA32 bytes,
+        /// and fills the padding on the right and top by repeating the picture's edge pixels.
         /// </summary>
         static void Pad(Color32[] pixels, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, byte[] padded)
         {
-            // Padding is transparent black in an alpha video and opaque black in an opaque one, so it never counts as stored.
-            // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
-            byte paddingAlpha = 255;
-            if (hasAlpha)
-                paddingAlpha = 0;
-
-            for (int i = 0; i < width * height; i++)
+            // Repeated edges keep bilinear sampling at the crop from blending in black or transparent pixels.
+            // The padding is under 4 pixels, so each padding pixel repeats a picture pixel of the same 4x4 block.
+            // A block's stored-or-empty decision on the padded frame is therefore the same as on the picture alone.
+            for (int y = 0; y < height; y++)
             {
-                padded[i * 4] = 0;
-                padded[i * 4 + 1] = 0;
-                padded[i * 4 + 2] = 0;
-                padded[i * 4 + 3] = paddingAlpha;
-            }
+                int sourceRow = Mathf.Min(y, contentHeight - 1) * contentWidth;
 
-            for (int y = 0; y < contentHeight; y++)
-            {
-                for (int x = 0; x < contentWidth; x++)
+                for (int x = 0; x < width; x++)
                 {
-                    Color32 pixel = pixels[y * contentWidth + x];
+                    Color32 pixel = pixels[sourceRow + Mathf.Min(x, contentWidth - 1)];
                     int target = (y * width + x) * 4;
 
                     padded[target] = pixel.r;
@@ -400,6 +434,7 @@ namespace Brian.FrameVideo
                     padded[target + 2] = pixel.b;
                     padded[target + 3] = pixel.a;
 
+                    // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
                     if (!hasAlpha)
                         padded[target + 3] = 255;
                 }
