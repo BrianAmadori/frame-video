@@ -1,0 +1,22 @@
+{
+  "name": "com.brian.framevideo",
+  "version": "0.1.0",
+  "displayName": "Frame Video",
+  "description": "Plays videos baked into GPU-compressed frames, so any frame shows at once from Timeline, an Animator or code. Early development: not usable yet.",
+  "unity": "2021.3",
+  "dependencies": {
+    "com.unity.timeline": "1.6.5",
+    "com.unity.ugui": "1.0.0"
+  },
+  "keywords": [
+    "video",
+    "timeline",
+    "flipbook",
+    "vfx"
+  ],
+  "author": {
+    "name": "Brian Amadori",
+    "url": "https://github.com/BrianAmadori"
+  },
+  "license": "MIT"
+}

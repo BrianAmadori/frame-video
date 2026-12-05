@@ -1,0 +1,56 @@
+# Frame Video
+
+[![Core tests](https://github.com/BrianAmadori/frame-video/actions/workflows/core-tests.yml/badge.svg)](https://github.com/BrianAmadori/frame-video/actions/workflows/core-tests.yml)
+
+A Unity package that plays videos baked into GPU-compressed frames. Any frame shows at once, with no prepare step, so a video scrubs exactly in Timeline and in the Animation window and starts on its first frame in a build.
+
+> **Status: early development, not usable yet.** The design is settled and the first pieces are in. Expect breaking changes until 1.0.
+
+## Why
+
+Unity's `VideoPlayer` decodes H.264 asynchronously. It has to prepare before it shows anything, and seeking waits for the decoder. That makes video awkward for game effects and cutscenes, where a frame must show exactly when asked. Flipbook sprite sequences avoid the wait but keep every frame in memory.
+
+Frame Video sits between the two:
+
+- **Frames stay on disk.** Memory per playing video is one texture plus a few read buffers, whatever the video's length.
+- **Any frame shows at once.** Showing a frame is one small read and one texture upload, done synchronously.
+- **No decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware.
+
+## How it will work
+
+1. Drop a video file or a folder of PNG frames into the project.
+2. Right-click it and pick *Create > Frame Video*. The bake reads the frames (through ffmpeg for video files), compresses them, and writes a frame video asset beside the source.
+3. Add a *Frame Video Surface* to a UI object or a renderer and assign the asset. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
+
+Changing the source or a bake setting bakes again automatically.
+
+## How the format works
+
+The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake compresses each whole frame, then keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
+
+Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty. From those block counts, the frames should take about 5 MB on disk instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
+
+## Limits
+
+- BC1 and BC7 only: PC, PlayStation and Xbox GPUs read them. Other platforms would need another format.
+- Large files for full-frame videos.
+- The automatic ffmpeg install is planned for Windows only. On macOS and Linux, ffmpeg comes from your package manager.
+- No audio. Play sound through your audio system.
+
+## ffmpeg
+
+This repository doesn't include ffmpeg. The editor tool runs it only to read source videos during a bake, and it never ships in a game build. When ffmpeg is missing on Windows, the tool will offer to download an official build and check it against a known checksum.
+
+## How this was built
+
+Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was written with Claude (Anthropic) as a coding assistant. I reviewed and tested every change, and the design decisions are mine.
+
+## Credits
+
+- [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
+- The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
+- [FFmpeg](https://ffmpeg.org/), which the bake uses to read video files.
+
+## License
+
+[MIT](LICENSE)

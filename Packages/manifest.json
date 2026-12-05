@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "com.unity.ide.rider": "3.0.40",
+    "com.unity.test-framework": "1.1.33",
+    "com.unity.timeline": "1.6.5",
+    "com.unity.ugui": "1.0.0"
+  }
+}
