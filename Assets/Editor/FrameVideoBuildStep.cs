@@ -31,23 +31,33 @@ namespace Brian.FrameVideo
 
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
         {
+            Prepare(FrameVideoSources.FindAll(), buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
+                staging => buildPlayerContext.AddAdditionalPathToStreamingAssets(staging, FrameVideoBuildPath.Folder));
+        }
+
+        /// <summary>
+        /// Checks <paramref name="videos"/> for <paramref name="target"/>, and when all can ship, copies their streams into
+        /// <paramref name="staging"/> and hands that folder to <paramref name="addToStreamingAssets"/>.
+        /// The problems wait for <see cref="StopOnProblems"/> at the build's start.
+        /// </summary>
+        internal static void Prepare(IReadOnlyList<FrameVideo> videos, BuildTarget target, string staging, Action<string> addToStreamingAssets)
+        {
             isPrepared = true;
             problems = new List<string>();
 
             try
             {
-                ClearStaging();
+                ClearStaging(staging);
 
-                List<FrameVideo> videos = FrameVideoSources.FindAll();
-                problems = Check(videos);
-
-                bool canShip = problems.Count == 0 && videos.Count > 0;
-                if (!canShip)
+                if (videos.Count == 0)
                     return;
 
-                string staging = Path.GetFullPath(StagingFolder);
+                problems = Check(videos, target);
+                if (problems.Count > 0)
+                    return;
+
                 Stage(videos, staging);
-                buildPlayerContext.AddAdditionalPathToStreamingAssets(staging, FrameVideoBuildPath.Folder);
+                addToStreamingAssets(staging);
             }
             catch (Exception exception)
             {
@@ -56,20 +66,18 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Stops the build when this step found frame videos that can't ship, or when it didn't run for this build while the project has frame videos.
-        /// Called at the build's start, after <see cref="PrepareForBuild"/>.
+        /// Stops the build when <see cref="Prepare"/> found frame videos that can't ship, or when it didn't run for this build
+        /// while <paramref name="hasFrameVideos"/> says the project has some. Called at the build's start, after <see cref="PrepareForBuild"/>.
         /// </summary>
-        internal static void StopOnProblems()
+        internal static void StopOnProblems(Func<bool> hasFrameVideos)
         {
             bool wasPrepared = isPrepared;
             List<string> found = problems;
-            isPrepared = false;
-            problems = new List<string>();
+            ResetState();
 
             if (!wasPrepared)
             {
-                bool hasFrameVideos = FrameVideoSources.FindAll().Count > 0;
-                if (hasFrameVideos)
+                if (hasFrameVideos())
                     throw new BuildFailedException("Frame Video: its build step didn't run before this build, so the frame videos' stream files wouldn't be in the player.");
 
                 return;
@@ -89,12 +97,24 @@ namespace Brian.FrameVideo
             throw new BuildFailedException(message.ToString());
         }
 
+        /// <summary>Forgets what the last <see cref="Prepare"/> found, as <see cref="StopOnProblems"/> does after reporting it.</summary>
+        internal static void ResetState()
+        {
+            isPrepared = false;
+            problems = new List<string>();
+        }
+
         /// <summary>
-        /// Returns one message per frame video among <paramref name="videos"/> whose stream file can't ship. Reads each stream's header,
+        /// Returns one message per frame video among <paramref name="videos"/> whose stream file can't ship on <paramref name="target"/>,
+        /// or a single message when the target can't play frame videos at all. Reads each stream's header,
         /// but never bakes or reads a source, so a build machine needs no ffmpeg.
         /// </summary>
-        internal static List<string> Check(IReadOnlyList<FrameVideo> videos)
+        internal static List<string> Check(IReadOnlyList<FrameVideo> videos, BuildTarget target)
         {
+            bool hasNoStreamingFolder = target == BuildTarget.Android || target == BuildTarget.WebGL;
+            if (hasNoStreamingFolder && videos.Count > 0)
+                return new List<string> { $"Frame videos can't play on {target}: StreamingAssets there is inside the app package or on a web server, not a folder the reader can open as a file." };
+
             List<FrameVideoBuildEntry> entries = new List<FrameVideoBuildEntry>(videos.Count);
 
             foreach (FrameVideo video in videos)
@@ -130,7 +150,8 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
                     bool matchesAsset = header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
-                        && header.textureFormat == (int)video.textureFormat;
+                        && header.contentWidth == video.contentWidth && header.contentHeight == video.contentHeight
+                        && header.framesPerSecond == video.framesPerSecond && header.textureFormat == (int)video.textureFormat;
 
                     if (!matchesAsset)
                         return "its stream file doesn't match the bake result on the asset. Bake it again.";
@@ -155,15 +176,31 @@ namespace Brian.FrameVideo
             {
                 string destination = Path.Combine(folder, FrameVideoBuildPath.FileName(video.streamId));
                 File.Copy(video.streamPath, destination, true);
+
+                // A copy keeps a read-only source's flag, as in a read-only working copy, which would stop the folder's deletion.
+                ClearReadOnly(destination);
             }
         }
 
         /// <summary>Deletes the staging folder and the stream copies in it.</summary>
-        internal static void ClearStaging()
+        internal static void ClearStaging(string staging)
         {
-            string staging = Path.GetFullPath(StagingFolder);
-            if (Directory.Exists(staging))
-                Directory.Delete(staging, true);
+            if (!Directory.Exists(staging))
+                return;
+
+            foreach (string file in Directory.GetFiles(staging, "*", SearchOption.AllDirectories))
+            {
+                ClearReadOnly(file);
+            }
+
+            Directory.Delete(staging, true);
+        }
+
+        static void ClearReadOnly(string file)
+        {
+            FileAttributes attributes = File.GetAttributes(file);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
         }
     }
 
@@ -177,12 +214,12 @@ namespace Brian.FrameVideo
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            FrameVideoBuildStep.StopOnProblems();
+            FrameVideoBuildStep.StopOnProblems(() => FrameVideoSources.FindAll().Count > 0);
         }
 
         public void OnPostprocessBuild(BuildReport report)
         {
-            FrameVideoBuildStep.ClearStaging();
+            FrameVideoBuildStep.ClearStaging(Path.GetFullPath(FrameVideoBuildStep.StagingFolder));
         }
     }
 }
