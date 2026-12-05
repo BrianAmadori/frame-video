@@ -65,6 +65,7 @@ namespace Brian.FrameVideo
         int direction = FrameVideoReadAhead.Forward;
 
         int missCountValue;
+        string lastErrorValue;
 
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
@@ -85,6 +86,9 @@ namespace Brian.FrameVideo
         /// The first frame and a jump always do. Playing steadily forward or backward shouldn't.
         /// </summary>
         public int missCount => missCountValue;
+
+        /// <summary>Why the last failed <see cref="Take"/> got no frame: the stream file couldn't be opened or a frame couldn't be read. Null before any failure.</summary>
+        public string lastError => lastErrorValue;
 
         /// <summary>
         /// Returns frame <paramref name="frame"/> of <paramref name="video"/>, rebuilt into the full compressed frame its texture expects,
@@ -173,7 +177,10 @@ namespace Brian.FrameVideo
                 }
 
                 if (shown.state != SlotState.Ready)
+                {
+                    lastErrorValue = $"Frame video '{video.name}' can't read frame {frame} of its stream file {openPath}.";
                     return null;
+                }
 
                 return shown.pixels;
             }
@@ -265,7 +272,8 @@ namespace Brian.FrameVideo
                 failedPath = path;
                 failedBakeHash = bakeHash;
                 failedWriteTime = writeTime;
-                Debug.LogWarning($"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}", video);
+                lastErrorValue = $"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}";
+                Debug.LogWarning(lastErrorValue, video);
                 return false;
             }
 

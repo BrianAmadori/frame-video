@@ -26,7 +26,54 @@ Changing the source or a bake setting bakes again automatically.
 
 ## Playing backward
 
-Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: *Play On Enable* then plays from the video's end back to frame 0, where *Wrap* holds or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that weren't read in time.
+Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: playing then starts from the video's end and goes back to frame 0, where *Wrap* finishes or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video finishes at once and holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that weren't read in time.
+
+## Playback API
+
+Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and hears about it through C# events, modeled on Unity's `VideoPlayer` and the HTML media element.
+
+- `state` is `Stopped`, `Playing`, `Paused` or `Finished`, and `isPlaying` is true while it is `Playing`.
+- `Play()` starts from the start when stopped or finished: frame 0, or the last frame at a negative *Speed*. From paused, it continues where it is.
+- `Pause()` keeps the frame on screen. `Stop()` goes back to the start frame and keeps it on screen.
+- `playbackTime` is the playback clock in seconds, from 0 to `length`, and `frame` is the frame showing. Setting either one seeks. A stopped or finished surface becomes paused there, so `Play()` continues from the seek.
+- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback.
+
+| Event | Fires when |
+|---|---|
+| `OnStateChanged(surface, previous, current)` | `state` changes, before the event for the new state |
+| `OnStarted` | it plays from stopped or finished |
+| `OnPaused`, `OnResumed` | it pauses, or plays again from paused |
+| `OnStopped` | `Stop()`, or the object is disabled |
+| `OnFinished` | a Hold video reaches its end (frame 0 at a negative speed), once |
+| `OnLooped` | a Loop video wraps, once per wrap, also several in one frame |
+| `OnSeeked` | `playbackTime` or `frame` is set |
+| `OnFrameChanged(surface, frame)` | a different frame shows, from any source |
+| `OnFrameReadLate(surface, frame)` | the main thread waited for a frame (*Frames Read Late* counts these) |
+| `OnError(surface, message)` | the stream file is missing or unreadable, once per failure |
+
+The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. They fire after the surface's state and frame are updated, so a handler can call `Play()` or `Stop()`. An exception in a handler is logged and playback goes on.
+
+A Timeline track, an Animator keying *Time*, and `Show()` drive the surface from outside and don't change `state`, though `OnFrameChanged`, `OnFrameReadLate` and `OnError` still fire for them. While a track drives the surface, `Play()` and the other calls change only the state, and the track keeps control of the frame. Once code calls the playback API, the playback clock picks the surface's own frame until the object is disabled, so an Animator's keyed *Time* no longer shows.
+
+A one-shot UI effect that hides itself when it ends, placed on the surface's object, whose frame video has *Wrap* set to Hold, with *Play On Enable* on:
+
+```csharp
+using Brian.FrameVideo;
+using UnityEngine;
+
+public class OneShotEffect : MonoBehaviour
+{
+    [SerializeField] FrameVideoSurface surface;
+
+    void OnEnable() => surface.OnFinished += Hide;
+    void OnDisable() => surface.OnFinished -= Hide;
+
+    void Hide(FrameVideoSurface finished) => gameObject.SetActive(false);
+
+    // Enabling the object again plays the effect from the start, since enabling the surface calls Play.
+    public void PlayAgain() => gameObject.SetActive(true);
+}
+```
 
 ## Timeline
 
