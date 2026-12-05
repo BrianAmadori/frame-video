@@ -41,7 +41,7 @@ Timeline doesn't take a dropped video file or image folder. Right-click the trac
 
 ## Renderers
 
-On an object with a renderer, the surface sets the frame on the material's *Texture Property* (`_BaseMap` by default, for URP shaders) through a material property block, so the material asset never changes. Adding a surface to a renderer whose shader has `_MainTex` and no `_BaseMap` picks `_MainTex`. The surface also scales the property's `_ST` vector to crop the bake's padding, on top of the material's own tiling. When the surface shows nothing, the material's own texture comes back.
+On an object with a renderer, the surface sets the frame on the material's *Texture Property* (`_BaseMap` by default, for URP shaders) through a material property block, so the material asset never changes. On a renderer with several materials, *Material Index* picks the one that shows the frames, and the others keep their own textures. Adding a surface to a renderer whose shader has `_MainTex` and no `_BaseMap` picks `_MainTex`. The surface also scales the property's `_ST` vector to crop the bake's padding, on top of the material's own tiling. When the surface shows nothing, its override comes off and the material's own texture shows again. Keep the material's tiling at 1 or less: frames are clamped, so higher tiling stretches their edges instead of repeating the video.
 
 ## Builds
 
@@ -53,7 +53,7 @@ The build stops, with a list, when a frame video can't ship:
 - it has no stream ID, or shares one with another frame video;
 - its stream file is missing, can't be read, or doesn't match the asset's bake result. A Git LFS file that wasn't pulled looks like this.
 
-The check reads only the stream files, so a build machine needs no ffmpeg.
+The check reads only the stream files, so a build machine needs no ffmpeg. Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
 ## How the format works
 
