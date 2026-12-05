@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using UnityEngine;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Reads one surface's frames from a frame video's stream file.
+    /// It keeps a ring of 4 frame buffers: the shown frame and the 3 frames after it,
+    /// which the shared background worker reads while the video plays forward.
+    /// Call it from the main thread only, and dispose it when the surface stops showing frames.
+    /// </summary>
+    public sealed class FrameVideoReader : IDisposable
+    {
+        /// <summary>The number of frame buffers a reader keeps: the shown frame plus the frames read ahead.</summary>
+        public const int RingSize = 4;
+
+        const int ReadAheadCount = RingSize - 1;
+
+        enum SlotState
+        {
+            Free,
+            Requested,
+            Ready,
+            Failed,
+        }
+
+        sealed class Slot
+        {
+            public int frame = -1;
+            public SlotState state;
+            public int generation;
+            public bool isReading;
+            public byte[] pixels;
+        }
+
+        /// <summary>Guards the slots, which the worker and the main thread both change.</summary>
+        readonly object gate = new object();
+
+        /// <summary>Guards the open file and the frame data buffer, which one read at a time uses.</summary>
+        readonly object fileGate = new object();
+
+        readonly Slot[] slots = new Slot[RingSize];
+        readonly List<int> heldFrames = new List<int>(RingSize);
+        readonly List<int> framesToDrop = new List<int>(RingSize);
+        readonly List<int> framesToRequest = new List<int>(RingSize);
+
+        FileStream stream;
+        FrameVideoStreamHeader headerValue;
+        byte[] frameData;
+        string openPath;
+        string openBakeHash;
+        string failedPath;
+        string failedBakeHash;
+        bool isDisposed;
+
+        /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
+        public FrameVideoReader()
+        {
+            for (int i = 0; i < RingSize; i++)
+            {
+                slots[i] = new Slot();
+            }
+
+            FrameVideoWorker.AddReader();
+        }
+
+        /// <summary>The header of the open stream file, or null before a <see cref="Take"/> opens one.</summary>
+        public FrameVideoStreamHeader header => headerValue;
+
+        /// <summary>
+        /// Returns frame <paramref name="frame"/> of <paramref name="video"/>, rebuilt into the full compressed frame its texture expects,
+        /// and asks the worker to read the frames after it.
+        /// Waits only when the frame isn't read yet, as after a seek.
+        /// Returns null when the video's stream file can't be read.
+        /// The returned buffer stays valid until the next call.
+        /// </summary>
+        public byte[] Take(FrameVideo video, int frame)
+        {
+            if (isDisposed)
+                throw new ObjectDisposedException(nameof(FrameVideoReader));
+
+            if (!Open(video))
+                return null;
+
+            int frameCount = headerValue.frameCount;
+            frame = Mathf.Clamp(frame, 0, frameCount - 1);
+
+            Slot shown;
+            byte[] shownPixels;
+            bool mustReadHere = false;
+
+            lock (gate)
+            {
+                heldFrames.Clear();
+
+                for (int i = 0; i < RingSize; i++)
+                {
+                    if (slots[i].state != SlotState.Free)
+                        heldFrames.Add(slots[i].frame);
+                }
+
+                FrameVideoReadAhead.Plan(frame, frameCount, video.wrap, ReadAheadCount, heldFrames, framesToDrop, framesToRequest);
+
+                for (int i = 0; i < RingSize; i++)
+                {
+                    Slot slot = slots[i];
+                    bool isDropped = slot.state != SlotState.Free && framesToDrop.Contains(slot.frame);
+
+                    if (isDropped)
+                        Release(slot);
+                }
+
+                shown = FindHeld(frame);
+                if (shown == null)
+                    shown = Claim(FindFreeSlot(true), frame);
+
+                while (shown.isReading)
+                {
+                    Monitor.Wait(gate);
+                }
+
+                // A frame the worker hasn't started yet is read here, so the main thread never waits behind other readers' queues.
+                if (shown.state == SlotState.Requested)
+                {
+                    shown.generation++;
+                    shown.isReading = true;
+                    mustReadHere = true;
+                }
+
+                shownPixels = shown.pixels;
+            }
+
+            if (mustReadHere)
+            {
+                bool isRead = ReadInto(shownPixels, frame);
+
+                lock (gate)
+                {
+                    shown.isReading = false;
+                    shown.state = SlotFinishedState(isRead);
+                    Monitor.PulseAll(gate);
+                }
+            }
+
+            lock (gate)
+            {
+                for (int i = 0; i < framesToRequest.Count; i++)
+                {
+                    Slot free = FindFreeSlot(false);
+                    if (free == null)
+                        break;
+
+                    Claim(free, framesToRequest[i]);
+                    FrameVideoWorker.Enqueue(this, Array.IndexOf(slots, free), free.generation);
+                }
+
+                if (shown.state != SlotState.Ready)
+                    return null;
+
+                return shown.pixels;
+            }
+        }
+
+        /// <summary>
+        /// Closes the stream file and drops every buffered frame. Waits for a read the worker is in the middle of.
+        /// </summary>
+        public void Dispose()
+        {
+            if (isDisposed)
+                return;
+
+            Close();
+            isDisposed = true;
+            FrameVideoWorker.RemoveReader();
+        }
+
+        /// <summary>
+        /// Reads a requested frame into its slot, unless the slot moved on to another frame since. Runs on the worker thread.
+        /// </summary>
+        internal void ReadRequestedFrame(int slotIndex, int generation)
+        {
+            Slot slot = slots[slotIndex];
+            int frame;
+
+            lock (gate)
+            {
+                bool isStillWanted = !isDisposed && slot.generation == generation && slot.state == SlotState.Requested;
+                if (!isStillWanted)
+                    return;
+
+                slot.isReading = true;
+                frame = slot.frame;
+            }
+
+            bool isRead = ReadInto(slot.pixels, frame);
+
+            lock (gate)
+            {
+                slot.isReading = false;
+
+                if (slot.generation == generation)
+                    slot.state = SlotFinishedState(isRead);
+
+                Monitor.PulseAll(gate);
+            }
+        }
+
+        bool Open(FrameVideo video)
+        {
+            string path = video.streamPath;
+            string bakeHash = video.bakeHash;
+
+            bool isOpen = stream != null && path == openPath && bakeHash == openBakeHash;
+            if (isOpen)
+                return true;
+
+            bool hasFailedBefore = path == failedPath && bakeHash == failedBakeHash;
+            if (hasFailedBefore)
+                return false;
+
+            Close();
+
+            FileStream opened = null;
+
+            try
+            {
+                if (path == null)
+                    throw new FileNotFoundException("The frame video has no stream file to read.");
+
+                opened = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                FrameVideoStreamHeader openedHeader = FrameVideoStreamFormat.ReadHeader(opened);
+
+                lock (fileGate)
+                {
+                    stream = opened;
+                    headerValue = openedHeader;
+                    frameData = new byte[openedHeader.largestFrameSize];
+                }
+
+                lock (gate)
+                {
+                    for (int i = 0; i < RingSize; i++)
+                    {
+                        byte[] pixels = slots[i].pixels;
+                        bool fits = pixels != null && pixels.Length == openedHeader.expandedFrameSize;
+
+                        if (!fits)
+                            slots[i].pixels = new byte[openedHeader.expandedFrameSize];
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+            {
+                opened?.Dispose();
+                failedPath = path;
+                failedBakeHash = bakeHash;
+                Debug.LogWarning($"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}", video);
+                return false;
+            }
+
+            openPath = path;
+            openBakeHash = bakeHash;
+            failedPath = null;
+            failedBakeHash = null;
+            return true;
+        }
+
+        void Close()
+        {
+            lock (gate)
+            {
+                for (int i = 0; i < RingSize; i++)
+                {
+                    Release(slots[i]);
+                }
+
+                while (IsAnySlotReading())
+                {
+                    Monitor.Wait(gate);
+                }
+            }
+
+            lock (fileGate)
+            {
+                stream?.Dispose();
+                stream = null;
+                headerValue = null;
+                frameData = null;
+            }
+
+            openPath = null;
+            openBakeHash = null;
+        }
+
+        /// <summary>
+        /// Reads one frame and rebuilds it into a slot's buffer. Mark the slot as reading first,
+        /// so no other read and no reuse of the slot touches the buffer meanwhile.
+        /// </summary>
+        bool ReadInto(byte[] pixels, int frame)
+        {
+            try
+            {
+                lock (fileGate)
+                {
+                    if (stream == null)
+                        return false;
+
+                    int size = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, frameData);
+                    FrameVideoBlockMap.Expand(frameData, size, headerValue.blockCount, headerValue.emptyBlock, pixels);
+                }
+
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is ObjectDisposedException)
+            {
+                Debug.LogWarning($"A frame video stream file failed to read frame {frame}: {exception.Message}");
+                return false;
+            }
+        }
+
+        // Call the methods below while holding the gate.
+
+        Slot FindHeld(int frame)
+        {
+            for (int i = 0; i < RingSize; i++)
+            {
+                Slot slot = slots[i];
+                bool isHeld = slot.state != SlotState.Free && slot.frame == frame;
+
+                if (isHeld)
+                    return slot;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Returns a free slot whose buffer no read is using, or null when there is none.
+        /// </summary>
+        /// <param name="waitForRead">True to wait for a read into a free slot's buffer to finish, rather than return null.</param>
+        Slot FindFreeSlot(bool waitForRead)
+        {
+            while (true)
+            {
+                Slot readingSlot = null;
+
+                for (int i = 0; i < RingSize; i++)
+                {
+                    Slot slot = slots[i];
+                    if (slot.state != SlotState.Free)
+                        continue;
+
+                    if (!slot.isReading)
+                        return slot;
+
+                    readingSlot = slot;
+                }
+
+                // A dropped slot can still be in the middle of a worker read into its buffer.
+                // Waiting for that read is only worth it for the shown frame.
+                bool canWait = waitForRead && readingSlot != null;
+                if (!canWait)
+                    return null;
+
+                Monitor.Wait(gate);
+            }
+        }
+
+        static Slot Claim(Slot slot, int frame)
+        {
+            slot.frame = frame;
+            slot.state = SlotState.Requested;
+            slot.generation++;
+            return slot;
+        }
+
+        static void Release(Slot slot)
+        {
+            slot.frame = -1;
+            slot.state = SlotState.Free;
+            slot.generation++;
+        }
+
+        bool IsAnySlotReading()
+        {
+            for (int i = 0; i < RingSize; i++)
+            {
+                if (slots[i].isReading)
+                    return true;
+            }
+
+            return false;
+        }
+
+        static SlotState SlotFinishedState(bool isRead)
+        {
+            if (isRead)
+                return SlotState.Ready;
+
+            return SlotState.Failed;
+        }
+    }
+}
