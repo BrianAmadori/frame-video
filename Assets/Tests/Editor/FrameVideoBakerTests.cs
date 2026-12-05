@@ -130,6 +130,7 @@ namespace Brian.FrameVideo.Tests
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i color=c=black:s=32x16:r=10:d=1,drawbox=x=16:y=0:w=16:h=8:color=white:t=fill", "quarter.mkv");
             string streamPath = Path.Combine(folder, "Quarter.fvstream");
+            video.frameRate = 0;
 
             bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
 
