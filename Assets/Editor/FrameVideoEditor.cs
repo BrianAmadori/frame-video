@@ -1,3 +1,4 @@
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -73,6 +74,12 @@ namespace Brian.FrameVideo
             if (!video.isBaked)
             {
                 EditorGUILayout.HelpBox("Not baked.", MessageType.Info);
+                return;
+            }
+
+            if (!File.Exists(video.streamPath))
+            {
+                EditorGUILayout.HelpBox("Stale: the stream file beside the asset is missing.", MessageType.Warning);
                 return;
             }
 

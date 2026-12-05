@@ -123,8 +123,16 @@ namespace Brian.FrameVideo
                 if (string.IsNullOrEmpty(assetPath))
                     return null;
 
-                return Path.ChangeExtension(assetPath, FrameVideoStreamFormat.FileExtension);
+                return StreamAssetPathOf(assetPath);
             }
+        }
+
+        /// <summary>
+        /// Returns the project path of the stream file that belongs beside the frame video asset at <paramref name="assetPath"/>.
+        /// </summary>
+        public static string StreamAssetPathOf(string assetPath)
+        {
+            return Path.ChangeExtension(assetPath, FrameVideoStreamFormat.FileExtension);
         }
 #endif
     }
