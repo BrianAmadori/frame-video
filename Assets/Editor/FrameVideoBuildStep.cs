@@ -23,8 +23,14 @@ namespace Brian.FrameVideo
         /// <summary>The staging folder the build copies into StreamingAssets/FrameVideos, relative to the project folder.</summary>
         internal const string StagingFolder = "Library/FrameVideoBuild";
 
-        /// <summary>True between this step and the check at the build's start, so the check knows the streams were added.</summary>
+        /// <summary>
+        /// True between this step and the check at the build's start, so the check knows the streams were added.
+        /// The check and the build's end both reset it, so a build that stopped in between can't vouch for a later one.
+        /// </summary>
         static bool isPrepared;
+
+        /// <summary>The target of the build this step prepared, which the check compares with its own build's.</summary>
+        static BuildTarget preparedTarget;
 
         /// <summary>Why the build can't ship the frame videos, empty when it can. The check at the build's start reports them.</summary>
         static List<string> problems = new List<string>();
@@ -43,6 +49,7 @@ namespace Brian.FrameVideo
         internal static void Prepare(IReadOnlyList<FrameVideo> videos, BuildTarget target, string staging, Action<string> addToStreamingAssets)
         {
             isPrepared = true;
+            preparedTarget = target;
             problems = new List<string>();
 
             try
@@ -66,12 +73,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Stops the build when <see cref="Prepare"/> found frame videos that can't ship, or when it didn't run for this build
-        /// while <paramref name="hasFrameVideos"/> says the project has some. Called at the build's start, after <see cref="PrepareForBuild"/>.
+        /// Stops the build for <paramref name="target"/> when <see cref="Prepare"/> found frame videos that can't ship, or when it
+        /// didn't run for this build (not since the last check or build end, or for another target) while <paramref name="hasFrameVideos"/>
+        /// says the project has some. Called at the build's start, after <see cref="PrepareForBuild"/>.
         /// </summary>
-        internal static void StopOnProblems(Func<bool> hasFrameVideos)
+        internal static void StopOnProblems(BuildTarget target, Func<bool> hasFrameVideos)
         {
-            bool wasPrepared = isPrepared;
+            bool wasPrepared = isPrepared && preparedTarget == target;
             List<string> found = problems;
             ResetState();
 
@@ -214,11 +222,12 @@ namespace Brian.FrameVideo
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            FrameVideoBuildStep.StopOnProblems(() => FrameVideoSources.FindAll().Count > 0);
+            FrameVideoBuildStep.StopOnProblems(report.summary.platform, () => FrameVideoSources.FindAll().Count > 0);
         }
 
         public void OnPostprocessBuild(BuildReport report)
         {
+            FrameVideoBuildStep.ResetState();
             FrameVideoBuildStep.ClearStaging(Path.GetFullPath(FrameVideoBuildStep.StagingFolder));
         }
     }

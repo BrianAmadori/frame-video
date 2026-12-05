@@ -139,7 +139,7 @@ namespace Brian.FrameVideo.Tests
             string handedOver = null;
 
             FrameVideoBuildStep.Prepare(new[] { ember, sunrise }, BuildTarget.StandaloneWindows64, staging, path => handedOver = path);
-            FrameVideoBuildStep.StopOnProblems(() => true);
+            FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true);
 
             Assert.AreEqual(staging, handedOver);
             CollectionAssert.AreEquivalent(new[] { "Ember-id.fvstream", "Sunrise-id.fvstream" }, FileNames(staging));
@@ -148,10 +148,10 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Stop_WithoutPrepare_StopsABuildOfAProjectWithFrameVideos()
         {
-            BuildFailedException failure = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(() => true));
+            BuildFailedException failure = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
 
             StringAssert.Contains("build step didn't run", failure.Message);
-            Assert.DoesNotThrow(() => FrameVideoBuildStep.StopOnProblems(() => false), "a project with no frame videos needs no step");
+            Assert.DoesNotThrow(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => false), "a project with no frame videos needs no step");
         }
 
         [Test]
@@ -166,7 +166,7 @@ namespace Brian.FrameVideo.Tests
             try
             {
                 FrameVideoBuildStep.Prepare(new[] { ember, unbaked, sunrise }, BuildTarget.StandaloneWindows64, staging, path => wasHandedOver = true);
-                BuildFailedException failure = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(() => true));
+                BuildFailedException failure = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
 
                 StringAssert.StartsWith("Frame Video: 2 frame videos can't ship in this build:", failure.Message);
                 StringAssert.Contains("\n- Unbaked isn't baked", failure.Message);
@@ -178,6 +178,36 @@ namespace Brian.FrameVideo.Tests
             {
                 Object.DestroyImmediate(unbaked);
             }
+        }
+
+        [Test]
+        public void Stop_ASecondBuildWithoutPrepare_StopsEvenAfterAPreparedOne()
+        {
+            // The first build is prepared and checked. A second build whose step didn't run can't ride on the first one's state.
+            string staging = Path.Combine(folder, "Staging");
+            FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, staging, path => { });
+            FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true);
+
+            Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
+        }
+
+        [Test]
+        public void Stop_AfterABuildThatEndedBeforeItsCheck_StopsTheNextBuild()
+        {
+            // The first build is prepared, then ends (its postprocess resets the state) without the check reading it.
+            FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
+            FrameVideoBuildStep.ResetState();
+
+            Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
+        }
+
+        [Test]
+        public void Stop_ABuildForAnotherTargetThanThePreparedOne_Stops()
+        {
+            // A Windows build stopped between its step and its check. A later Linux build whose step didn't run can't use it.
+            FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
+
+            Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneLinux64, () => true));
         }
 
         static List<string> FileNames(string directory)
