@@ -35,7 +35,8 @@ namespace Brian.FrameVideo
         /// </summary>
         /// <param name="mixer">The track's mixer playable.</param>
         /// <param name="video">The shown clip's video.</param>
-        /// <param name="time">The shown clip's local time in seconds, with its clip-in offset and speed multiplier applied.</param>
+        /// <param name="time">The shown video time in seconds: the clip's local time with its clip-in offset and speed multiplier applied,
+        /// counted back from the video's end for a reversed clip.</param>
         /// <returns>True when a clip plays, false when the track is between clips.</returns>
         internal static bool TryFindShownClip(Playable mixer, out FrameVideo video, out double time)
         {
@@ -49,14 +50,14 @@ namespace Brian.FrameVideo
                 if (!isClip)
                     continue;
 
-                FrameVideo clipVideo = ((ScriptPlayable<FrameVideoClipBehaviour>)input).GetBehaviour().video;
+                FrameVideoClipBehaviour clip = ((ScriptPlayable<FrameVideoClipBehaviour>)input).GetBehaviour();
 
                 // A clip with no video does nothing, as if it weren't there.
-                if (clipVideo == null)
+                if (clip.video == null)
                     continue;
 
-                video = clipVideo;
-                time = input.GetTime();
+                video = clip.video;
+                time = clip.VideoTimeAt(input.GetTime());
                 return true;
             }
 
