@@ -1,7 +1,7 @@
 using System;
+using System.IO;
 using UnityEngine;
 #if UNITY_EDITOR
-using System.IO;
 using UnityEditor;
 #endif
 
@@ -98,7 +98,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// The full path of the stream file that holds the frames, or null when the video has none to read.
-        /// In the editor, it is the file beside the asset.
+        /// In the editor, it is the file beside the asset. In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream,
+        /// which the build step copies there.
         /// </summary>
         public string streamPath
         {
@@ -114,7 +115,11 @@ namespace Brian.FrameVideo
 
                 return Path.GetFullPath(FileUtil.GetPhysicalPath(assetPath));
 #else
-                return null;
+                string buildPath = FrameVideoBuildPath.Of(streamId);
+                if (buildPath == null)
+                    return null;
+
+                return Path.Combine(Application.streamingAssetsPath, buildPath);
 #endif
             }
         }
