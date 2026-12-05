@@ -206,6 +206,40 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void TwoTracksOnOneSurface_OneReboundElsewhere_StillDriveTheSurface()
+        {
+            // Both tracks live in the same graph. When one lets go, the other still drives the surface,
+            // so a re-enable doesn't bring the surface's own video back.
+            GameObject otherOwner = new GameObject("Other Surface");
+            FrameVideoSurface other = otherOwner.AddComponent<FrameVideoSurface>();
+            FrameVideoTrack secondTrack = timeline.CreateTrack<FrameVideoTrack>(null, "Second Frame Video");
+
+            try
+            {
+                surface.video = twentyFrames;
+                AddClip(tenFrames, 0, 1);
+                TimelineClip secondClip = FrameVideoTrackClips.AddClip(secondTrack, tenFrames, 0);
+                director.SetGenericBinding(secondTrack, surface);
+                EvaluateAt(0.55);
+
+                director.SetGenericBinding(track, other);
+                EvaluateAt(0.55);
+                surface.enabled = false;
+                surface.enabled = true;
+
+                Assert.IsNull(surface.showingVideo, "still driven by the second track, so its own video stays off");
+                Assert.AreSame(tenFrames, other.showingVideo);
+
+                Object.DestroyImmediate(secondClip.asset);
+            }
+            finally
+            {
+                Object.DestroyImmediate(otherOwner);
+                timeline.DeleteTrack(secondTrack);
+            }
+        }
+
+        [Test]
         public void Track_UnbakedClipAfterABakedOne_KeepsTheLastBakedFrame()
         {
             FrameVideo unbaked = ScriptableObject.CreateInstance<FrameVideo>();

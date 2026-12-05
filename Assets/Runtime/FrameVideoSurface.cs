@@ -41,8 +41,15 @@ namespace Brian.FrameVideo
         string shownBakeHash;
         int shownFrame = -1;
         Rect shownContentUv;
-        /// <summary>The video time Play On Enable shows. It starts at 0, or on the last frame for a negative speed.</summary>
+
+        /// <summary>Play On Enable's playback time in seconds since its start, signed: speed times the time played.</summary>
         float playTime;
+
+        /// <summary>
+        /// True when Play On Enable started with a negative speed: it then shows the video mirrored by frame, as a reversed clip does,
+        /// so the last frame lasts one full frame and a Loop video never starts on frame 0.
+        /// </summary>
+        bool playsBackward;
 
         /// <summary>True once Play On Enable has its start for the video it plays, which waits until the surface has a baked video.</summary>
         bool hasPlayStart;
@@ -56,7 +63,10 @@ namespace Brian.FrameVideo
         /// <summary>True while a frame from a <see cref="Show"/> call stands, until <see cref="video"/> or <see cref="time"/> change.</summary>
         bool isShowingExternalFrame;
 
-        /// <summary>The playable graphs of the Timeline tracks that drive the surface. A destroyed graph drops out on the next check.</summary>
+        /// <summary>
+        /// The playable graphs of the Timeline tracks that drive the surface, once per track: two tracks of one timeline bound to the
+        /// surface add the same graph twice. A destroyed graph drops out on the next check.
+        /// </summary>
         readonly List<PlayableGraph> drivingGraphs = new List<PlayableGraph>(1);
 
         /// <summary>True between a track's first drive and the moment no track drives the surface any more.</summary>
@@ -109,7 +119,7 @@ namespace Brian.FrameVideo
             get
             {
                 if (isSelfPlaying)
-                    return playTime;
+                    return selfPlayTime;
 
                 return time;
             }
@@ -137,9 +147,6 @@ namespace Brian.FrameVideo
         /// </summary>
         internal void AddDriver(PlayableGraph graph)
         {
-            if (drivingGraphs.Contains(graph))
-                return;
-
             drivingGraphs.Add(graph);
             wasDriven = true;
 
@@ -148,7 +155,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Notes that the Timeline track in <paramref name="graph"/> no longer drives the surface, as when it is bound elsewhere.
+        /// Notes that one Timeline track in <paramref name="graph"/> no longer drives the surface, as when it is bound elsewhere.
+        /// Another track in the same graph that still drives the surface keeps it driven.
         /// Once no track drives it, after this or once the driving graphs are destroyed, the surface plays or shows
         /// its own <see cref="video"/> and <see cref="time"/> again on its next update.
         /// </summary>
@@ -194,12 +202,12 @@ namespace Brian.FrameVideo
             if (!StartPlaying())
                 playTime += deltaTime * speed;
 
-            ShowFields(playTime);
+            ShowFields(selfPlayTime);
         }
 
         /// <summary>
-        /// Sets where Play On Enable starts, once the surface has a baked video: time 0, or the middle of the last frame
-        /// for a negative speed, so a Loop video doesn't flash frame 0 first. Returns true when it set the start now.
+        /// Starts Play On Enable once the surface has a baked video, at playback time 0, and fixes its direction from the speed's sign.
+        /// Returns true when it started now.
         /// </summary>
         bool StartPlaying()
         {
@@ -207,9 +215,26 @@ namespace Brian.FrameVideo
             if (!canStart)
                 return false;
 
-            playTime = speed < 0 ? (video.frameCount - 0.5f) / video.framesPerSecond : 0;
+            playTime = 0;
+            playsBackward = speed < 0;
             hasPlayStart = true;
             return true;
+        }
+
+        /// <summary>
+        /// The video time Play On Enable shows. Forward, the playback time itself. Backward, the frame mirrored from it,
+        /// as <see cref="FrameVideoTiming.Reverse"/> maps a reversed clip: the last frame from 0 until one frame length in, then the one before.
+        /// </summary>
+        float selfPlayTime
+        {
+            get
+            {
+                bool isMirrored = playsBackward && video != null && video.isBaked;
+                if (!isMirrored)
+                    return playTime;
+
+                return (float)FrameVideoTiming.Reverse(-playTime, video.framesPerSecond, video.frameCount);
+            }
         }
 
         void LateUpdate()
