@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
@@ -13,6 +14,10 @@ namespace Brian.FrameVideo
     sealed class FfmpegProcess : IDisposable
     {
         const int KeptErrorLines = 20;
+        const int CancelCheckInterval = 100;
+
+        /// <summary>How long the process may go without writing output, or without exiting once its output ended, before it counts as stuck.</summary>
+        static readonly TimeSpan QuietTimeout = TimeSpan.FromSeconds(30);
 
         readonly Process process;
         readonly string executableName;
@@ -66,15 +71,31 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Fills <paramref name="buffer"/> from standard output. Returns the number of bytes read,
-        /// which is less than the buffer's length only when the output ended.
+        /// which is less than the buffer's length only when the output ended, or -1 when <paramref name="isCanceled"/> returned true.
+        /// While it waits for output, it calls <paramref name="isCanceled"/> about every 100 ms.
+        /// Throws <see cref="IOException"/> when no output arrives for <see cref="QuietTimeout"/>.
         /// </summary>
-        public int ReadFully(byte[] buffer)
+        public int ReadFully(byte[] buffer, Func<bool> isCanceled)
         {
             int read = 0;
 
             while (read < buffer.Length)
             {
-                int count = output.Read(buffer, read, buffer.Length - read);
+                Task<int> pending = output.ReadAsync(buffer, read, buffer.Length - read);
+                Stopwatch quiet = Stopwatch.StartNew();
+
+                // A read in flight on a canceled or stuck process ends when Dispose kills the process.
+                // WaitAny, unlike Wait, doesn't throw for a failed read, which GetResult then throws as its own exception.
+                while (Task.WaitAny(new Task[] { pending }, CancelCheckInterval) < 0)
+                {
+                    if (isCanceled())
+                        return -1;
+
+                    if (quiet.Elapsed > QuietTimeout)
+                        throw new IOException($"{executableName} wrote nothing for {QuietTimeout.TotalSeconds:0} seconds, so it was stopped. {errors}");
+                }
+
+                int count = pending.GetAwaiter().GetResult();
                 if (count == 0)
                     break;
 
@@ -87,9 +108,14 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Waits for the process to exit, once its output is read to the end, and returns its exit code.
         /// Every line of standard error is in <see cref="errors"/> afterwards.
+        /// Throws <see cref="IOException"/> when it doesn't exit within <see cref="QuietTimeout"/>.
         /// </summary>
         public int WaitForExit()
         {
+            if (!process.WaitForExit((int)QuietTimeout.TotalMilliseconds))
+                throw new IOException($"{executableName} didn't exit within {QuietTimeout.TotalSeconds:0} seconds, so it was stopped. {errors}");
+
+            // The wait without a timeout also waits for the last lines of standard error.
             process.WaitForExit();
             return process.ExitCode;
         }
@@ -106,15 +132,20 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Runs <paramref name="executablePath"/> to the end and returns its standard output as text.
-        /// Throws <see cref="InvalidDataException"/> when it fails, and <see cref="IOException"/> when it can't start.
+        /// Throws <see cref="InvalidDataException"/> when it fails, and <see cref="IOException"/> when it can't start
+        /// or doesn't finish within <see cref="QuietTimeout"/>.
         /// </summary>
         public static string Run(string executablePath, string arguments)
         {
             using (FfmpegProcess run = new FfmpegProcess(executablePath, arguments))
             {
-                string text = run.process.StandardOutput.ReadToEnd();
+                Task<string> text = run.process.StandardOutput.ReadToEndAsync();
+                if (Task.WaitAny(new Task[] { text }, QuietTimeout) < 0)
+                    throw new IOException($"{run.executableName} didn't finish within {QuietTimeout.TotalSeconds:0} seconds, so it was stopped. {run.errors}");
+
+                string output = text.GetAwaiter().GetResult();
                 run.CheckExitCode();
-                return text;
+                return output;
             }
         }
 

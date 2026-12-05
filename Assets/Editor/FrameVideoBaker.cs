@@ -27,7 +27,7 @@ namespace Brian.FrameVideo
 
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
-        /// <summary>Source hashes by <see cref="SourceSignature"/>, so the inspector doesn't read every image each time it opens.</summary>
+        /// <summary>Source hashes by <see cref="SourceSignature"/>, so hashing the same unchanged files again reads nothing.</summary>
         static readonly Dictionary<string, string> SourceHashBySignature = new Dictionary<string, string>();
 
         /// <summary>
@@ -261,9 +261,14 @@ namespace Brian.FrameVideo
 
             try
             {
+                FfmpegArguments.CommandLineRules rules = FfmpegArguments.HostRules;
+
                 EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
-                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath)));
-                string sourceHash = ComputeSourceHash(new[] { videoPath });
+                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
+
+                string sourceHash = ComputeSourceHash(new[] { videoPath }, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
+                if (sourceHash == null)
+                    return false;
 
                 FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
 
@@ -282,7 +287,7 @@ namespace Brian.FrameVideo
 
                 FrameEncoder encoder = new FrameEncoder(contentWidth, contentHeight, framesPerSecond, hasAlpha, video.blackThreshold);
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
-                string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder);
+                string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
                 {
@@ -293,14 +298,20 @@ namespace Brian.FrameVideo
                             FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, encoder.header);
                             byte[] contentPixels = new byte[contentWidth * contentHeight * 4];
 
+                            int frame = 0;
+                            bool IsCanceled() => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, VideoProgressInfo(videoName, frame, expectedFrameCount), VideoProgress(frame, expectedFrameCount));
+
                             while (true)
                             {
-                                int frame = writer.framesWritten;
-                                bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, VideoProgressInfo(videoName, frame, expectedFrameCount), VideoProgress(frame, expectedFrameCount));
-                                if (isCanceled)
+                                frame = writer.framesWritten;
+                                if (IsCanceled())
                                     return false;
 
-                                int read = ffmpeg.ReadFully(contentPixels);
+                                // The read also asks about Cancel while ffmpeg is slow to write the next frame.
+                                int read = ffmpeg.ReadFully(contentPixels, IsCanceled);
+                                if (read < 0)
+                                    return false;
+
                                 if (read == 0)
                                     break;
 
@@ -351,9 +362,34 @@ namespace Brian.FrameVideo
         /// </summary>
         public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles)
         {
+            return ComputeSourceHash(sourceFiles, _ => false);
+        }
+
+        /// <summary>
+        /// Returns the hash of the source files, as <see cref="ComputeSourceHash(IReadOnlyList{string})"/> does,
+        /// or null when <paramref name="isCanceled"/> returns true.
+        /// While it reads, it calls <paramref name="isCanceled"/> with the fraction of the bytes read so far, from 0 to 1.
+        /// </summary>
+        public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles, Func<float, bool> isCanceled)
+        {
             string signature = SourceSignature(sourceFiles);
             if (SourceHashBySignature.TryGetValue(signature, out string cachedHash))
                 return cachedHash;
+
+            long totalBytes = 0;
+
+            for (int i = 0; i < sourceFiles.Count; i++)
+            {
+                totalBytes += new FileInfo(sourceFiles[i]).Length;
+            }
+
+            long readBytes = 0;
+
+            bool IsCanceledAfter(int count)
+            {
+                readBytes += count;
+                return isCanceled((float)readBytes / Math.Max(1, totalBytes));
+            }
 
             using (BakeHasher hasher = new BakeHasher())
             {
@@ -362,7 +398,9 @@ namespace Brian.FrameVideo
                     using (FileStream file = new FileStream(sourceFiles[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                     {
                         hasher.Append($"{Path.GetFileName(sourceFiles[i])} {file.Length}");
-                        hasher.Append(file);
+
+                        if (!hasher.Append(file, IsCanceledAfter))
+                            return null;
                     }
                 }
 
@@ -738,8 +776,12 @@ namespace Brian.FrameVideo
                 sha.TransformBlock(bytes, 0, bytes.Length, null, 0);
             }
 
-            /// <summary>Adds the rest of <paramref name="stream"/>, read in pieces, as <see cref="Append(byte[])"/> would add all of it at once.</summary>
-            public void Append(Stream stream)
+            /// <summary>
+            /// Adds the rest of <paramref name="stream"/>, read in pieces, as <see cref="Append(byte[])"/> would add all of it at once.
+            /// Calls <paramref name="isCanceledAfter"/> with each piece's byte count, and returns false, with the stream part read,
+            /// once it returns true.
+            /// </summary>
+            public bool Append(Stream stream, Func<int, bool> isCanceledAfter)
             {
                 byte[] buffer = new byte[1024 * 1024];
                 int count;
@@ -747,7 +789,12 @@ namespace Brian.FrameVideo
                 while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     sha.TransformBlock(buffer, 0, count, null, 0);
+
+                    if (isCanceledAfter(count))
+                        return false;
                 }
+
+                return true;
             }
 
             public string Finish()
