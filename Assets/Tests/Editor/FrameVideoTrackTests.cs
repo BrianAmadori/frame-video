@@ -274,6 +274,45 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(9, surface.showingFrame);
         }
 
+        [Test]
+        public void Track_HoldingItsLastFrame_MovesTheFrameToANewMaterialSlot()
+        {
+            Material first = new Material(Shader.Find("Unlit/Texture"));
+            Material second = new Material(Shader.Find("Unlit/Texture"));
+
+            try
+            {
+                MeshRenderer meshRenderer = owner.AddComponent<MeshRenderer>();
+                meshRenderer.sharedMaterials = new[] { first, second };
+                surface.textureProperty = "_MainTex";
+                surface.materialIndex = 0;
+
+                AddClip(tenFrames, 0, 1);
+                EvaluateAt(0.55);
+                EvaluateAt(2);
+                Assert.AreEqual("Ten", BlockAt(meshRenderer, 0).GetTexture("_MainTex").name, "the track holds frame 5 on slot 0");
+
+                surface.materialIndex = 1;
+                InvokeLateUpdate(surface);
+
+                Assert.AreEqual(5, surface.showingFrame);
+                Assert.IsTrue(BlockAt(meshRenderer, 0).isEmpty, "slot 0 had no block, so it has none again");
+                Assert.AreEqual("Ten", BlockAt(meshRenderer, 1).GetTexture("_MainTex").name, "slot 1 shows the held frame");
+            }
+            finally
+            {
+                Object.DestroyImmediate(first);
+                Object.DestroyImmediate(second);
+            }
+        }
+
+        static MaterialPropertyBlock BlockAt(Renderer target, int materialIndex)
+        {
+            MaterialPropertyBlock block = new MaterialPropertyBlock();
+            target.GetPropertyBlock(block, materialIndex);
+            return block;
+        }
+
         static void InvokeLateUpdate(FrameVideoSurface target)
         {
             typeof(FrameVideoSurface).GetMethod("LateUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(target, null);

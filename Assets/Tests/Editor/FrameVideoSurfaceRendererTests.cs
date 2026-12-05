@@ -116,26 +116,34 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Show_KeepsTheRendererWideBlocksValuesOnTheSlot_AndRestoreClearsTheSlot()
+        public void APerSlotValueSetAfterTheFirstFrame_SurvivesTheNextFrame()
         {
-            // A slot's own block replaces the renderer-wide one for that slot, so the tint another script set renderer-wide
-            // must be carried into the slot's block while frames show, and the slot must have no block of its own afterwards.
-            MaterialPropertyBlock rendererWide = new MaterialPropertyBlock();
-            rendererWide.SetColor("_BaseColor", Color.red);
-            meshRenderer.SetPropertyBlock(rendererWide);
-
             ShowVideo();
 
+            // A hit flash another script sets on the video's slot after the first frame, read first so the frame stays.
+            MaterialPropertyBlock flash = BlockAt(0);
+            flash.SetColor("_Color", Color.red);
+            meshRenderer.SetPropertyBlock(flash, 0);
+
+            // 3 frames at 10 fps: 0.15 s is frame 1.
+            surface.time = 0.15f;
+            InvokeLateUpdate();
+
+            Assert.AreEqual(1, surface.showingFrame);
             MaterialPropertyBlock slot = BlockAt(0);
-            Assert.AreEqual(Color.red, slot.GetColor("_BaseColor"));
+            Assert.AreEqual(Color.red, slot.GetColor("_Color"), "the per-slot value stays");
             Assert.AreEqual("Ember", slot.GetTexture("_MainTex").name);
+        }
 
-            surface.enabled = false;
-
-            Assert.IsTrue(BlockAt(0).isEmpty, "the slot has no block of its own after restore");
-            MaterialPropertyBlock stillRendererWide = new MaterialPropertyBlock();
-            meshRenderer.GetPropertyBlock(stillRendererWide);
-            Assert.AreEqual(Color.red, stillRendererWide.GetColor("_BaseColor"), "the renderer-wide block applies again");
+        [TestCase(1f, 0f, false)]
+        [TestCase(1f, 0.25f, true)]
+        [TestCase(0.5f, 0.5f, false)]
+        [TestCase(-1f, 1f, false)]
+        [TestCase(-1f, 0.5f, true)]
+        public void ReachesPastFrame_ChecksTheMappedRange(float tiling, float offset, bool expected)
+        {
+            // The mapped range runs from offset to offset + tiling: [0, 1], [0.25, 1.25], [0.5, 1], [0, 1] flipped, [-0.5, 0.5] flipped.
+            Assert.AreEqual(expected, FrameVideoSurfaceEditor.ReachesPastFrame(tiling, offset));
         }
 
         [Test]
@@ -144,7 +152,7 @@ namespace Brian.FrameVideo.Tests
             ShowVideo();
 
             surface.textureProperty = "";
-            typeof(FrameVideoSurface).GetMethod("LateUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(surface, null);
+            InvokeLateUpdate();
 
             Assert.AreSame(video, surface.showingVideo, "the surface still shows the video, on nothing");
             Assert.IsTrue(BlockAt(0).isEmpty);
@@ -172,6 +180,11 @@ namespace Brian.FrameVideo.Tests
             surface.enabled = true;
 
             Assert.AreSame(video, surface.showingVideo);
+        }
+
+        void InvokeLateUpdate()
+        {
+            typeof(FrameVideoSurface).GetMethod("LateUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(surface, null);
         }
 
         MaterialPropertyBlock BlockAt(int materialIndex)

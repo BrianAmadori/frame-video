@@ -274,6 +274,8 @@ namespace Brian.FrameVideo
             // Shows a time that code wrote, after any Animator has written its keys this frame.
             if (!isSelfPlaying)
                 ShowFields(time);
+            else if (isDriven || isExternalFrameStanding)
+                ShowHeldFrameOnNewTarget();
         }
 
         void OnDidApplyAnimationProperties()
@@ -313,16 +315,36 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Shows the serialized <see cref="video"/> at <paramref name="shownTime"/>,
         /// unless a track drives the surface or a frame from a <see cref="Show"/> call still stands.
+        /// A change of renderer target applies to that held frame too.
         /// </summary>
         void ShowFields(float shownTime)
         {
             if (isDriven || isExternalFrameStanding)
+            {
+                ShowHeldFrameOnNewTarget();
                 return;
+            }
 
             isShowingExternalFrame = false;
             appliedVideo = video;
             appliedTime = time;
             ShowFrame(video, shownTime);
+        }
+
+        /// <summary>
+        /// Moves the frame a track or a <see cref="Show"/> call holds to a changed renderer target: another
+        /// <see cref="textureProperty"/> or <see cref="materialIndex"/>, or a cleared property, which takes it off.
+        /// The old target gets its own look back first. Nothing happens while the target is the one already showing the frame.
+        /// </summary>
+        void ShowHeldFrameOnNewTarget()
+        {
+            bool hasFrame = shownVideo != null && texture != null;
+            if (!hasFrame || !CanShow() || !TryGetComponent(out Renderer targetRenderer))
+                return;
+
+            bool isTargetChanged = targetRenderer != shownRenderer || materialIndex != shownMaterialIndex || textureProperty != shownTextureName;
+            if (isTargetChanged)
+                ShowOnRenderer(targetRenderer);
         }
 
         void ShowFrame(FrameVideo frameVideo, float shownTime)
@@ -420,14 +442,9 @@ namespace Brian.FrameVideo
                 materialScaleOffset.z * shownContentUv.width,
                 materialScaleOffset.w * shownContentUv.height);
 
-            // A slot's own block replaces the renderer-wide block for that slot, and Unity doesn't merge the two.
-            // A slot that had its own block keeps it, with the frame added. A slot that had none starts from the renderer-wide block,
-            // read again on each write, so a tint another script sets on the whole renderer still shows on the video.
-            if (slotHadBlock)
-                target.GetPropertyBlock(propertyBlock, materialIndex);
-            else
-                target.GetPropertyBlock(propertyBlock);
-
+            // Read first, so per-slot values other scripts set on this slot stay. A slot's own block replaces the renderer-wide
+            // block for that slot, and Unity doesn't merge the two, so renderer-wide values don't reach the slot while frames show.
+            target.GetPropertyBlock(propertyBlock, materialIndex);
             propertyBlock.SetTexture(textureId, texture);
             propertyBlock.SetVector(scaleOffsetId, scaleOffset);
             target.SetPropertyBlock(propertyBlock, materialIndex);

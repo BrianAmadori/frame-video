@@ -98,15 +98,15 @@ namespace Brian.FrameVideo
                 Vector2 offset = material.GetTextureOffset(property);
                 bool reachesPastFrame = ReachesPastFrame(tiling.x, offset.x) || ReachesPastFrame(tiling.y, offset.y);
                 if (reachesPastFrame)
-                    EditorGUILayout.HelpBox($"Material {material.name} maps {property} past the frame: tiling {tiling.x} x {tiling.y} with offset {offset.x} x {offset.y}. Frames are clamped textures, so the mesh shows stretched edge pixels or the bake's padding there. Keep the offset at 0 or more and tiling plus offset at 1 or less on each axis.", MessageType.Warning);
+                    EditorGUILayout.HelpBox($"Material {material.name} maps {property} past the frame: tiling {tiling.x} x {tiling.y} with offset {offset.x} x {offset.y}. Frames are clamped textures, so the mesh shows stretched edge pixels or the bake's padding there. Keep the mapped range, offset to offset plus tiling, within 0 to 1 on each axis.", MessageType.Warning);
             }
         }
 
         /// <summary>
-        /// True when an axis maps the mesh's 0 to 1 UVs outside the frame's 0 to 1: an offset below 0, or tiling plus offset above 1.
-        /// A flipped axis (negative tiling) maps to the range between offset plus tiling and offset.
+        /// True when an axis maps the mesh's 0 to 1 UVs outside the frame's 0 to 1: the mapped range, from offset to offset plus tiling,
+        /// reaches below 0 or above 1. That also covers a flipped axis (negative tiling).
         /// </summary>
-        static bool ReachesPastFrame(float tiling, float offset)
+        internal static bool ReachesPastFrame(float tiling, float offset)
         {
             float start = Mathf.Min(offset, offset + tiling);
             float end = Mathf.Max(offset, offset + tiling);
