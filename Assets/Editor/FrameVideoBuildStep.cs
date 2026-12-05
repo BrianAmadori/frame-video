@@ -25,7 +25,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// True between this step and the check at the build's start, so the check knows the streams were added.
-        /// The check and the build's end both reset it, so a build that stopped in between can't vouch for a later one.
+        /// The check, a successful build's end, and the editor's next update after the build all reset it,
+        /// so a build that stopped or failed in between can't vouch for a later one.
         /// </summary>
         static bool isPrepared;
 
@@ -51,6 +52,11 @@ namespace Brian.FrameVideo
             isPrepared = true;
             preparedTarget = target;
             problems = new List<string>();
+
+            // A build runs synchronously, so the editor's next update comes after it ends, however it ended.
+            // OnPostprocessBuild runs only for a build that succeeds.
+            EditorApplication.delayCall -= ResetState;
+            EditorApplication.delayCall += ResetState;
 
             try
             {
