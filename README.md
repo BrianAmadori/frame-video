@@ -49,10 +49,10 @@ Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and h
 | `OnLooped` | a Loop video wraps, once per wrap, also several in one frame |
 | `OnSeeked` | `playbackTime` or `frame` is set |
 | `OnFrameChanged(surface, frame)` | a different frame shows, from any source |
-| `OnFrameReadLate(surface, frame)` | a frame showed late because the main thread waited for its read (*Frames Read Late* counts these) |
+| `OnFrameReadLate(surface, frame)` | a frame showed late because the main thread waited for its read, also when a handler moved on before its `OnFrameChanged` (*Frames Read Late* counts these) |
 | `OnError(surface, message)` | the stream file is missing or unreadable, once per failure |
 
-The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. Each step (an update, a playback call, a seek) raises its events after the surface's state and frame are updated, in this order: `OnLooped`, `OnStateChanged` and the new state's event, `OnSeeked`, then `OnFrameChanged` and `OnFrameReadLate`. A handler can call `Play()` or `Stop()`: its own events follow the ones already under way, and the rest of the step's events that its change made stale are dropped, such as a frame that no longer shows. Each handler runs on its own: one that throws is logged, and the handlers after it still run.
+The events fire in play mode only, so game code never runs while you scrub in edit mode or preview a timeline. Each step (an update, a playback call, a seek) raises its events after the surface's state and frame are updated, in this order: `OnLooped`, `OnStateChanged` and the new state's event, `OnSeeked`, then `OnFrameChanged` and `OnFrameReadLate`. A handler can call `Play()` or `Stop()`: its own events follow the ones already under way, and frame events wait until every state change is reported. Every state change is raised, in the order it happened, so each `previous` is the last `current` reported. Two kinds of event are dropped when a handler moves on: an `OnLooped` after playback changed, and an `OnFrameChanged` for a frame that another frame has replaced. Each handler runs on its own: one that throws is logged, and the handlers after it still run.
 
 Disabling the object, unloading its scene and leaving play mode all stop playback, so they raise `OnStateChanged` and `OnStopped`. A handler on an object that may already be destroyed by then should check for that (`if (this == null) return;`) or unsubscribe in its own `OnDisable`.
 

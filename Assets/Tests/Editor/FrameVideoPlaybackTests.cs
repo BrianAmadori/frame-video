@@ -261,6 +261,58 @@ namespace Brian.FrameVideo.Tests
 
             surface.PlayFor(0.25f);
             AssertEvents("frame 2");
+            Assert.AreEqual(lateFrames.Count, surface.framesReadLate, "frame 9's late read is reported though its frame event was dropped");
+        }
+
+        [Test]
+        public void AnOnFinishedHandler_ThatStopsThenPlays_ReportsBothChanges()
+        {
+            // Every state change is reported in order. The stop shows frame 0, and the play finds it already showing.
+            tenFrames.wrap = FrameVideoWrap.Hold;
+            bool hasRestarted = false;
+            surface.OnFinished += s =>
+            {
+                if (hasRestarted)
+                    return;
+
+                hasRestarted = true;
+                s.Stop();
+                s.Play();
+            };
+            surface.Play();
+            events.Clear();
+
+            surface.PlayFor(1f);
+
+            AssertEvents("state Playing>Finished", "finished", "state Finished>Stopped", "stopped", "state Stopped>Playing", "started", "frame 0");
+        }
+
+        [Test]
+        public void AnOnStartedHandler_ThatPausesThenSeeks_ReportsBothChanges()
+        {
+            // Frame 0 is replaced by frame 4 before its event, so only frame 4 is reported.
+            surface.OnStarted += s =>
+            {
+                s.Pause();
+                s.frame = 4;
+            };
+
+            surface.Play();
+
+            AssertEvents("state Stopped>Playing", "started", "state Playing>Paused", "paused", "seeked", "frame 4");
+            Assert.AreEqual(FrameVideoPlaybackState.Paused, surface.state);
+        }
+
+        [Test]
+        public void HandlersThatSeekAwayAndBack_ReportTheFrameOnce()
+        {
+            // Frame 0 shows, A seeks to 5 and B back to 0: only the last frame 0 is reported, after both seeks.
+            surface.OnStarted += s => s.frame = 5;
+            surface.OnStarted += s => s.frame = 0;
+
+            surface.Play();
+
+            AssertEvents("state Stopped>Playing", "started", "seeked", "seeked", "frame 0");
         }
 
         [Test]
@@ -307,6 +359,7 @@ namespace Brian.FrameVideo.Tests
             surface.PlayFor(2.5f);
 
             AssertEvents("looped", "state Playing>Stopped", "stopped", "frame 0");
+            Assert.AreEqual(lateFrames.Count, surface.framesReadLate);
         }
 
         [Test]
@@ -373,6 +426,48 @@ namespace Brian.FrameVideo.Tests
             {
                 Object.DestroyImmediate(forty);
             }
+        }
+
+        [Test]
+        public void ANewVideoWhilePlayingBackward_StartsOnItsLastFrame()
+        {
+            // Backward through a 4 s Loop video: 0.5 s down from 4 s is ceil(35) - 1 = frame 34. The 1 s video then starts at 1 s, frame 9.
+            FrameVideo forty = TestFrameVideos.BakeBlack(folder, "Forty", 40);
+
+            try
+            {
+                forty.wrap = FrameVideoWrap.Loop;
+                tenFrames.wrap = FrameVideoWrap.Loop;
+                surface.speed = -1;
+                surface.video = forty;
+                surface.Play();
+                surface.PlayFor(0.5f);
+                Assert.AreEqual(34, surface.showingFrame);
+                events.Clear();
+
+                surface.video = tenFrames;
+                surface.PlayFor(0.1f);
+
+                AssertEvents("frame 9");
+                Assert.AreEqual(1.0, surface.playbackTime, 1e-12);
+            }
+            finally
+            {
+                Object.DestroyImmediate(forty);
+            }
+        }
+
+        [Test]
+        public void AnAnimatorKeyingTime_RaisesAFrameEventWithoutAState()
+        {
+            // The Animator writes time and Unity sends OnDidApplyAnimationProperties: 0.45 s is frame 4.
+            surface.playOnEnable = false;
+            surface.time = 0.45f;
+
+            typeof(FrameVideoSurface).GetMethod("OnDidApplyAnimationProperties", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(surface, null);
+
+            AssertEvents("frame 4");
+            Assert.AreEqual(FrameVideoPlaybackState.Stopped, surface.state);
         }
 
         [Test]

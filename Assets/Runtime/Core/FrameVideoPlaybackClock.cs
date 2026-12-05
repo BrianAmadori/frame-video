@@ -82,6 +82,7 @@ namespace Brian.FrameVideo
         /// Moves <paramref name="position"/> by <paramref name="step"/> seconds (speed times time) and returns the new position.
         /// Hold stops at 0 or at <paramref name="length"/> and sets <paramref name="isFinished"/> when the step reaches the end it moves toward.
         /// Loop wraps at both ends, counting each wrap in <paramref name="loops"/>: moving up, on reaching the length; moving down, on reaching 0.
+        /// A zero step never wraps, so a backward clock at its start, the length, stays there.
         /// </summary>
         public static double Advance(double position, double step, double length, FrameVideoWrap wrap, out int loops, out bool isFinished)
         {
@@ -97,7 +98,8 @@ namespace Brian.FrameVideo
                 return Math.Max(0, Math.Min(next, length));
             }
 
-            if (next >= length)
+            bool passesEnd = step > 0 && next >= length;
+            if (passesEnd)
             {
                 long wraps = (long)Math.Floor(next / length);
                 next -= wraps * length;

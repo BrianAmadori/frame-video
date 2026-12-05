@@ -75,10 +75,12 @@ namespace Brian.FrameVideo.Tests
         [TestCase(0.25, 0.5, 0.75, 0)]
         [TestCase(0.25, -0.5, 0.75, 1)]
         [TestCase(0.5, -0.5, 1.0, 1)]
+        [TestCase(1.0, 0.0, 1.0, 0)]
         public void Advance_Loop_WrapsAndCountsEachWrap(double position, double step, double expectedPosition, int expectedLoops)
         {
             // 0 + 2.5 passes 1 and 2: 0.5 after two wraps. 0.75 + 0.25 reaches 1: 0 after one. 0.25 + 0.5 stays inside.
             // Down: 0.25 - 0.5 = -0.25 passes 0: 0.75 after one. 0.5 - 0.5 reaches 0: 1 after one.
+            // A zero step at 1, where a backward clock starts, doesn't wrap.
             double next = FrameVideoPlaybackClock.Advance(position, step, 1, FrameVideoWrap.Loop, out int loops, out bool isFinished);
 
             Assert.AreEqual(expectedPosition, next, 1e-12);

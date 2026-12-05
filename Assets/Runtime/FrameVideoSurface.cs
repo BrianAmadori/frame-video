@@ -90,20 +90,25 @@ namespace Brian.FrameVideo
             public int version;
             public FrameVideoPlaybackState previous;
             public FrameVideoPlaybackState current;
-            public FrameVideo video;
-            public string bakeHash;
+            public int sequence;
             public int frame;
             public bool isReadLate;
             public string message;
         }
 
+        /// <summary>Queued wrap, state, seek and error events, raised before any queued frame event.</summary>
         readonly List<PendingEvent> pendingEvents = new List<PendingEvent>();
+
+        /// <summary>Queued frame events, raised once no other event waits.</summary>
+        readonly List<PendingEvent> pendingFrames = new List<PendingEvent>();
+
+        /// <summary>Goes up each time a new frame shows or the surface shows nothing, so a frame event can tell its frame still shows.</summary>
+        int shownFrameSequence;
         bool isRaisingEvents;
 
         /// <summary>A frame the last show put on screen, waiting for its step to queue its events after the state events.</summary>
         bool hasUnreportedFrame;
-        FrameVideo unreportedVideo;
-        string unreportedBakeHash;
+        int unreportedSequence;
         int unreportedFrame;
         bool isUnreportedFrameLate;
         string unreportedError;
@@ -264,8 +269,9 @@ namespace Brian.FrameVideo
         public event Action<FrameVideoSurface, int> OnFrameChanged;
 
         /// <summary>
-        /// Raised with a frame's index when the main thread had to wait for it, because the read-ahead hadn't read it yet.
-        /// <see cref="framesReadLate"/> counts these. The first frame and a jump always do.
+        /// Raised with a frame's index when it showed late: the main thread had to wait for it, because the read-ahead hadn't read it yet.
+        /// <see cref="framesReadLate"/> counts these. The first frame and a jump always do. It fires for every late frame, also when
+        /// a handler moved on before that frame's <see cref="OnFrameChanged"/> was raised. A frame that fails to read isn't late: see <see cref="OnError"/>.
         /// </summary>
         public event Action<FrameVideoSurface, int> OnFrameReadLate;
 
@@ -573,9 +579,11 @@ namespace Brian.FrameVideo
         // Events. Each step (an update, Play, Pause, Stop, a seek, a Show, a keyed time) queues its events in this order:
         // OnLooped once per wrap, OnStateChanged and the new state's event, OnSeeked, then OnFrameChanged and OnFrameReadLate.
         // The queue is raised after the step has updated the state and the frame. A handler that changes playback queues its
-        // own events after the ones already queued. A queued OnLooped or state change goes stale once playback changed since
-        // its step, and a frame event once its frame no longer shows; stale events are dropped. A state change that has
-        // started raising always raises its specific event too. The events fire in play mode only.
+        // own events after the ones already queued, and frame events wait until no other event does, so every state change
+        // is reported before the frame playback lands on.
+        // Every state change is raised, in the order it happened, so each one's previous state is the last one reported.
+        // Two kinds of event go stale and are dropped: an OnLooped once playback changed since its step, and an OnFrameChanged
+        // once another frame has shown since. OnFrameReadLate always fires: the main thread did wait. The events fire in play mode only.
 
         void EnqueueStateChange(FrameVideoPlaybackState previous, FrameVideoPlaybackState current, int version)
         {
@@ -584,7 +592,12 @@ namespace Brian.FrameVideo
 
         void Enqueue(PendingEvent pending)
         {
-            if (isInPlayMode)
+            if (!isInPlayMode)
+                return;
+
+            if (pending.kind == PendingEventKind.Frame)
+                pendingFrames.Add(pending);
+            else
                 pendingEvents.Add(pending);
         }
 
@@ -599,9 +612,8 @@ namespace Brian.FrameVideo
 
             if (hasUnreportedFrame)
             {
-                Enqueue(new PendingEvent { kind = PendingEventKind.Frame, video = unreportedVideo, bakeHash = unreportedBakeHash, frame = unreportedFrame, isReadLate = isUnreportedFrameLate });
+                Enqueue(new PendingEvent { kind = PendingEventKind.Frame, sequence = unreportedSequence, frame = unreportedFrame, isReadLate = isUnreportedFrameLate });
                 hasUnreportedFrame = false;
-                unreportedVideo = null;
             }
 
             if (isRaisingEvents)
@@ -611,15 +623,24 @@ namespace Brian.FrameVideo
 
             try
             {
-                // Handlers may queue more events, which this loop reaches in turn.
-                for (int i = 0; i < pendingEvents.Count; i++)
+                // Handlers may queue more events, which this loop reaches in turn. Frame events wait for the others.
+                int nextEvent = 0;
+                int nextFrame = 0;
+
+                while (true)
                 {
-                    RaisePending(pendingEvents[i]);
+                    if (nextEvent < pendingEvents.Count)
+                        RaisePending(pendingEvents[nextEvent++]);
+                    else if (nextFrame < pendingFrames.Count)
+                        RaisePending(pendingFrames[nextFrame++]);
+                    else
+                        break;
                 }
             }
             finally
             {
                 pendingEvents.Clear();
+                pendingFrames.Clear();
                 isRaisingEvents = false;
             }
         }
@@ -634,9 +655,6 @@ namespace Brian.FrameVideo
                     break;
 
                 case PendingEventKind.StateChange:
-                    if (pending.version != playbackVersion)
-                        break;
-
                     Raise(OnStateChanged, pending.previous, pending.current);
                     RaiseStateEvent(pending.previous, pending.current);
                     break;
@@ -646,11 +664,8 @@ namespace Brian.FrameVideo
                     break;
 
                 case PendingEventKind.Frame:
-                    bool stillShows = shownVideo == pending.video && shownFrame == pending.frame && shownBakeHash == pending.bakeHash;
-                    if (!stillShows)
-                        break;
-
-                    Raise(OnFrameChanged, pending.frame);
+                    if (pending.sequence == shownFrameSequence)
+                        Raise(OnFrameChanged, pending.frame);
 
                     if (pending.isReadLate)
                         Raise(OnFrameReadLate, pending.frame);
@@ -912,9 +927,9 @@ namespace Brian.FrameVideo
                 return;
 
             // The step that showed it queues its events after its state events.
+            shownFrameSequence++;
             hasUnreportedFrame = true;
-            unreportedVideo = frameVideo;
-            unreportedBakeHash = frameVideo.bakeHash;
+            unreportedSequence = shownFrameSequence;
             unreportedFrame = frame;
             isUnreportedFrameLate = isReadLate;
         }
@@ -1132,6 +1147,7 @@ namespace Brian.FrameVideo
             shownVideo = null;
             shownBakeHash = null;
             shownFrame = -1;
+            shownFrameSequence++;
         }
 
         void Release()
