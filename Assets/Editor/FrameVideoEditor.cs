@@ -13,7 +13,7 @@ namespace Brian.FrameVideo
     [CustomEditor(typeof(FrameVideo))]
     class FrameVideoEditor : Editor
     {
-        /// <summary>The settings that change the stream file, the ones <see cref="FrameVideoBaker.CombineBakeHash"/> reads.</summary>
+        /// <summary>The settings that change the stream file.</summary>
         static readonly string[] BakeSettingNames = { "maxSize", "frameRate", "format", "blackThreshold" };
 
         /// <summary>The settings a surface reads as it plays, which apply at once.</summary>
@@ -21,32 +21,40 @@ namespace Brian.FrameVideo
 
         static readonly string[] ResultNames = { "width", "height", "contentWidth", "contentHeight", "frameCount", "framesPerSecond", "textureFormat", "streamId" };
 
+        const string SessionKeyPrefix = "Brian.FrameVideo.PendingSettings.";
+
         /// <summary>
-        /// The unapplied bake settings of each frame video an inspector shows, by instance ID.
-        /// They outlive the inspector, so an inspector rebuilt while its frame video stays selected keeps them.
+        /// The unapplied bake settings of each frame video an inspector shows, by asset GUID.
+        /// They outlive the inspector, so an inspector rebuilt for the same frame video picks them up again.
         /// </summary>
-        static readonly Dictionary<int, PendingSettings> PendingSettingsByVideo = new Dictionary<int, PendingSettings>();
+        static readonly Dictionary<string, PendingSettings> PendingSettingsByGuid = new Dictionary<string, PendingSettings>();
 
         static bool IsReloading;
 
         PendingSettings pending;
         SerializedObject pendingObject;
 
-        /// <summary>The instance ID of the frame video <see cref="pending"/> belongs to, which stays known after the frame video is deleted.</summary>
-        int pendingVideoId;
-
         /// <summary>The hash of the source files, or null when the source is missing.</summary>
         string sourceHash;
 
         bool isImageFolder;
 
-        /// <summary>A hidden copy of a frame video that holds bake settings edited in the inspector and not applied yet.</summary>
+        /// <summary>
+        /// A hidden copy of a frame video that holds bake settings edited in an inspector and not applied yet.
+        /// Its edits also live in <see cref="SessionState"/>, so they survive a script reload.
+        /// </summary>
         sealed class PendingSettings
         {
+            public string guid;
             public FrameVideo copy;
 
             /// <summary>True once the user edited the copy. Until then, the copy follows the frame video.</summary>
             public bool isEdited;
+
+            /// <summary>The number of open inspectors showing these edits.</summary>
+            public int inspectorCount;
+
+            public string sessionKey => SessionKeyPrefix + guid;
         }
 
         [InitializeOnLoadMethod]
@@ -57,7 +65,7 @@ namespace Brian.FrameVideo
 
         void OnEnable()
         {
-            PreparePendingSettings();
+            TakePendingSettings();
             RefreshSourceHash();
             EditorApplication.projectChanged += OnProjectChanged;
         }
@@ -65,39 +73,21 @@ namespace Brian.FrameVideo
         void OnDisable()
         {
             EditorApplication.projectChanged -= OnProjectChanged;
-
-            if (pending == null)
-                return;
-
-            bool keepsEdits = !IsReloading && target != null && Selection.Contains(target);
-            if (keepsEdits)
-                return;
-
-            bool asksToApply = !IsReloading && target != null && hasPendingChanges && !EditorApplication.isPlayingOrWillChangePlaymode;
-            if (asksToApply)
-            {
-                string message = $"Unapplied bake settings for '{AssetDatabase.GetAssetPath(target)}'.";
-                if (EditorUtility.DisplayDialog("Unapplied frame video settings", message, "Apply", "Revert"))
-                    Apply();
-            }
-
-            PendingSettingsByVideo.Remove(pendingVideoId);
-            DestroyImmediate(pending.copy);
-            pending = null;
+            ReleasePendingSettings();
         }
 
         public override void OnInspectorGUI()
         {
             FrameVideo video = (FrameVideo)target;
 
-            // Another inspector of the same frame video closed and destroyed the shared copy.
+            // The copy is gone when another inspector of the same frame video settled its edits.
             bool hasPending = pending != null && pending.copy != null;
             if (!hasPending)
-                PreparePendingSettings();
+                TakePendingSettings();
 
             serializedObject.Update();
             if (!pending.isEdited)
-                Revert();
+                CopyBakeSettings(serializedObject, pendingObject);
 
             pendingObject.Update();
 
@@ -113,9 +103,10 @@ namespace Brian.FrameVideo
             {
                 pendingObject.ApplyModifiedPropertiesWithoutUndo();
                 pending.isEdited = true;
+                SessionState.SetString(pending.sessionKey, EditorJsonUtility.ToJson(pending.copy));
             }
 
-            bool hasChanges = hasPendingChanges;
+            bool hasChanges = HasPendingChanges(pending, video);
 
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -124,11 +115,12 @@ namespace Brian.FrameVideo
                 using (new EditorGUI.DisabledScope(!hasChanges))
                 {
                     if (GUILayout.Button("Revert", GUILayout.Width(70)))
-                        Revert();
+                        Revert(pending, video);
 
                     if (GUILayout.Button("Apply", GUILayout.Width(70)))
                     {
-                        Apply();
+                        Apply(pending, video);
+                        RefreshSourceHash();
                         GUIUtility.ExitGUI();
                     }
                 }
@@ -173,79 +165,158 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>True when the edited bake settings differ from the frame video's.</summary>
-        bool hasPendingChanges
+        /// <summary>
+        /// Takes the pending settings of the shown frame video: the ones another inspector left, the ones a script reload kept,
+        /// or a new copy that follows the frame video.
+        /// </summary>
+        void TakePendingSettings()
         {
-            get
-            {
-                bool isEdited = pending != null && pending.isEdited;
-                if (!isEdited)
-                    return false;
-
-                serializedObject.Update();
-                pendingObject.Update();
-
-                for (int i = 0; i < BakeSettingNames.Length; i++)
-                {
-                    bool isSame = SerializedProperty.DataEquals(pendingObject.FindProperty(BakeSettingNames[i]), serializedObject.FindProperty(BakeSettingNames[i]));
-                    if (!isSame)
-                        return true;
-                }
-
-                return false;
-            }
-        }
-
-        void PreparePendingSettings()
-        {
-            pendingVideoId = target.GetInstanceID();
-            bool hasLivePending = PendingSettingsByVideo.TryGetValue(pendingVideoId, out pending) && pending.copy != null;
+            FrameVideo video = (FrameVideo)target;
+            string guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(video));
+            bool hasLivePending = PendingSettingsByGuid.TryGetValue(guid, out pending) && pending.copy != null;
 
             if (!hasLivePending)
             {
-                FrameVideo copy = Instantiate((FrameVideo)target);
+                FrameVideo copy = Instantiate(video);
                 copy.hideFlags = HideFlags.HideAndDontSave;
-                pending = new PendingSettings { copy = copy };
-                PendingSettingsByVideo[pendingVideoId] = pending;
+                pending = new PendingSettings { guid = guid, copy = copy };
+
+                string keptEdits = SessionState.GetString(pending.sessionKey, "");
+                if (!string.IsNullOrEmpty(keptEdits))
+                {
+                    EditorJsonUtility.FromJsonOverwrite(keptEdits, copy);
+                    pending.isEdited = true;
+                }
+
+                PendingSettingsByGuid[guid] = pending;
             }
 
+            pending.inspectorCount++;
             pendingObject = new SerializedObject(pending.copy);
         }
 
         /// <summary>
-        /// Copies the edited bake settings into the frame video, as one undo step, and re-bakes it.
+        /// Lets go of the pending settings. Once no inspector has taken them back by the next editor update,
+        /// unapplied edits ask Apply or Revert, and the copy is destroyed.
         /// </summary>
-        void Apply()
+        void ReleasePendingSettings()
         {
-            serializedObject.Update();
-            pendingObject.Update();
+            if (pending == null)
+                return;
+
+            PendingSettings released = pending;
+            FrameVideo video = (FrameVideo)target;
+            pending = null;
+            released.inspectorCount--;
+
+            // A script reload drops every inspector at once and can't wait for the next update.
+            // The edits stay in SessionState, and the next inspector of the frame video brings them back.
+            if (IsReloading)
+            {
+                ForgetPendingSettings(released, false);
+                return;
+            }
+
+            // An inspector rebuild, such as a locked inspector's, disables this editor and enables a new one before the next update.
+            EditorApplication.delayCall += () => SettleAbandonedSettings(released, video);
+        }
+
+        static void SettleAbandonedSettings(PendingSettings released, FrameVideo video)
+        {
+            bool isTakenBack = released.inspectorCount > 0;
+            if (isTakenBack)
+                return;
+
+            // Entering or leaving play mode rebuilds the inspectors later. The edits stay in SessionState for them.
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                ForgetPendingSettings(released, false);
+                return;
+            }
+
+            bool asksToApply = video != null && released.copy != null && HasPendingChanges(released, video);
+            if (asksToApply)
+            {
+                string message = $"Unapplied bake settings for '{AssetDatabase.GetAssetPath(video)}'.";
+                if (EditorUtility.DisplayDialog("Unapplied frame video settings", message, "Apply", "Revert"))
+                    Apply(released, video);
+            }
+
+            ForgetPendingSettings(released, true);
+        }
+
+        /// <summary>
+        /// Destroys the copy and drops its table entry. With <paramref name="clearsSession"/>, also drops the edits kept for a script reload.
+        /// </summary>
+        static void ForgetPendingSettings(PendingSettings released, bool clearsSession)
+        {
+            bool isCurrent = PendingSettingsByGuid.TryGetValue(released.guid, out PendingSettings current) && current == released;
+            if (isCurrent)
+                PendingSettingsByGuid.Remove(released.guid);
+
+            if (released.copy != null)
+                DestroyImmediate(released.copy);
+
+            if (clearsSession)
+                SessionState.EraseString(released.sessionKey);
+        }
+
+        /// <summary>True when the edited bake settings differ from the frame video's.</summary>
+        static bool HasPendingChanges(PendingSettings settings, FrameVideo video)
+        {
+            if (!settings.isEdited)
+                return false;
+
+            SerializedObject applied = new SerializedObject(video);
+            SerializedObject edited = new SerializedObject(settings.copy);
 
             for (int i = 0; i < BakeSettingNames.Length; i++)
             {
-                serializedObject.CopyFromSerializedProperty(pendingObject.FindProperty(BakeSettingNames[i]));
+                bool isSame = SerializedProperty.DataEquals(edited.FindProperty(BakeSettingNames[i]), applied.FindProperty(BakeSettingNames[i]));
+                if (!isSame)
+                    return true;
             }
 
-            serializedObject.ApplyModifiedProperties();
-            pending.isEdited = false;
+            return false;
+        }
 
-            FrameVideoBaker.Bake((FrameVideo)target);
-            RefreshSourceHash();
+        /// <summary>
+        /// Copies the edited bake settings into the frame video and re-bakes it.
+        /// The settings and the bake result change without undo, as an importer's do, so undo never pairs old settings with a new stream.
+        /// </summary>
+        static void Apply(PendingSettings settings, FrameVideo video)
+        {
+            SerializedObject applied = new SerializedObject(video);
+            CopyBakeSettings(new SerializedObject(settings.copy), applied);
+
+            settings.isEdited = false;
+            SessionState.EraseString(settings.sessionKey);
+
+            FrameVideoBaker.Bake(video);
         }
 
         /// <summary>
         /// Drops the edited bake settings: the edit copy takes the frame video's settings again.
         /// </summary>
-        void Revert()
+        static void Revert(PendingSettings settings, FrameVideo video)
         {
-            pendingObject.Update();
+            CopyBakeSettings(new SerializedObject(video), new SerializedObject(settings.copy));
+
+            settings.isEdited = false;
+            SessionState.EraseString(settings.sessionKey);
+        }
+
+        static void CopyBakeSettings(SerializedObject from, SerializedObject to)
+        {
+            from.Update();
+            to.Update();
 
             for (int i = 0; i < BakeSettingNames.Length; i++)
             {
-                pendingObject.CopyFromSerializedProperty(serializedObject.FindProperty(BakeSettingNames[i]));
+                to.CopyFromSerializedProperty(from.FindProperty(BakeSettingNames[i]));
             }
 
-            pendingObject.ApplyModifiedPropertiesWithoutUndo();
-            pending.isEdited = false;
+            to.ApplyModifiedPropertiesWithoutUndo();
         }
 
         void DrawBakeStatus(FrameVideo video, bool hasChanges)
