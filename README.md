@@ -36,8 +36,8 @@ Timeline doesn't take a dropped video file or image folder. Right-click the trac
 
 - A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
 - When clips overlap, the later one shows, with no crossfade.
-- Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it.
-- While a playing timeline drives the surface, the surface doesn't play or show its own video.
+- Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it while the director's graph lives. A clip whose frame video isn't baked does nothing.
+- While a timeline drives the surface, the surface doesn't play or show its own video, before the first clip included. When the director stops or the track is bound to another surface, the surface goes back to its own video.
 
 ## How the format works
 
