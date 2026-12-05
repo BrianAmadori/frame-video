@@ -54,6 +54,7 @@ namespace Brian.FrameVideo
         string openBakeHash;
         string failedPath;
         string failedBakeHash;
+        DateTime failedWriteTime;
         bool isDisposed;
 
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
@@ -198,7 +199,9 @@ namespace Brian.FrameVideo
             if (isOpen)
                 return true;
 
-            bool hasFailedBefore = path == failedPath && bakeHash == failedBakeHash;
+            // A failure stands until the path, the bake or the file changes, as when git lfs pull replaces a pointer file.
+            DateTime writeTime = LastWriteTimeOf(path);
+            bool hasFailedBefore = path == failedPath && bakeHash == failedBakeHash && writeTime == failedWriteTime;
             if (hasFailedBefore)
                 return false;
 
@@ -238,6 +241,7 @@ namespace Brian.FrameVideo
                 opened?.Dispose();
                 failedPath = path;
                 failedBakeHash = bakeHash;
+                failedWriteTime = writeTime;
                 Debug.LogWarning($"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}", video);
                 return false;
             }
@@ -247,6 +251,14 @@ namespace Brian.FrameVideo
             failedPath = null;
             failedBakeHash = null;
             return true;
+        }
+
+        static DateTime LastWriteTimeOf(string path)
+        {
+            if (path == null)
+                return DateTime.MinValue;
+
+            return File.GetLastWriteTimeUtc(path);
         }
 
         void Close()

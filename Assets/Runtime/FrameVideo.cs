@@ -103,7 +103,7 @@ namespace Brian.FrameVideo
                 if (assetPath == null)
                     return null;
 
-                return Path.GetFullPath(assetPath);
+                return Path.GetFullPath(FileUtil.GetPhysicalPath(assetPath));
 #else
                 return null;
 #endif
