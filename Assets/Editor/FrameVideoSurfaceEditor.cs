@@ -95,10 +95,22 @@ namespace Brian.FrameVideo
             if (!hasNoScaleOffset)
             {
                 Vector2 tiling = material.GetTextureScale(property);
-                bool tilesAboveOne = Mathf.Abs(tiling.x) > 1 || Mathf.Abs(tiling.y) > 1;
-                if (tilesAboveOne)
-                    EditorGUILayout.HelpBox($"Material {material.name} tiles {property} {tiling.x} x {tiling.y}. Frames are clamped textures, so tiling above 1 stretches their edge pixels rather than repeating the video. Use tiling of 1 or less.", MessageType.Warning);
+                Vector2 offset = material.GetTextureOffset(property);
+                bool reachesPastFrame = ReachesPastFrame(tiling.x, offset.x) || ReachesPastFrame(tiling.y, offset.y);
+                if (reachesPastFrame)
+                    EditorGUILayout.HelpBox($"Material {material.name} maps {property} past the frame: tiling {tiling.x} x {tiling.y} with offset {offset.x} x {offset.y}. Frames are clamped textures, so the mesh shows stretched edge pixels or the bake's padding there. Keep the offset at 0 or more and tiling plus offset at 1 or less on each axis.", MessageType.Warning);
             }
+        }
+
+        /// <summary>
+        /// True when an axis maps the mesh's 0 to 1 UVs outside the frame's 0 to 1: an offset below 0, or tiling plus offset above 1.
+        /// A flipped axis (negative tiling) maps to the range between offset plus tiling and offset.
+        /// </summary>
+        static bool ReachesPastFrame(float tiling, float offset)
+        {
+            float start = Mathf.Min(offset, offset + tiling);
+            float end = Mathf.Max(offset, offset + tiling);
+            return start < 0 || end > 1;
         }
 
         /// <summary>
