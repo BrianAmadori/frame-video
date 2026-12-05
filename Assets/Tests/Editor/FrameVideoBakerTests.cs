@@ -123,6 +123,21 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void BakeVideoFile_RequestedFrameRate_BakesAtThatRateInsteadOfTheVideos()
+        {
+            // A 2-second test pattern at 25 fps, baked at frame rate 10, gives 2 x 10 = 20 frames at 10 fps, not 50.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=25 -t 2", "pattern25.mkv");
+            video.frameRate = 10;
+
+            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
+
+            Assert.IsTrue(isBaked);
+            Assert.AreEqual(20, video.frameCount);
+            Assert.AreEqual(10f, video.framesPerSecond);
+        }
+
+        [Test]
         public void BakeVideoFile_WhiteTopRightQuarter_ReadsBackWithTheTopRowsOnTop()
         {
             // A 32x16 black video with white at x 16..31 in its top 8 rows, as ffmpeg draws it from the top down.
