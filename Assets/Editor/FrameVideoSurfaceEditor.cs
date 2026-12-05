@@ -5,7 +5,8 @@ using UnityEngine.UI;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The <see cref="FrameVideoSurface"/> inspector. It warns when another UI graphic on the object
+    /// The <see cref="FrameVideoSurface"/> inspector. It shows the texture property only on an object with a renderer,
+    /// and warns when the renderer's material lacks it. It also warns when another UI graphic on the object
     /// keeps the surface's frames from showing, and offers to replace that graphic with a <see cref="FrameVideoImage"/>.
     /// </summary>
     [CustomEditor(typeof(FrameVideoSurface))]
@@ -21,10 +22,28 @@ namespace Brian.FrameVideo
 
         public override void OnInspectorGUI()
         {
-            DrawDefaultInspector();
-
             FrameVideoSurface surface = (FrameVideoSurface)target;
+            bool hasRenderer = surface.TryGetComponent(out Renderer renderer);
+
+            serializedObject.Update();
+
+            using (new EditorGUI.DisabledScope(true))
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("m_Script"));
+            }
+
+            if (hasRenderer)
+                DrawPropertiesExcluding(serializedObject, "m_Script");
+            else
+                DrawPropertiesExcluding(serializedObject, "m_Script", nameof(FrameVideoSurface.textureProperty));
+
+            serializedObject.ApplyModifiedProperties();
+
             EditorGUILayout.LabelField(FramesReadLateLabel, new GUIContent(surface.framesReadLate.ToString()));
+
+            if (hasRenderer)
+                WarnOnMissingTextureProperty(surface, renderer);
+
             bool hasOtherGraphic = surface.TryGetComponent(out Graphic graphic) && !(graphic is FrameVideoImage);
             if (!hasOtherGraphic)
                 return;
@@ -36,6 +55,14 @@ namespace Brian.FrameVideo
                 ReplaceWithFrameVideoImage(graphic);
                 GUIUtility.ExitGUI();
             }
+        }
+
+        static void WarnOnMissingTextureProperty(FrameVideoSurface surface, Renderer renderer)
+        {
+            Material material = renderer.sharedMaterial;
+            bool lacksProperty = material != null && !string.IsNullOrEmpty(surface.textureProperty) && !material.HasProperty(surface.textureProperty);
+            if (lacksProperty)
+                EditorGUILayout.HelpBox($"Material {material.name} has no {surface.textureProperty} property, so the frames don't show. Set Texture Property to its main texture, such as _BaseMap in URP or _MainTex in built-in shaders.", MessageType.Warning);
         }
 
         /// <summary>

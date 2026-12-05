@@ -9,7 +9,7 @@ using UnityEngine.UI;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Shows a <see cref="FrameVideo"/> on its GameObject's <see cref="FrameVideoImage"/>.
+    /// Shows a <see cref="FrameVideo"/> on its GameObject's <see cref="FrameVideoImage"/>, or on its renderer through a material property block.
     /// Asking it to show a time shows the frame at that time at once, in edit mode too.
     /// While the time moves forward, it reads the next frames from disk ahead of need.
     /// </summary>
@@ -35,6 +35,9 @@ namespace Brian.FrameVideo
         [Tooltip("The playback time in seconds the surface shows in edit mode, and in play mode while Play On Enable is off. Animatable.")]
         public float time;
 
+        [Tooltip("On a renderer, the material's texture property that shows the frames. The surface sets it through a material property block, so no material asset changes. _BaseMap suits URP shaders, _MainTex built-in ones.")]
+        public string textureProperty = "_BaseMap";
+
         FrameVideoReader reader;
         Texture2D texture;
         FrameVideo shownVideo;
@@ -53,6 +56,17 @@ namespace Brian.FrameVideo
 
         /// <summary>True once Play On Enable has its start for the video it plays, which waits until the surface has a baked video.</summary>
         bool hasPlayStart;
+
+        MaterialPropertyBlock propertyBlock;
+
+        /// <summary>The renderer the surface last set a frame on, so showing nothing can put its material's own texture back.</summary>
+        Renderer shownRenderer;
+
+        string propertyIdsName;
+        int textureId;
+        int scaleOffsetId;
+        int shownTextureId;
+        int shownScaleOffsetId;
 
         /// <summary>The <see cref="video"/> the surface last showed by itself.</summary>
         FrameVideo appliedVideo;
@@ -266,9 +280,15 @@ namespace Brian.FrameVideo
 
         void Reset()
         {
-            bool needsImage = GetComponentInParent<Canvas>() != null && !TryGetComponent(out Graphic _);
+            bool needsImage = GetComponentInParent<Canvas>() != null && !TryGetComponent(out Graphic _) && !TryGetComponent(out Renderer _);
             if (needsImage)
                 Undo.AddComponent<FrameVideoImage>(gameObject);
+
+            // A built-in shader names its main texture _MainTex, not URP's _BaseMap.
+            bool isBuiltInShader = TryGetComponent(out Renderer target) && target.sharedMaterial != null
+                && !target.sharedMaterial.HasProperty(textureProperty) && target.sharedMaterial.HasProperty("_MainTex");
+            if (isBuiltInShader)
+                textureProperty = "_MainTex";
         }
 #endif
 
@@ -330,6 +350,85 @@ namespace Brian.FrameVideo
 
             if (TryGetComponent(out FrameVideoImage image))
                 image.SetTexture(texture, shownContentUv);
+
+            if (TryGetComponent(out Renderer targetRenderer))
+                ShowOnRenderer(targetRenderer);
+        }
+
+        /// <summary>
+        /// Sets the frame texture on <paramref name="target"/>'s <see cref="textureProperty"/> through a material property block,
+        /// and its scale and offset (the property's _ST vector) so the bake's padding is cropped. The material's own tiling stays.
+        /// </summary>
+        void ShowOnRenderer(Renderer target)
+        {
+            if (string.IsNullOrEmpty(textureProperty))
+                return;
+
+            if (propertyIdsName != textureProperty)
+            {
+                propertyIdsName = textureProperty;
+                textureId = Shader.PropertyToID(textureProperty);
+                scaleOffsetId = Shader.PropertyToID(textureProperty + "_ST");
+            }
+
+            // A new renderer or property name gets the frame; the one before gets its material's own texture back.
+            bool isNewTarget = target != shownRenderer || textureId != shownTextureId;
+            if (isNewTarget)
+                RestoreRenderer();
+
+            if (propertyBlock == null)
+                propertyBlock = new MaterialPropertyBlock();
+
+            Vector4 materialScaleOffset = MaterialScaleOffset(target.sharedMaterial, scaleOffsetId);
+            Vector4 scaleOffset = new Vector4(
+                materialScaleOffset.x * shownContentUv.width,
+                materialScaleOffset.y * shownContentUv.height,
+                materialScaleOffset.z * shownContentUv.width,
+                materialScaleOffset.w * shownContentUv.height);
+
+            // Reading the block first keeps what other scripts set on the renderer.
+            target.GetPropertyBlock(propertyBlock);
+            propertyBlock.SetTexture(textureId, texture);
+            propertyBlock.SetVector(scaleOffsetId, scaleOffset);
+            target.SetPropertyBlock(propertyBlock);
+
+            shownRenderer = target;
+            shownTextureId = textureId;
+            shownScaleOffsetId = scaleOffsetId;
+        }
+
+        /// <summary>
+        /// Puts the material's own texture and scale and offset back on the renderer the surface last set a frame on.
+        /// A material with no texture there gets the white texture, the default of Unity's shaders.
+        /// </summary>
+        void RestoreRenderer()
+        {
+            Renderer target = shownRenderer;
+            shownRenderer = null;
+
+            if (target == null || propertyBlock == null)
+                return;
+
+            Material material = target.sharedMaterial;
+            Texture materialTexture = null;
+            if (material != null && material.HasProperty(shownTextureId))
+                materialTexture = material.GetTexture(shownTextureId);
+
+            if (materialTexture == null)
+                materialTexture = Texture2D.whiteTexture;
+
+            target.GetPropertyBlock(propertyBlock);
+            propertyBlock.SetTexture(shownTextureId, materialTexture);
+            propertyBlock.SetVector(shownScaleOffsetId, MaterialScaleOffset(material, shownScaleOffsetId));
+            target.SetPropertyBlock(propertyBlock);
+        }
+
+        static Vector4 MaterialScaleOffset(Material material, int scaleOffsetId)
+        {
+            if (material != null && material.HasProperty(scaleOffsetId))
+                return material.GetVector(scaleOffsetId);
+
+            return new Vector4(1, 1, 0, 0);
         }
 
         /// <summary>
@@ -368,6 +467,8 @@ namespace Brian.FrameVideo
         {
             if (TryGetComponent(out FrameVideoImage image))
                 image.SetTexture(null, default);
+
+            RestoreRenderer();
 
             shownVideo = null;
             shownBakeHash = null;
