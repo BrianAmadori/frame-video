@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 using UnityEditor;
@@ -30,8 +29,8 @@ namespace Brian.FrameVideo.Tests
             Directory.CreateDirectory(folder);
 
             // 10 fps, so a time's tenths digit is its frame.
-            tenFrames = BakeBlackVideo("Ten", 10);
-            twentyFrames = BakeBlackVideo("Twenty", 20);
+            tenFrames = TestFrameVideos.BakeBlack(folder, "Ten", 10);
+            twentyFrames = TestFrameVideos.BakeBlack(folder, "Twenty", 20);
 
             owner = new GameObject("Frame Video Track Test");
             director = owner.AddComponent<PlayableDirector>();
@@ -104,6 +103,20 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Track_ReversedClip_ShowsTheVideoBackward()
+        {
+            // The 1 s video reversed: clip time 0.25 is video time 0.75, frame 7, and the clip's start shows the last frame.
+            TimelineClip clip = AddClip(tenFrames, 0, 1);
+            ((FrameVideoClip)clip.asset).reverse = true;
+
+            EvaluateAt(0.25);
+            Assert.AreEqual(7, surface.showingFrame);
+
+            EvaluateAt(0);
+            Assert.AreEqual(9, surface.showingFrame);
+        }
+
+        [Test]
         public void Track_OverlappingClips_ShowsTheLaterClip()
         {
             AddClip(twentyFrames, 0, 2);
@@ -169,38 +182,6 @@ namespace Brian.FrameVideo.Tests
 
             director.time = time;
             director.Evaluate();
-        }
-
-        /// <summary>Bakes <paramref name="frameCount"/> black 8x8 frames at 10 fps into the temporary folder.</summary>
-        FrameVideo BakeBlackVideo(string name, int frameCount)
-        {
-            Texture2D image = new Texture2D(8, 8, TextureFormat.RGBA32, false);
-            Color32[] pixels = new Color32[64];
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                pixels[i] = new Color32(0, 0, 0, 255);
-            }
-
-            image.SetPixels32(pixels);
-            byte[] png = image.EncodeToPNG();
-            Object.DestroyImmediate(image);
-
-            List<string> imagePaths = new List<string>(frameCount);
-            for (int i = 0; i < frameCount; i++)
-            {
-                string imagePath = Path.Combine(folder, $"{name}_{i}.png");
-                File.WriteAllBytes(imagePath, png);
-                imagePaths.Add(imagePath);
-            }
-
-            FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
-            video.name = name;
-            video.frameRate = 10;
-
-            string streamPath = Path.Combine(folder, name + ".fvstream");
-            Assert.IsTrue(FrameVideoBaker.BakeImages(video, imagePaths, streamPath), $"{name} didn't bake");
-            video.streamPathOverride = streamPath;
-            return video;
         }
     }
 }
