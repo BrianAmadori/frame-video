@@ -55,11 +55,12 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// The ffmpeg executable, or the folder holding it, set in Preferences > Frame Video. Empty when none is set.
+        /// Surrounding spaces and quotes are dropped, so a path pasted from Explorer's Copy as path works.
         /// </summary>
         public static string PreferencePath
         {
-            get => EditorPrefs.GetString(PathPreferenceKey, "");
-            set => EditorPrefs.SetString(PathPreferenceKey, value ?? "");
+            get => Unquote(EditorPrefs.GetString(PathPreferenceKey, ""));
+            set => EditorPrefs.SetString(PathPreferenceKey, Unquote(value));
         }
 
         /// <summary>The folder the installer puts ffmpeg.exe and ffprobe.exe in: %LOCALAPPDATA%/FrameVideo/ffmpeg/&lt;version&gt;.</summary>
@@ -229,11 +230,20 @@ namespace Brian.FrameVideo
             {
                 EditorUtility.ClearProgressBar();
 
-                if (Directory.Exists(downloadFolder))
-                    Directory.Delete(downloadFolder, true);
+                string[] leftovers = { downloadFolder, extractFolder };
 
-                if (Directory.Exists(extractFolder))
-                    Directory.Delete(extractFolder, true);
+                for (int i = 0; i < leftovers.Length; i++)
+                {
+                    try
+                    {
+                        if (Directory.Exists(leftovers[i]))
+                            Directory.Delete(leftovers[i], true);
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        Debug.LogWarning($"The ffmpeg install couldn't remove its temp folder {leftovers[i]}: {exception.Message}");
+                    }
+                }
             }
         }
 
@@ -313,8 +323,9 @@ namespace Brian.FrameVideo
 
             using (ZipArchive archive = new ZipArchive(File.OpenRead(zipPath), ZipArchiveMode.Read))
             {
-                foreach (ZipArchiveEntry entry in archive.Entries)
+                for (int entryIndex = 0; entryIndex < archive.Entries.Count; entryIndex++)
                 {
+                    ZipArchiveEntry entry = archive.Entries[entryIndex];
                     string entryPath = entry.FullName.Replace('\\', '/');
 
                     for (int i = 0; i < names.Length; i++)
@@ -345,13 +356,32 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the folder a Preferences path names: the folder itself, or the folder of an ffmpeg executable.
+        /// Returns null when the path holds characters a path can't.
         /// </summary>
         static string PreferenceFolder(string preference)
         {
+            if (string.IsNullOrEmpty(preference))
+                return null;
+
             if (Directory.Exists(preference))
                 return preference;
 
-            return Path.GetDirectoryName(preference);
+            try
+            {
+                return Path.GetDirectoryName(preference);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        static string Unquote(string path)
+        {
+            if (path == null)
+                return "";
+
+            return path.Trim().Trim('"').Trim();
         }
 
         static bool TryFindIn(string folder, out string ffmpegPath, out string ffprobePath)
@@ -402,7 +432,7 @@ namespace Brian.FrameVideo
                 EditorGUI.BeginChangeCheck();
                 string path = EditorGUILayout.DelayedTextField(new GUIContent("ffmpeg Path", "The ffmpeg executable, or the folder that holds it. ffprobe must sit beside it."), PreferencePath);
                 if (EditorGUI.EndChangeCheck())
-                    PreferencePath = path.Trim();
+                    PreferencePath = path;
 
                 if (GUILayout.Button("Browse...", GUILayout.Width(80)))
                 {
