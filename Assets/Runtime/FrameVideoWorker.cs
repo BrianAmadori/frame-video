@@ -19,17 +19,17 @@ namespace Brian.FrameVideo
             public int generation;
         }
 
-        static readonly object gate = new object();
-        static readonly Queue<ReadRequest> requests = new Queue<ReadRequest>();
-        static Thread thread;
-        static int readerCount;
+        static readonly object Gate = new object();
+        static readonly Queue<ReadRequest> Requests = new Queue<ReadRequest>();
+        static Thread WorkerThread;
+        static int ReaderCount;
 
         /// <summary>Counts a new reader, so the worker keeps running while it lives.</summary>
         public static void AddReader()
         {
-            lock (gate)
+            lock (Gate)
             {
-                readerCount++;
+                ReaderCount++;
             }
         }
 
@@ -38,10 +38,10 @@ namespace Brian.FrameVideo
         {
             bool isLastReader;
 
-            lock (gate)
+            lock (Gate)
             {
-                readerCount = Math.Max(0, readerCount - 1);
-                isLastReader = readerCount == 0;
+                ReaderCount = Math.Max(0, ReaderCount - 1);
+                isLastReader = ReaderCount == 0;
             }
 
             if (isLastReader)
@@ -54,17 +54,17 @@ namespace Brian.FrameVideo
         /// </summary>
         public static void Enqueue(FrameVideoReader reader, int slot, int generation)
         {
-            lock (gate)
+            lock (Gate)
             {
-                requests.Enqueue(new ReadRequest { reader = reader, slot = slot, generation = generation });
+                Requests.Enqueue(new ReadRequest { reader = reader, slot = slot, generation = generation });
 
-                if (thread == null)
+                if (WorkerThread == null)
                 {
-                    thread = new Thread(Run) { IsBackground = true, Name = "Frame Video Reader" };
-                    thread.Start();
+                    WorkerThread = new Thread(Run) { IsBackground = true, Name = "Frame Video Reader" };
+                    WorkerThread.Start();
                 }
 
-                Monitor.Pulse(gate);
+                Monitor.Pulse(Gate);
             }
         }
 
@@ -76,12 +76,12 @@ namespace Brian.FrameVideo
         {
             Thread stopping;
 
-            lock (gate)
+            lock (Gate)
             {
-                stopping = thread;
-                thread = null;
-                requests.Clear();
-                Monitor.PulseAll(gate);
+                stopping = WorkerThread;
+                WorkerThread = null;
+                Requests.Clear();
+                Monitor.PulseAll(Gate);
             }
 
             stopping?.Join(TimeSpan.FromSeconds(1));
@@ -93,17 +93,17 @@ namespace Brian.FrameVideo
             {
                 ReadRequest request;
 
-                lock (gate)
+                lock (Gate)
                 {
-                    while (requests.Count == 0 && thread == Thread.CurrentThread)
+                    while (Requests.Count == 0 && WorkerThread == Thread.CurrentThread)
                     {
-                        Monitor.Wait(gate);
+                        Monitor.Wait(Gate);
                     }
 
-                    if (thread != Thread.CurrentThread)
+                    if (WorkerThread != Thread.CurrentThread)
                         return;
 
-                    request = requests.Dequeue();
+                    request = Requests.Dequeue();
                 }
 
                 try
