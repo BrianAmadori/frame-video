@@ -60,12 +60,8 @@ namespace Brian.FrameVideo
             Dictionary<string, object> members = new Dictionary<string, object>();
             index++;
 
-            SkipWhitespace(json, ref index);
-            if (index < json.Length && json[index] == '}')
-            {
-                index++;
+            if (TrySkip(json, ref index, '}'))
                 return members;
-            }
 
             while (true)
             {
@@ -78,12 +74,8 @@ namespace Brian.FrameVideo
                 Expect(json, ref index, ':');
                 members[key] = ReadValue(json, ref index);
 
-                SkipWhitespace(json, ref index);
-                if (index < json.Length && json[index] == ',')
-                {
-                    index++;
+                if (TrySkip(json, ref index, ','))
                     continue;
-                }
 
                 Expect(json, ref index, '}');
                 return members;
@@ -95,27 +87,33 @@ namespace Brian.FrameVideo
             List<object> items = new List<object>();
             index++;
 
-            SkipWhitespace(json, ref index);
-            if (index < json.Length && json[index] == ']')
-            {
-                index++;
+            if (TrySkip(json, ref index, ']'))
                 return items;
-            }
 
             while (true)
             {
                 items.Add(ReadValue(json, ref index));
 
-                SkipWhitespace(json, ref index);
-                if (index < json.Length && json[index] == ',')
-                {
-                    index++;
+                if (TrySkip(json, ref index, ','))
                     continue;
-                }
 
                 Expect(json, ref index, ']');
                 return items;
             }
+        }
+
+        /// <summary>
+        /// Skips whitespace, then <paramref name="expected"/> when it comes next. Returns true when it did.
+        /// </summary>
+        static bool TrySkip(string json, ref int index, char expected)
+        {
+            SkipWhitespace(json, ref index);
+            bool isNext = index < json.Length && json[index] == expected;
+
+            if (isNext)
+                index++;
+
+            return isNext;
         }
 
         static string ReadString(string json, ref int index)
@@ -203,12 +201,8 @@ namespace Brian.FrameVideo
 
         static void Expect(string json, ref int index, char expected)
         {
-            SkipWhitespace(json, ref index);
-            bool isExpected = index < json.Length && json[index] == expected;
-            if (!isExpected)
+            if (!TrySkip(json, ref index, expected))
                 throw Error(json, index, $"'{expected}'");
-
-            index++;
         }
 
         static void SkipWhitespace(string json, ref int index)
