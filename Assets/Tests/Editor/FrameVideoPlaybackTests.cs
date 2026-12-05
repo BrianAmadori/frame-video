@@ -242,7 +242,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void AMissingStream_RaisesOnErrorOnce()
+        public void AMissingStream_RaisesOnErrorOnce_AndAgainAfterAReEnable()
         {
             tenFrames.streamPathOverride = Path.Combine(folder, "missing.fvstream");
             LogAssert.Expect(LogType.Warning, new Regex("missing.fvstream"));
@@ -255,6 +255,31 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(1, errors.Count);
             StringAssert.Contains("missing.fvstream", errors[0]);
             Assert.IsNull(surface.showingVideo);
+
+            // A disable drops the reader, so playing again tries the file again and reports the failure that still stands.
+            LogAssert.Expect(LogType.Warning, new Regex("missing.fvstream"));
+            surface.enabled = false;
+            surface.enabled = true;
+            surface.Play();
+            surface.PlayFor(0.1f);
+
+            Assert.AreEqual(2, errors.Count);
+        }
+
+        [Test]
+        public void WhileDisabled_PlaybackCallsDoNothing()
+        {
+            surface.enabled = false;
+            events.Clear();
+
+            surface.Play();
+            surface.Stop();
+            surface.frame = 4;
+            surface.playbackTime = 0.5;
+
+            AssertEvents();
+            Assert.AreEqual(FrameVideoPlaybackState.Stopped, surface.state);
+            Assert.AreEqual(0, surface.playbackTime, 1e-12);
         }
 
         [Test]

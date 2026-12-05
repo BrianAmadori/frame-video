@@ -176,7 +176,7 @@ namespace Brian.FrameVideo
         /// The playback clock: the position in the surface's own video in seconds, from 0 to <see cref="length"/>.
         /// Playing moves it by <see cref="speed"/> times the frame time. Setting it seeks: the frame there shows, a stopped or finished
         /// surface becomes paused there, and <see cref="OnSeeked"/> fires. A Hold video keeps the value between 0 and the length,
-        /// and a Loop video wraps it. Without a baked video, setting it does nothing.
+        /// and a Loop video wraps it. Without a baked video, or on a disabled surface, setting it does nothing.
         /// </summary>
         public double playbackTime
         {
@@ -195,8 +195,8 @@ namespace Brian.FrameVideo
             set => SeekToFrame(value);
         }
 
-        /// <summary>The length of <see cref="video"/> in seconds, or 0 without a baked video.</summary>
-        public double length => video != null ? video.length : 0;
+        /// <summary>The length of <see cref="video"/> in seconds, or 0 without a baked video. <see cref="playbackTime"/> runs from 0 to it.</summary>
+        public double length => video != null && video.isBaked ? ClockLength() : 0;
 
         /// <summary>Raised with the surface, the previous state and the new one each time <see cref="state"/> changes, before the event for the new state.</summary>
         public event Action<FrameVideoSurface, FrameVideoPlaybackState, FrameVideoPlaybackState> OnStateChanged;
@@ -244,11 +244,12 @@ namespace Brian.FrameVideo
         /// Plays the surface's own video. From Stopped or Finished, playing starts from the start: frame 0, or the last frame
         /// when <see cref="speed"/> is negative. From Paused, it continues from where it is. Playing already, it does nothing.
         /// A frame from a <see cref="Show"/> call stops standing. While a track drives the surface, only the state changes.
+        /// On a disabled surface it does nothing, as the other playback calls do: Play On Enable plays it when it is enabled.
         /// </summary>
         public void Play()
         {
             FrameVideoPlaybackState previous = playbackState;
-            if (previous == FrameVideoPlaybackState.Playing)
+            if (previous == FrameVideoPlaybackState.Playing || !isActiveAndEnabled)
                 return;
 
             if (previous != FrameVideoPlaybackState.Paused)
@@ -263,7 +264,7 @@ namespace Brian.FrameVideo
         /// <summary>Pauses a playing surface. The frame stays on screen. Not playing, it does nothing.</summary>
         public void Pause()
         {
-            if (playbackState != FrameVideoPlaybackState.Playing)
+            if (playbackState != FrameVideoPlaybackState.Playing || !isActiveAndEnabled)
                 return;
 
             int version = SetState(FrameVideoPlaybackState.Paused);
@@ -276,6 +277,9 @@ namespace Brian.FrameVideo
         /// </summary>
         public void Stop()
         {
+            if (!isActiveAndEnabled)
+                return;
+
             FrameVideoPlaybackState previous = playbackState;
             RestartClock();
             TakeFrame();
@@ -439,7 +443,7 @@ namespace Brian.FrameVideo
 
         void Seek(double position)
         {
-            if (video == null || !video.isBaked)
+            if (video == null || !video.isBaked || !isActiveAndEnabled)
                 return;
 
             StartClock();
@@ -448,7 +452,7 @@ namespace Brian.FrameVideo
 
         void SeekToFrame(int target)
         {
-            if (video == null || !video.isBaked)
+            if (video == null || !video.isBaked || !isActiveAndEnabled)
                 return;
 
             StartClock();
@@ -971,6 +975,11 @@ namespace Brian.FrameVideo
         {
             ShowNothing();
             DestroyTexture();
+
+            // A new reader reports a failure that still stands, so OnError can fire for it again.
+            isErrorReported = false;
+            errorVideo = null;
+            errorBakeHash = null;
 
             if (reader != null)
             {

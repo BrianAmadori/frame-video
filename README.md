@@ -36,7 +36,7 @@ Code controls a surface's own video with `Play()`, `Pause()` and `Stop()`, and h
 - `Play()` starts from the start when stopped or finished: frame 0, or the last frame at a negative *Speed*. From paused, it continues where it is.
 - `Pause()` keeps the frame on screen. `Stop()` goes back to the start frame and keeps it on screen.
 - `playbackTime` is the playback clock in seconds, from 0 to `length`, and `frame` is the frame showing. Setting either one seeks. A stopped or finished surface becomes paused there, so `Play()` continues from the seek.
-- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback.
+- *Play On Enable* calls `Play()` when the object is enabled in play mode. Disabling the object stops playback, and on a disabled surface the playback calls do nothing.
 
 | Event | Fires when |
 |---|---|
