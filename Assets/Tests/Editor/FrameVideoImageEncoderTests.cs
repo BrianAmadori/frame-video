@@ -4,7 +4,6 @@ using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
@@ -17,11 +16,17 @@ namespace Brian.FrameVideo.Tests
         string ffmpegPath;
         string ffprobePath;
 
+        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        bool wasBakingPaused;
+
         [SetUp]
         public void SetUp()
         {
             if (!FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _))
                 Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video to run the encode tests.");
+
+            wasBakingPaused = FrameVideoImports.isBakingPaused;
+            FrameVideoImports.isBakingPaused = false;
 
             folder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Directory.CreateDirectory(folder);
@@ -33,6 +38,8 @@ namespace Brian.FrameVideo.Tests
             if (EditorWindow.HasOpenInstances<FrameVideoEncodeReviewWindow>())
                 EditorWindow.GetWindow<FrameVideoEncodeReviewWindow>().Close();
 
+            FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideoImports.isBakingPaused = wasBakingPaused;
             AssetDatabase.DeleteAsset(AssetFolder);
 
             if (folder != null && Directory.Exists(folder))
@@ -143,7 +150,8 @@ namespace Brian.FrameVideo.Tests
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
             Assert.AreEqual(AssetDatabase.AssetPathToGUID(imageFolder), video.encodedFromGuid);
-            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GetAssetPath(video));
+            Assert.IsTrue(FrameVideoImporter.IsImportedBy(AssetFolder + "/Images.mp4"));
 
             FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
 
@@ -159,14 +167,12 @@ namespace Brian.FrameVideo.Tests
         public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
         {
             // 16x8 images encode to a video under 48x48 pixels, which Unity's Windows video importer refuses.
-            // ffmpeg still decodes the file, so the frame video bakes all 3 frames at 16x8.
+            // The encoded file imports as a frame video from its first import, so Unity's video importer never sees it, and ffmpeg bakes all 3 frames at 16x8.
             string imageFolder = AssetFolder + "/Tiny";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
             AssetDatabase.Refresh();
 
-            // The import error Unity logs on Windows isn't what this test checks.
-            LogAssert.ignoreFailingMessages = true;
             FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
 
             Assert.IsNotNull(video);
@@ -187,21 +193,29 @@ namespace Brian.FrameVideo.Tests
 
             FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
             Assert.IsNotNull(video);
-            video.frameRate = 15;
+            string videoPath = AssetDatabase.GetAssetPath(video);
+
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(videoPath);
+            SerializedObject settings = new SerializedObject(importer);
+            settings.FindProperty(nameof(FrameVideoImporter.frameRate)).floatValue = 15;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            importer.SaveAndReimport();
+            video = AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
 
             FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, video);
 
-            Assert.AreSame(video, encodedAgain);
-            Assert.AreEqual(30f, video.encodeFrameRate);
-            Assert.AreEqual(15f, video.frameRate);
-            Assert.AreEqual(15f, video.framesPerSecond);
-            Assert.AreEqual(11, video.encodeQuality);
+            Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
+            Assert.AreEqual(30f, encodedAgain.encodeFrameRate);
+            Assert.AreEqual(15f, encodedAgain.frameRate);
+            Assert.AreEqual(15f, encodedAgain.framesPerSecond);
+            Assert.AreEqual(11, encodedAgain.encodeQuality);
         }
 
         [Test]
-        public void EncodeAndBake_ImagesThatGainedAlpha_ReplaceTheOlderEncode()
+        public void EncodeAndBake_ImagesThatGainedAlpha_RenameTheVideoToWebmAndKeepItsGuid()
         {
-            // Opaque images encode to Images.mp4. Once they hold alpha, the next encode is Images.webm, and Images.mp4 goes to the trash.
+            // Opaque images encode to Images.mp4. Once they hold alpha, the next encode renames the file to Images.webm,
+            // so its GUID, and every reference to its frame video, stays. The bake then keeps alpha, in BC7.
             string imageFolder = AssetFolder + "/Images";
             string physicalFolder = FrameVideoSources.PhysicalPath(imageFolder);
             Directory.CreateDirectory(physicalFolder);
@@ -211,17 +225,63 @@ namespace Brian.FrameVideo.Tests
 
             FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
             Assert.IsNotNull(video);
-            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GetAssetPath(video));
+            string guid = AssetDatabase.AssetPathToGUID(AssetFolder + "/Images.mp4");
 
             WriteImages(physicalFolder, names, new[] { new Color32(0, 0, 0, 0), new Color32(128, 128, 128, 128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            // Unity's Windows video importer logs an error for VP9, which ffmpeg still decodes for the bake. The error isn't what this test checks.
-            LogAssert.ignoreFailingMessages = true;
-            FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, video);
 
-            Assert.AreEqual(AssetFolder + "/Images.webm", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            Assert.AreEqual(AssetFolder + "/Images.webm", AssetDatabase.GUIDToAssetPath(guid));
             Assert.IsFalse(File.Exists(FrameVideoSources.PhysicalPath(AssetFolder + "/Images.mp4")));
+            Assert.IsTrue(encodedAgain.isBaked);
+            Assert.AreEqual(TextureFormat.BC7, encodedAgain.textureFormat);
+        }
+
+        [Test]
+        public void EncodeAndBake_AgainButTheBakeIsCanceled_KeepsTheEarlierEncodeAndItsSettings()
+        {
+            // The first encode at CRF 12 bakes. Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
+            string imageFolder = AssetFolder + "/Images";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            string videoPath = AssetDatabase.GetAssetPath(video);
+            byte[] firstEncode = File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath));
+
+            FrameVideoBaker.CancelsForTests = () => true;
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, video);
+
+            CollectionAssert.AreEqual(firstEncode, File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath)));
+            Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
+            Assert.AreEqual(12, encodedAgain.encodeQuality);
+        }
+
+        [Test]
+        public void Review_AfterTheVideoImportsAgain_ShowsTheNewImport()
+        {
+            // Changing the bake rate imports the video again, which replaces its frame video. The open review follows it to the new one.
+            string imageFolder = AssetFolder + "/Images";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f0", "f1", "f2", "f3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            string videoPath = AssetDatabase.GetAssetPath(video);
+            FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
+
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(videoPath);
+            SerializedObject settings = new SerializedObject(importer);
+            settings.FindProperty(nameof(FrameVideoImporter.frameRate)).floatValue = 15;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            importer.SaveAndReimport();
+
+            Assert.IsNotNull(review.reviewedVideo);
+            Assert.AreEqual(15f, review.reviewedVideo.framesPerSecond);
+            Assert.IsNotNull(review.VideoFrameAt(0));
         }
 
         static Color32 Gray(byte value)

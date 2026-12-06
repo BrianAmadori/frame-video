@@ -54,6 +54,16 @@ namespace Brian.FrameVideo
         static bool IsInstallDeclined;
 
         /// <summary>
+        /// Finds ffmpeg, or asks the user to install it, as <see cref="FindOrOfferInstall"/> does, even after the user turned the install down
+        /// earlier in the session. Call it for an install the user just asked for, as with an Install button.
+        /// </summary>
+        public static bool FindOrAskToInstall(out string ffmpegPath, out string ffprobePath)
+        {
+            IsInstallDeclined = false;
+            return FindOrOfferInstall(out ffmpegPath, out ffprobePath);
+        }
+
+        /// <summary>
         /// The ffmpeg executable, or the folder holding it, set in Preferences > Frame Video. Empty when none is set.
         /// Surrounding spaces and quotes are dropped, so a path pasted from Explorer's Copy as path works.
         /// </summary>
@@ -79,6 +89,9 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>True to make <see cref="TryFind"/> find no ffmpeg, as on a machine without one. Tests set it.</summary>
+        internal static bool isHiddenForTests;
+
         /// <summary>
         /// Finds ffmpeg and ffprobe without asking the user anything. Returns false when either is missing.
         /// </summary>
@@ -88,6 +101,13 @@ namespace Brian.FrameVideo
         public static bool TryFind(out string ffmpegPath, out string ffprobePath, out Location location)
         {
             location = Location.None;
+
+            if (isHiddenForTests)
+            {
+                ffmpegPath = null;
+                ffprobePath = null;
+                return false;
+            }
 
             string preference = PreferencePath;
             if (!string.IsNullOrEmpty(preference))
@@ -219,6 +239,9 @@ namespace Brian.FrameVideo
 
                 Directory.Move(extractFolder, InstallFolder);
                 Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
+
+                // The frame videos imported while ffmpeg was missing can bake now, once the user agrees.
+                EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -439,13 +462,19 @@ namespace Brian.FrameVideo
                 EditorGUI.BeginChangeCheck();
                 string path = EditorGUILayout.DelayedTextField(new GUIContent("ffmpeg Path", "The ffmpeg executable, or the folder that holds it. ffprobe must sit beside it."), PreferencePath);
                 if (EditorGUI.EndChangeCheck())
+                {
                     PreferencePath = path;
+                    EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
+                }
 
                 if (GUILayout.Button("Browse...", GUILayout.Width(80)))
                 {
                     string chosen = EditorUtility.OpenFilePanel("Choose the ffmpeg executable", PreferenceFolder(PreferencePath) ?? "", ExecutableExtension.TrimStart('.'));
                     if (!string.IsNullOrEmpty(chosen))
+                    {
                         PreferencePath = chosen;
+                        EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
+                    }
                 }
             }
 

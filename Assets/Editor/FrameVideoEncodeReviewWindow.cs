@@ -17,7 +17,11 @@ namespace Brian.FrameVideo
         const float LabelHeight = 18;
         const float FooterHeight = 56;
 
-        [SerializeField] FrameVideo video;
+        [SerializeField] FrameVideo videoValue;
+
+        /// <summary>The GUID of the video file under review, which loads its frame video again after an import replaced it.</summary>
+        [SerializeField] string videoGuid;
+
         [SerializeField] int frame;
         [SerializeField] bool showsOneSide;
         [SerializeField] bool showsImages = true;
@@ -29,7 +33,7 @@ namespace Brian.FrameVideo
         int imageTextureFrame = -1;
         Texture2D videoTexture;
         int videoTextureFrame = -1;
-        string videoTextureBakeHash;
+        string videoTextureStreamPath;
         FrameVideoReader reader;
 
         bool isPlaying;
@@ -38,6 +42,24 @@ namespace Brian.FrameVideo
 
         /// <summary>The frame video under review.</summary>
         public FrameVideo reviewedVideo => video;
+
+        /// <summary>The frame video under review, loaded again from its video file when an import of that file replaced it.</summary>
+        FrameVideo video
+        {
+            get
+            {
+                bool isReplaced = videoValue == null && !string.IsNullOrEmpty(videoGuid);
+                if (isReplaced)
+                    videoValue = AssetDatabase.LoadAssetAtPath<FrameVideo>(AssetDatabase.GUIDToAssetPath(videoGuid));
+
+                return videoValue;
+            }
+            set
+            {
+                videoValue = value;
+                videoGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(value));
+            }
+        }
 
         /// <summary>The asset path of the image folder the frame video was encoded from, or null when that folder is gone.</summary>
         public string folderPath
@@ -122,7 +144,9 @@ namespace Brian.FrameVideo
         /// </summary>
         public Texture2D VideoFrameAt(int index)
         {
-            bool isCurrent = videoTextureFrame == index && videoTextureBakeHash == video.bakeHash && videoTexture != null;
+            // A new encode writes the new frames to a new stream file, so the path tells when the cached frame is out of date.
+            string streamPath = video.streamPath;
+            bool isCurrent = videoTextureFrame == index && videoTextureStreamPath == streamPath && videoTexture != null;
             if (isCurrent)
                 return videoTexture;
 
@@ -144,7 +168,7 @@ namespace Brian.FrameVideo
             videoTexture.LoadRawTextureData(pixels);
             videoTexture.Apply(false);
             videoTextureFrame = index;
-            videoTextureBakeHash = video.bakeHash;
+            videoTextureStreamPath = streamPath;
             return videoTexture;
         }
 
@@ -179,7 +203,7 @@ namespace Brian.FrameVideo
                     imageBytes += new FileInfo(images[i]).Length;
                 }
 
-                videoBytes = FileSize(FrameVideoSources.PhysicalPath(AssetDatabase.GUIDToAssetPath(video.sourceGuid)));
+                videoBytes = FileSize(FrameVideoSources.PhysicalPath(AssetDatabase.GetAssetPath(video)));
             }
 
             imageTextureFrame = -1;
@@ -269,7 +293,7 @@ namespace Brian.FrameVideo
             Texture2D videoFrame = VideoFrameAt(frame);
             if (videoFrame == null)
             {
-                EditorGUI.HelpBox(picture, "The frame video's stream file can't be read. Bake it again.", MessageType.Warning);
+                EditorGUI.HelpBox(picture, "The frame video's stream file can't be read. Reimport its video file.", MessageType.Warning);
                 return;
             }
 
@@ -282,7 +306,7 @@ namespace Brian.FrameVideo
         {
             GUILayout.BeginArea(area);
 
-            string videoName = Path.GetFileName(AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            string videoName = Path.GetFileName(AssetDatabase.GetAssetPath(video));
             EditorGUILayout.LabelField($"{images.Count} images, {Megabytes(imageBytes)} MB. Encoded video {videoName}, {Megabytes(videoBytes)} MB at quality (CRF) {video.encodeQuality}.");
 
             using (new EditorGUILayout.HorizontalScope())
@@ -379,12 +403,7 @@ namespace Brian.FrameVideo
         {
             StopPlaying();
 
-            // A frame video encoded before the encode rate was recorded plays at its baked rate, which a first encode keeps.
-            float imageRate = video.encodeFrameRate;
-            if (imageRate <= 0)
-                imageRate = video.framesPerSecond;
-
-            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, imageRate, video.encodeQuality - 1, video);
+            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.encodeFrameRate, video.encodeQuality - 1, video);
             if (encoded != null)
                 video = encoded;
 

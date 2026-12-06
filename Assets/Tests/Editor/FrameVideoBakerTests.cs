@@ -105,10 +105,10 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeFrames_OldStreamLockedForAMoment_ReplacesItOnceFreed()
+        public void BakeFrames_StreamFileLockedForAMoment_WritesItOnceFreed()
         {
             // A 1-frame bake leaves a stream that another process holds for 300 ms, without sharing delete, as an antivirus scan does.
-            // A 2-frame bake of the same stream waits the lock out and replaces it.
+            // A 2-frame bake to the same path waits the lock out and writes over it.
             string streamPath = Path.Combine(folder, "Locked.fvstream");
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
@@ -133,29 +133,30 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeFrames_OldStreamStaysLocked_FailsAndKeepsTheOldStream()
+        public void BakeFrames_Canceled_DeletesThePartialStreamAndKeepsTheEarlierBakeResult()
         {
-            // When the lock outlasts every retry, the bake fails cleanly, leaves the 1-frame stream and its bake record in place, and leaves no temp files.
-            string streamPath = Path.Combine(folder, "StaysLocked.fvstream");
+            // A 1-frame bake succeeds first. A cancel at the first frame of a 2-frame bake then ends it after it created its stream file,
+            // which goes, and the frame video keeps the 1-frame bake result.
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
-            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
-            string firstBake = video.bakeHash;
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, Path.Combine(folder, "Baked.fvstream")));
+            Assert.AreEqual(1, video.frameCount);
+
+            string streamPath = Path.Combine(folder, "Canceled.fvstream");
+            FrameVideoBaker.CancelsForTests = () => true;
 
             FrameVideoBakeResult result;
-            using (new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            try
             {
-                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("failed to bake"));
                 result = TestFrameVideos.Bake(video, new[] { frame, frame }, 16, 8, false, streamPath);
             }
-
-            Assert.AreEqual(FrameVideoBakeResult.Failed, result);
-            using (FileStream stream = File.OpenRead(streamPath))
+            finally
             {
-                Assert.AreEqual(1, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
+                FrameVideoBaker.CancelsForTests = () => false;
             }
 
-            CollectionAssert.AreEquivalent(new[] { streamPath, Path.ChangeExtension(streamPath, ".fvbake") }, Directory.GetFiles(folder, "StaysLocked*"));
-            Assert.AreEqual(firstBake, FrameVideoStreams.ReadBakeRecord(streamPath, out string _));
+            Assert.AreEqual(FrameVideoBakeResult.Canceled, result);
+            Assert.IsFalse(File.Exists(streamPath), streamPath);
+            Assert.AreEqual(1, video.frameCount);
         }
 
         [Test]

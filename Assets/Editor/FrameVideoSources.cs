@@ -2,19 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
-using UnityEngine;
 
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds and makes the frame videos baked from a source. A frame video bakes from a video file, which is any file with an extension
-    /// Unity's video importer takes. A folder of PNG or JPG images counts as a source too: it is first encoded into a video beside it.
+    /// Finds and makes the frame videos of a source. A frame video is the main object of a video file, which is any file with an extension
+    /// Unity's video importer takes, once <see cref="FrameVideoImporter"/> imports it. A folder of PNG or JPG images counts as a source too:
+    /// it is first encoded into a video file beside it.
     /// </summary>
     public static class FrameVideoSources
     {
-        /// <summary>The suffix of a frame video's asset name: <c>Embers.mp4</c> makes <c>Embers_FrameVideo.asset</c>.</summary>
-        const string AssetSuffix = "_FrameVideo.asset";
-
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
         /// <summary>The file extensions Unity's video importer takes.</summary>
@@ -93,9 +90,7 @@ namespace Brian.FrameVideo
             return Path.GetFullPath(FileUtil.GetPhysicalPath(assetPath));
         }
 
-        /// <summary>
-        /// Returns every frame video asset in the project and its packages, ordered by asset path.
-        /// </summary>
+        /// <summary>Returns the frame video of every video file <see cref="FrameVideoImporter"/> imports, in the project and its packages, ordered by asset path.</summary>
         public static List<FrameVideo> FindAll()
         {
             string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
@@ -103,11 +98,12 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < guids.Length; i++)
             {
-                paths.Add(AssetDatabase.GUIDToAssetPath(guids[i]));
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                if (FrameVideoImporter.IsImportedBy(path))
+                    paths.Add(path);
             }
 
             paths.Sort(string.CompareOrdinal);
-
             List<FrameVideo> videos = new List<FrameVideo>(paths.Count);
 
             for (int i = 0; i < paths.Count; i++)
@@ -121,21 +117,39 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video, by asset path, that comes from the source at <paramref name="sourcePath"/>:
-        /// baked from that video file, or encoded from that image folder. Returns null when there is none.
+        /// Returns the asset paths of every frame video asset file in the project, as an older version of the package made beside a video.
+        /// Such a file has no stream any more: the frame video is now its video file's own, once that file's importer is set to Frame Video.
         /// </summary>
-        public static FrameVideo FindBySource(string sourcePath)
+        public static List<string> FindOldAssetFiles()
         {
-            string sourceGuid = AssetDatabase.AssetPathToGUID(sourcePath);
-            if (string.IsNullOrEmpty(sourceGuid))
+            string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
+            List<string> paths = new List<string>();
+
+            for (int i = 0; i < guids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                if (!FrameVideoImporter.IsImportedBy(path))
+                    paths.Add(path);
+            }
+
+            paths.Sort(string.CompareOrdinal);
+            return paths;
+        }
+
+        /// <summary>
+        /// Returns the first frame video, by asset path, encoded from the image folder at <paramref name="folderPath"/>, or null when there is none.
+        /// </summary>
+        public static FrameVideo FindEncodedFrom(string folderPath)
+        {
+            string folderGuid = AssetDatabase.AssetPathToGUID(folderPath);
+            if (string.IsNullOrEmpty(folderGuid))
                 return null;
 
             List<FrameVideo> videos = FindAll();
 
             for (int i = 0; i < videos.Count; i++)
             {
-                bool isFromSource = videos[i].sourceGuid == sourceGuid || videos[i].encodedFromGuid == sourceGuid;
-                if (isFromSource)
+                if (videos[i].encodedFromGuid == folderGuid)
                     return videos[i];
             }
 
@@ -143,47 +157,32 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Makes a new frame video asset beside the video file at <paramref name="videoPath"/>, named &lt;Video&gt;_FrameVideo.asset,
-        /// with a number added when that name is taken. It keeps the video's own frame rate. Doesn't bake it.
-        /// </summary>
-        public static FrameVideo Create(string videoPath)
-        {
-            string parent = Path.GetDirectoryName(videoPath).Replace('\\', '/');
-            string assetPath = AssetDatabase.GenerateUniqueAssetPath($"{parent}/{Path.GetFileNameWithoutExtension(videoPath)}{AssetSuffix}");
-
-            FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
-            video.sourceGuid = AssetDatabase.AssetPathToGUID(videoPath);
-            video.frameRate = 0;
-
-            AssetDatabase.CreateAsset(video, assetPath);
-            FrameVideoStreams.SyncStreamId(video);
-            return video;
-        }
-
-        /// <summary>
         /// Hands <paramref name="onReady"/> the frame video that comes from the source at <paramref name="sourcePath"/>.
-        /// When there is none, a video file gets a new frame video beside it, baked at once, and an image folder opens
-        /// <see cref="FrameVideoEncodeWizard"/>, which calls <paramref name="onReady"/> once the encode and the bake are done.
-        /// A canceled or failed bake still hands over the new frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
+        /// A video file is its own frame video: its importer is set to <see cref="FrameVideoImporter"/> when needed, and it bakes at once unless it's baked.
+        /// An image folder hands over the frame video encoded from it, or opens <see cref="FrameVideoEncodeWizard"/> when there is none,
+        /// which calls <paramref name="onReady"/> once the encode and the bake are done.
+        /// A canceled or failed bake still hands over the frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
         /// </summary>
         public static void FindOrCreate(string sourcePath, Action<FrameVideo> onReady)
         {
-            FrameVideo existing = FindBySource(sourcePath);
-            if (existing != null)
-            {
-                onReady(existing);
-                return;
-            }
-
             if (AssetDatabase.IsValidFolder(sourcePath))
             {
-                FrameVideoEncodeWizard.Open(sourcePath, null, onReady);
+                FrameVideo encoded = FindEncodedFrom(sourcePath);
+                if (encoded != null)
+                    onReady(encoded);
+                else
+                    FrameVideoEncodeWizard.Open(sourcePath, onReady);
+
                 return;
             }
 
-            FrameVideo created = Create(sourcePath);
-            FrameVideoBaker.Bake(created);
-            onReady(created);
+            FrameVideo own = AssetDatabase.LoadAssetAtPath<FrameVideo>(sourcePath);
+            bool isBaked = FrameVideoImporter.IsImportedBy(sourcePath) && own != null && own.isBaked;
+            if (!isBaked)
+                own = FrameVideoImports.ImportAndBake(sourcePath, offersFfmpegInstall: true);
+
+            if (own != null)
+                onReady(own);
         }
 
         /// <summary>

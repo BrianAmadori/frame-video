@@ -1,17 +1,15 @@
 using System;
 using System.IO;
 using UnityEngine;
-#if UNITY_EDITOR
-using UnityEditor;
-#endif
 
 namespace Brian.FrameVideo
 {
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
-    /// The frames live in a stream file each machine bakes into its Library folder, so only the source video goes into version control.
-    /// Make one with Assets > Create > Frame Video on a video file, or on a folder of images, which is first encoded into a video beside it,
-    /// or by dropping either on a frame video field.
+    /// It is the main object of a video file whose importer is set to Frame Video. The video's import bakes the frames into a stream file
+    /// among Unity's import results, so only the video file and its .meta go into version control.
+    /// Set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field or track.
+    /// A folder of images is first encoded into a video file beside it.
     /// </summary>
     public class FrameVideo : ScriptableObject
     {
@@ -20,11 +18,11 @@ namespace Brian.FrameVideo
         [Min(4)]
         public int maxSize = 2048;
 
-        [Tooltip("The frames per second the baked frames play at. 0 keeps a video file's own frame rate. A folder of images needs a rate above 0.")]
+        [Tooltip("The frames per second the baked frames play at. 0 keeps the video's own frame rate.")]
         [Min(0)]
         public float frameRate = 30;
 
-        [Tooltip("The compressed format of the baked frames. Auto picks BC7 when the source has alpha, otherwise BC1.")]
+        [Tooltip("The compressed format of the baked frames. Auto picks BC7 when the video has alpha, otherwise BC1.")]
         public FrameVideoFormat format = FrameVideoFormat.Auto;
 
         [Tooltip("How the frame texture samples between pixels.")]
@@ -59,30 +57,17 @@ namespace Brian.FrameVideo
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
 
-        [Tooltip("The GUID of the video file the frames were baked from.")]
-        public string sourceGuid;
-
-        [Tooltip("The GUID of the image folder the source video was encoded from, or empty when the source was a video from the start.")]
+        [Tooltip("The GUID of the image folder the video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
 
-        [Tooltip("The H.264 CRF the source video was encoded at from its image folder: lower is better quality and a larger file.")]
+        [Tooltip("The H.264 CRF the video was encoded at from its image folder: lower is better quality and a larger file.")]
         public int encodeQuality;
 
-        [Tooltip("The frames per second the source video was encoded at from its image folder: the rate the images play at.")]
+        [Tooltip("The frames per second the video was encoded at from its image folder: the rate the images play at.")]
         public float encodeFrameRate;
 
-        [Tooltip("The name of the stream file, in the Library folder and in a build. The editor keeps it equal to the asset's GUID.")]
+        [Tooltip("The name of the stream file in a build: the GUID of the video file.")]
         public string streamId;
-
-        [Tooltip("A hash of the source's contents and the bake settings, which tells when the bake is stale.")]
-        public string bakeHash;
-
-        /// <summary>
-        /// Counts the bakes that replaced the stream file since the editor loaded. A reader reopens the file when it changes,
-        /// as after a bake that keeps <see cref="bakeHash"/> but writes new frames.
-        /// </summary>
-        [NonSerialized]
-        public int streamRevision;
 
         /// <summary>The video's length in seconds.</summary>
         public float length
@@ -113,8 +98,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The full path of the stream file that holds the frames, or null when the video has no stream ID yet.
-        /// In the editor, it is Library/FrameVideos/&lt;streamId&gt;.fvstream, a file each machine bakes for itself and git never holds.
+        /// The full path of the stream file that holds the frames, or null when there is none.
+        /// In the editor, it is the stream file the video file's latest import wrote among Unity's import results, or null when that import didn't bake.
+        /// An import that writes different frames writes them to a new file, so the path changes with them.
         /// In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream, which the build step copies there.
         /// </summary>
         public string streamPath
@@ -125,49 +111,32 @@ namespace Brian.FrameVideo
                     return streamPathOverride;
 
 #if UNITY_EDITOR
-                return LibraryStreamPathOf(streamId);
+                return FrameVideoArtifacts.StreamPathOf(streamId);
 #else
+                // Surfaces read the path every frame, so it is built once per stream ID.
+                bool isBuilt = buildStreamPathValue != null && buildStreamPathId == streamId;
+                if (isBuilt)
+                    return buildStreamPathValue;
+
                 string buildPath = FrameVideoBuildPath.Of(streamId);
                 if (buildPath == null)
                     return null;
 
-                return Path.Combine(Application.streamingAssetsPath, buildPath);
+                buildStreamPathValue = Path.Combine(Application.streamingAssetsPath, buildPath);
+                buildStreamPathId = streamId;
+                return buildStreamPathValue;
 #endif
             }
         }
 
-#if UNITY_EDITOR
-        /// <summary>The folder, relative to the project folder, that holds the editor's baked stream files.</summary>
-        public const string LibraryStreamFolder = "Library/FrameVideos";
+#if !UNITY_EDITOR
+        /// <summary>The stream file's path in a build, built from <see cref="buildStreamPathId"/>.</summary>
+        [NonSerialized]
+        string buildStreamPathValue;
 
-        /// <summary>
-        /// Returns the full path of the editor's stream file named <paramref name="streamId"/>,
-        /// &lt;project&gt;/Library/FrameVideos/&lt;streamId&gt;.fvstream, or null when the stream ID is empty.
-        /// </summary>
-        public static string LibraryStreamPathOf(string streamId)
-        {
-            string fileName = FrameVideoBuildPath.FileName(streamId);
-            if (fileName == null)
-                return null;
-
-            return Path.GetFullPath(Path.Combine(LibraryStreamFolder, fileName));
-        }
-
-        /// <summary>
-        /// The stream ID this frame video's asset calls for: its asset GUID, so every asset, a copy included, has a stream of its own.
-        /// Null when the video isn't saved as an asset.
-        /// </summary>
-        public string assetStreamId
-        {
-            get
-            {
-                string assetPath = AssetDatabase.GetAssetPath(this);
-                if (string.IsNullOrEmpty(assetPath))
-                    return null;
-
-                return AssetDatabase.AssetPathToGUID(assetPath);
-            }
-        }
+        /// <summary>The stream ID <see cref="buildStreamPathValue"/> was built from.</summary>
+        [NonSerialized]
+        string buildStreamPathId;
 #endif
     }
 }

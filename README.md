@@ -19,30 +19,28 @@ Frame Video sits between the two:
 ## How it will work
 
 1. Drop a video file or a folder of PNG frames into the project.
-2. Right-click it and pick *Create > Frame Video*. The bake decodes the video through ffmpeg, compresses the frames, and writes a frame video asset beside the source. A folder of images is first encoded into one video beside it (see below).
-3. Add a *Frame Video Surface* to a UI object or a renderer and assign the asset. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
+2. Set the video's importer to *Frame Video*: pick it in the importer dropdown at the top of the video's inspector, right-click the video and pick *Create > Frame Video*, or drop the video on a frame video field or a *Frame Video* track. The video's import then bakes it: ffmpeg decodes the video, and the frames are compressed. The video file's main object becomes a frame video instead of a VideoClip. A folder of images is first encoded into one video beside it (see below).
+3. Add a *Frame Video Surface* to a UI object or a renderer and assign the video. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
 
-Changing the source or a bake setting bakes again automatically.
+The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
+
+The bake shows a progress bar. Canceling it leaves the frame video unbaked, and later imports skip their bake for the rest of the editor session. A frame video imported while ffmpeg is missing stays unbaked too. Each unbaked frame video says why in its inspector, beside its *Bake* button. Once per editor session, and again once ffmpeg is installed or its path changes, the editor lists the frame videos that aren't baked and offers to bake them.
 
 ## Image folders
 
-The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one row or column that repeats the edge next to it. The frame video then bakes from that video.
+The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one row or column that repeats the edge next to it. The video imports as a frame video from its first import, and its importer settings record the image folder, the quality and the images' frame rate.
 
 The *Encode Review* window opens next. It plays the images on the left and the baked frame video, as the game shows it, on the right, with one scrub bar, Play button and frame steps for both. *A/B* shows one side at a time, larger, to flick between them on one frame. Its buttons:
 
 - *Keep PNGs* closes the window.
 - *Move PNGs to Trash* moves the folder to the trash, after a confirmation that shows its file count and size. When the folder also holds other files or folders, only the images go, and the folder stays with the rest.
-- *Encode Again at Higher Quality* encodes one CRF step better, at the images' frame rate, bakes again, and shows the new frames. The bake keeps its own *Frame Rate*. When the images gained or lost alpha since the last encode, the new encode changes container, and the old video file goes to the trash.
+- *Encode Again at Higher Quality* encodes one CRF step better, at the images' frame rate, bakes again, and shows the new frames. The bake keeps its own *Frame Rate*. The new encode replaces the video file and keeps its GUID, so every reference to its frame video stays. When the images gained or lost alpha since the last encode, the video file is renamed to the other container's extension first.
 
-Closing the window keeps the images. While the folder exists, the frame video's inspector reopens the window with *Review Against Source Images*. A frame video that an older version of the package baked straight from an image folder shows *Encode Images to Video...* in its inspector, which moves it onto an encoded video.
+Closing the window keeps the images. While the folder exists, the frame video's inspector reopens the window with *Review Against Source Images*.
 
 ## Where the frames live
 
-A frame video asset holds the bake settings and the bake result. The frames themselves go into a stream file, `Library/FrameVideos/<asset GUID>.fvstream`, which each machine bakes for itself, the way Unity imports textures into `Library`. Version control holds only the source video and the asset.
-
-- After the editor loads, and after each import, every baked frame video bakes when this machine has no stream file of its latest bake: on a fresh clone, or after a pull of a bake made on another machine. A small `<streamId>.fvbake` file beside each stream in `Library/FrameVideos` records which bake the stream holds. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button. A frame video whose bake fails isn't baked again on its own until the editor restarts, so an import never waits on a bake that can't succeed.
-- A copied frame video (Ctrl+D) gets its own stream, starting from a copy of the original's frames. Moving or renaming one keeps its stream. Deleting one deletes its stream, and stream files that no frame video names are deleted too.
-- A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own. A Git LFS pointer left there by a clone that never pulled is deleted instead, and the frame video bakes.
+The frame video, with its bake result, and the stream file that holds its frames are the results of the video file's import. Unity keeps them in `Library`, the way it keeps an imported texture, and each machine bakes its own when it imports the video: on a fresh clone, or after a pull that changes the video or its settings. Version control holds only the video file and its `.meta`. A copied video (Ctrl+D) keeps the importer and bakes on its own. Moving or renaming one keeps its frame video and every reference to it. Deleting one deletes its frame video.
 
 ## Playing backward
 
@@ -100,9 +98,9 @@ public class OneShotEffect : MonoBehaviour
 
 ## Timeline
 
-A *Frame Video* track binds to a *Frame Video Surface*. Drop a frame video asset on the track, or on empty space in the Timeline window, and Timeline makes a clip as long as the video. The clip's speed multiplier and clip-in offset pick which frame shows at each time, and scrubbing shows the exact frame.
+A *Frame Video* track binds to a *Frame Video Surface*. Drop a frame video on the track, or on empty space in the Timeline window, and Timeline makes a clip as long as the video. The clip's speed multiplier and clip-in offset pick which frame shows at each time, and scrubbing shows the exact frame.
 
-Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video that comes from that source, or a new one made and baked beside it. An image folder goes through *Encode Images to Video* first.
+Timeline doesn't take a dropped video file that still imports as a VideoClip, or a dropped image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video that comes from that source. A video file is set to import as a frame video first, when it isn't yet. An image folder goes through *Encode Images to Video* first, when no frame video comes from it yet.
 
 - A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
 - When clips overlap, the later one shows, with no crossfade.
@@ -115,13 +113,13 @@ On an object with a renderer, the surface sets the frame on the material's *Text
 
 ## Builds
 
-A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. First, the build step bakes every frame video whose latest bake has no stream file on this machine yet, so a fresh build machine needs ffmpeg. It then copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. The stream ID is the video file's GUID. The build never bakes: the build step copies each import's stream file into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`. A build machine bakes its frame videos when it imports the project, so it needs ffmpeg then.
 
 The build stops, with a list, when a frame video can't ship:
 
 - it isn't baked;
 - it has no stream ID;
-- its stream file is missing because its bake failed, can't be read, or doesn't match the asset's bake result.
+- its import has no stream file, or the stream file can't be read or doesn't match the frame video's bake result.
 
 Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 

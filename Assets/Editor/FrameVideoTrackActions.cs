@@ -9,7 +9,7 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Adds a clip to the selected Frame Video tracks from a video file, at the playhead.
-    /// It reuses the frame video baked from that file, or makes one beside it and bakes it.
+    /// The clip plays the file's own frame video. A file that doesn't import as a frame video yet is set to, which bakes it.
     /// Timeline accepts a dropped frame video by itself, but not a dropped video file or folder, so the track's menu offers these.
     /// </summary>
     [MenuEntry("Add Frame Video From Video File...")]
@@ -110,8 +110,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Adds a clip of the frame video baked from <paramref name="sourcePath"/> to each Frame Video track at the playhead,
-        /// making and baking the frame video first when there is none.
+        /// Adds a clip of the frame video that comes from <paramref name="sourcePath"/> to each Frame Video track at the playhead,
+        /// through <see cref="FrameVideoSources.FindOrCreate"/>.
         /// </summary>
         internal static bool AddFromSource(IEnumerable<TrackAsset> tracks, string sourcePath)
         {

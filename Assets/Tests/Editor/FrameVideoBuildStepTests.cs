@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -54,7 +53,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Check_AnUnreadableStream_StopsTheBuildAndAsksForABake()
+        public void Check_AnUnreadableStream_StopsTheBuildAndAsksForAReimport()
         {
             File.WriteAllText(sunrise.streamPath, "not a stream file");
 
@@ -62,7 +61,7 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreEqual(1, problems.Count);
             StringAssert.StartsWith("Sunrise: its stream file", problems[0]);
-            StringAssert.EndsWith("Bake it again.", problems[0]);
+            StringAssert.EndsWith("Reimport the video file.", problems[0]);
         }
 
         [Test]
@@ -73,38 +72,13 @@ namespace Brian.FrameVideo.Tests
             List<string> problems = FrameVideoBuildStep.Check(new[] { ember }, BuildTarget.StandaloneWindows64);
 
             Assert.AreEqual(1, problems.Count);
-            StringAssert.Contains("no stream file of its latest bake", problems[0]);
-        }
-
-        [Test]
-        public void BakeMissingStreams_BakesOnlyTheVideoWhoseStreamIsMissing()
-        {
-            // Of two baked frame videos, only Sunrise has lost its stream, so the build asks for exactly one bake.
-            File.Delete(sunrise.streamPath);
-            List<FrameVideo> baked = new List<FrameVideo>();
-            Func<FrameVideo, FrameVideoBakeResult> realBake = FrameVideoStreams.BakeMissing;
-            FrameVideoStreams.BakeMissing = video =>
-            {
-                baked.Add(video);
-                return FrameVideoBakeResult.Baked;
-            };
-
-            try
-            {
-                FrameVideoBuildStep.BakeMissingStreams(new[] { ember, sunrise });
-            }
-            finally
-            {
-                FrameVideoStreams.BakeMissing = realBake;
-            }
-
-            CollectionAssert.AreEqual(new[] { sunrise }, baked);
+            StringAssert.Contains("has no stream file", problems[0]);
         }
 
         [Test]
         public void Check_AStreamFromAnotherBake_StopsTheBuild()
         {
-            // The asset says 5 frames, but its stream file holds Ember's 3.
+            // The frame video says 5 frames, but its stream file holds Ember's 3.
             File.Copy(ember.streamPath, sunrise.streamPath, true);
 
             List<string> problems = FrameVideoBuildStep.Check(new[] { sunrise }, BuildTarget.StandaloneWindows64);
@@ -116,7 +90,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Check_AStreamWithAnotherContentSizeOrFrameRate_StopsTheBuild()
         {
-            // The stream's header says 8x8 content at 10 fps. The asset disagrees once in each.
+            // The stream's header says 8x8 content at 10 fps. The frame video disagrees once in each.
             ember.contentWidth = 6;
             sunrise.framesPerSecond = 12;
 
@@ -195,7 +169,7 @@ namespace Brian.FrameVideo.Tests
 
                 StringAssert.StartsWith("Frame Video: 2 frame videos can't ship in this build:", failure.Message);
                 StringAssert.Contains("\n- Unbaked isn't baked", failure.Message);
-                StringAssert.Contains("\n- Sunrise: this machine has no stream file of its latest bake", failure.Message);
+                StringAssert.Contains("\n- Sunrise: its import has no stream file", failure.Message);
                 Assert.IsFalse(wasHandedOver);
                 Assert.IsFalse(Directory.Exists(staging));
             }
@@ -233,6 +207,31 @@ namespace Brian.FrameVideo.Tests
             FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
 
             Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneLinux64, () => true));
+        }
+
+        [Test]
+        public void Stop_AnOldFrameVideoAssetFile_StopsTheBuildAndNamesIt()
+        {
+            // An older version of the package made Old_FrameVideo.asset, which still reads as baked but has no stream any more.
+            const string AssetFolder = "Assets/FrameVideoBuildStepTests";
+            AssetDatabase.CreateFolder("Assets", "FrameVideoBuildStepTests");
+
+            try
+            {
+                FrameVideo old = ScriptableObject.CreateInstance<FrameVideo>();
+                old.frameCount = 3;
+                old.framesPerSecond = 10;
+                AssetDatabase.CreateAsset(old, AssetFolder + "/Old_FrameVideo.asset");
+
+                FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
+
+                BuildFailedException stop = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
+                StringAssert.Contains(AssetFolder + "/Old_FrameVideo.asset", stop.Message);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(AssetFolder);
+            }
         }
 
         static List<string> FileNames(string directory)

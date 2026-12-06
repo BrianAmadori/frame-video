@@ -35,6 +35,29 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Take_AfterTheStreamPathChanged_ReadsTheNewStream()
+        {
+            // An import that writes new frames writes them to a new stream file. Reading the same frame of the same video
+            // after the path changed opens the new stream, whose header says 5 frames.
+            reader.Take(video, 0);
+            Assert.AreEqual(20, reader.header.frameCount);
+
+            FrameVideo five = TestFrameVideos.BakeBlack(folder, "Five", 5);
+
+            try
+            {
+                video.streamPathOverride = five.streamPathOverride;
+                reader.Take(video, 0);
+
+                Assert.AreEqual(5, reader.header.frameCount);
+            }
+            finally
+            {
+                Object.DestroyImmediate(five);
+            }
+        }
+
+        [Test]
         public void Take_SteppingBackward_ReadsTheFramesBeforeAhead()
         {
             reader.Take(video, 15);
