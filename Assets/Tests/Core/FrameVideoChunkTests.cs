@@ -59,6 +59,46 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Packer_StoredBlocksWiderThanAChunkRow_ContinueOnTheNextSlotRow()
+        {
+            // A 20x4 frame stores all 5 of its blocks. A 3x2-block chunk takes blocks 0..2 in slot row 0, then 3 and 4 in slot row 1.
+            byte[] frame = new byte[20 * 4 * 4];
+            for (int y = 0; y < 4; y++)
+            {
+                for (int x = 0; x < 20; x++)
+                {
+                    frame[(y * 20 + x) * 4] = (byte)(x / 4 * 10 + y);
+                    frame[(y * 20 + x) * 4 + 1] = (byte)(x % 4);
+                }
+            }
+
+            FrameVideoBlockPacker packer = new FrameVideoBlockPacker(3, 2, () => new byte[12 * 8 * 4]);
+            FrameVideoChunk chunk = null;
+            FrameVideoPackedFrame packed = packer.AddFrame(frame, 20, 4, new[] { true, true, true, true, true }, full => chunk = full);
+            packer.Flush(last => chunk = last);
+
+            Assert.AreEqual(5, packed.blockCount);
+            Assert.AreEqual(5, chunk.blockCount);
+            Assert.AreEqual(8, chunk.height);
+
+            for (int block = 0; block < 5; block++)
+            {
+                int slotX = block % 3;
+                int slotY = block / 3;
+
+                for (int y = 0; y < 4; y++)
+                {
+                    for (int x = 0; x < 4; x++)
+                    {
+                        int pixel = ((slotY * 4 + y) * 12 + slotX * 4 + x) * 4;
+                        Assert.AreEqual(block * 10 + y, chunk.pixels[pixel], $"block {block}, row {y}, column {x}");
+                        Assert.AreEqual(x, chunk.pixels[pixel + 1], $"block {block}, row {y}, column {x}");
+                    }
+                }
+            }
+        }
+
+        [Test]
         public void Slicer_IdentityCompression_GivesEachFrameBackExactlyTheBlocksItPacked()
         {
             // Each 8x8 frame stores some blocks. "Compressing" turns each packed block into 8 bytes of its global index, so frame f gets

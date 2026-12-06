@@ -7,6 +7,7 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 using Stopwatch = System.Diagnostics.Stopwatch;
@@ -521,24 +522,36 @@ namespace Brian.FrameVideo
             // Repeated edges keep bilinear sampling at the crop from blending in black or transparent pixels.
             // The padding is under 4 pixels, so each padding pixel repeats a picture pixel of the same 4x4 block.
             // A block's stored-or-empty decision on the padded frame is therefore the same as on the picture alone.
-            for (int y = 0; y < height; y++)
+            int contentRowBytes = contentWidth * 4;
+            int rowBytes = width * 4;
+
+            // Each picture row writes only its own padded row, so the rows run on every core.
+            Parallel.For(0, contentHeight, y =>
             {
-                int sourceRow = Mathf.Min(y, contentHeight - 1) * contentWidth;
+                int target = y * rowBytes;
+                Buffer.BlockCopy(pixels, y * contentRowBytes, padded, target, contentRowBytes);
 
-                for (int x = 0; x < width; x++)
+                int edgePixel = target + contentRowBytes - 4;
+                for (int column = contentRowBytes; column < rowBytes; column += 4)
                 {
-                    int source = (sourceRow + Mathf.Min(x, contentWidth - 1)) * 4;
-                    int target = (y * width + x) * 4;
-
-                    padded[target] = pixels[source];
-                    padded[target + 1] = pixels[source + 1];
-                    padded[target + 2] = pixels[source + 2];
-                    padded[target + 3] = pixels[source + 3];
-
-                    // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
-                    if (!hasAlpha)
-                        padded[target + 3] = 255;
+                    Buffer.BlockCopy(padded, edgePixel, padded, target + column, 4);
                 }
+
+                // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
+                if (hasAlpha)
+                    return;
+
+                int rowEnd = target + rowBytes;
+                for (int alpha = target + 3; alpha < rowEnd; alpha += 4)
+                {
+                    padded[alpha] = 255;
+                }
+            });
+
+            int lastRow = (contentHeight - 1) * rowBytes;
+            for (int y = contentHeight; y < height; y++)
+            {
+                Buffer.BlockCopy(padded, lastRow, padded, y * rowBytes, rowBytes);
             }
         }
 

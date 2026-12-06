@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 
 namespace Brian.FrameVideo
 {
@@ -89,26 +88,43 @@ namespace Brian.FrameVideo
         /// <param name="height">The frame's height in pixels, a multiple of 4.</param>
         /// <param name="storedBlocks">One flag per block of the frame, in the frame's block order.</param>
         /// <param name="onChunkFull">Receives each chunk that fills. The packer never touches a chunk again once it's handed over.</param>
-        public FrameVideoPackedFrame AddFrame(byte[] pixels, int width, int height, IReadOnlyList<bool> storedBlocks, Action<FrameVideoChunk> onChunkFull)
+        public FrameVideoPackedFrame AddFrame(byte[] pixels, int width, int height, bool[] storedBlocks, Action<FrameVideoChunk> onChunkFull)
         {
             int frameBlocksWide = width / BlockPixels;
+            int blockCount = storedBlocks.Length;
             FrameVideoPackedFrame packed = new FrameVideoPackedFrame { firstBlock = packedCount };
 
-            if (storedBlocks.Count != FrameVideoBlockMap.BlockCount(width, height))
-                throw new ArgumentException($"A {width}x{height} frame has {FrameVideoBlockMap.BlockCount(width, height)} blocks, but got {storedBlocks.Count} flags.", nameof(storedBlocks));
+            if (blockCount != FrameVideoBlockMap.BlockCount(width, height))
+                throw new ArgumentException($"A {width}x{height} frame has {FrameVideoBlockMap.BlockCount(width, height)} blocks, but got {blockCount} flags.", nameof(storedBlocks));
 
-            for (int block = 0; block < storedBlocks.Count; block++)
+            int block = 0;
+            while (block < blockCount)
             {
                 if (!storedBlocks[block])
+                {
+                    block++;
                     continue;
+                }
 
                 if (current == null)
                     StartChunk();
 
-                CopyBlock(pixels, width, block % frameBlocksWide, block / frameBlocksWide, current.blockCount);
-                current.blockCount++;
-                packed.blockCount++;
-                packedCount++;
+                // Stored blocks side by side copy as one run, which stays in one row of the frame and one row of the chunk,
+                // so each of its 4 pixel rows is one copy.
+                int blockX = block % frameBlocksWide;
+                int slotX = current.blockCount % blocksWide;
+                int longestRun = Math.Min(frameBlocksWide - blockX, blocksWide - slotX);
+                int run = 1;
+                while (run < longestRun && storedBlocks[block + run])
+                {
+                    run++;
+                }
+
+                CopyRun(pixels, width, blockX, block / frameBlocksWide, current.blockCount, run);
+                current.blockCount += run;
+                packed.blockCount += run;
+                packedCount += run;
+                block += run;
 
                 if (current.blockCount == capacity)
                 {
@@ -167,19 +183,24 @@ namespace Brian.FrameVideo
             chunkCount++;
         }
 
-        void CopyBlock(byte[] pixels, int frameWidth, int blockX, int blockY, int slot)
+        /// <summary>
+        /// Copies <paramref name="run"/> blocks side by side, from block (<paramref name="blockX"/>, <paramref name="blockY"/>) of the frame,
+        /// into the slots from <paramref name="slot"/> on. The run must fit in the rest of the frame's block row and of the chunk's slot row.
+        /// </summary>
+        void CopyRun(byte[] pixels, int frameWidth, int blockX, int blockY, int slot, int run)
         {
             int slotX = slot % blocksWide;
             int slotY = slot / blocksWide;
             int chunkRowBytes = current.width * 4;
             int frameRowBytes = frameWidth * 4;
             const int BlockRowBytes = BlockPixels * 4;
+            int runBytes = run * BlockRowBytes;
 
             for (int row = 0; row < BlockPixels; row++)
             {
                 int source = (blockY * BlockPixels + row) * frameRowBytes + blockX * BlockRowBytes;
                 int target = (slotY * BlockPixels + row) * chunkRowBytes + slotX * BlockRowBytes;
-                Buffer.BlockCopy(pixels, source, current.pixels, target, BlockRowBytes);
+                Buffer.BlockCopy(pixels, source, current.pixels, target, runBytes);
             }
         }
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
@@ -71,36 +72,47 @@ namespace Brian.FrameVideo
             if (storedBlocks.Length != blockCount)
                 throw new ArgumentException($"A {width}x{height} frame has {blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
 
-            Array.Clear(storedBlocks, 0, storedBlocks.Length);
+            int rowBytes = width * 4;
+            const int BlockRowBytes = BlockPixels * 4;
 
-            for (int y = 0; y < height; y++)
+            // Returns true at the block's first pixel with content, so a block with content usually costs one pixel.
+            bool HasContent(int blockStart)
             {
-                int blockRowStart = (y / BlockPixels) * blocksWide;
-
-                for (int x = 0; x < width; x++)
+                for (int row = 0; row < BlockPixels; row++)
                 {
-                    int block = blockRowStart + x / BlockPixels;
-                    if (storedBlocks[block])
-                        continue;
+                    int rowStart = blockStart + row * rowBytes;
+                    int rowEnd = rowStart + BlockRowBytes;
 
-                    int pixel = (y * width + x) * 4;
-                    bool isContent;
-
-                    if (hasAlpha)
+                    for (int pixel = rowStart; pixel < rowEnd; pixel += 4)
                     {
-                        isContent = pixels[pixel + 3] != 0;
-                    }
-                    else
-                    {
-                        isContent = pixels[pixel] > blackThreshold
-                                    || pixels[pixel + 1] > blackThreshold
-                                    || pixels[pixel + 2] > blackThreshold;
-                    }
+                        if (hasAlpha)
+                        {
+                            if (pixels[pixel + 3] != 0)
+                                return true;
 
-                    if (isContent)
-                        storedBlocks[block] = true;
+                            continue;
+                        }
+
+                        bool isColored = pixels[pixel] > blackThreshold || pixels[pixel + 1] > blackThreshold || pixels[pixel + 2] > blackThreshold;
+                        if (isColored)
+                            return true;
+                    }
                 }
+
+                return false;
             }
+
+            // Each block row reads and writes only its own pixels and flags, so the rows run on every core.
+            Parallel.For(0, height / BlockPixels, blockY =>
+            {
+                int rowStart = blockY * BlockPixels * rowBytes;
+                int firstBlock = blockY * blocksWide;
+
+                for (int blockX = 0; blockX < blocksWide; blockX++)
+                {
+                    storedBlocks[firstBlock + blockX] = HasContent(rowStart + blockX * BlockRowBytes);
+                }
+            });
         }
 
         /// <summary>
