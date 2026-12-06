@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using UnityEditor;
 using UnityEditor.AssetImporters;
@@ -81,9 +82,12 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFileInPlace(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
                     if (result == FrameVideoBakeResult.Baked)
-                        File.Copy(tempPath, ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.')));
+                    {
+                        string outputPath = ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.'));
+                        FrameVideoFileRetry.WhileLocked(() => File.Copy(tempPath, outputPath, true));
+                    }
                 }
-                catch (IOException exception)
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
                     ctx.LogImportError($"{ctx.assetPath} isn't baked: its stream file couldn't be stored. {exception.Message}");
                     DestroyImmediate(video);

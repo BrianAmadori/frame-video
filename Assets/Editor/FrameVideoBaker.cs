@@ -27,7 +27,8 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// Bakes a frame video from its source video file, which ffmpeg decodes, into its stream file in Library/FrameVideos.
+    /// Bakes a frame video from its source video file, which ffmpeg decodes, into a stream file: Library/FrameVideos for a frame video asset file,
+    /// or the import results of a video file that <see cref="FrameVideoImporter"/> imports.
     /// </summary>
     public static class FrameVideoBaker
     {
