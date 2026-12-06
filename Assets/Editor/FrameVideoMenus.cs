@@ -18,13 +18,28 @@ namespace Brian.FrameVideo
             return SelectedSource() != null;
         }
 
-        /// <summary>Makes &lt;Source&gt;_FrameVideo.asset beside the selected video file or folder of images and bakes it.</summary>
+        /// <summary>
+        /// Makes &lt;Video&gt;_FrameVideo.asset beside the selected video file and bakes it.
+        /// On a folder of images, opens the encode wizard, which encodes the images into a video beside the folder first.
+        /// </summary>
         [MenuItem(CreateFrameVideoPath, false, 400)]
         static void CreateFrameVideo()
         {
-            FrameVideo video = FrameVideoSources.Create(SelectedSource());
-            FrameVideoBaker.Bake(video);
+            string sourcePath = SelectedSource();
 
+            if (AssetDatabase.IsValidFolder(sourcePath))
+            {
+                FrameVideoEncodeWizard.Open(sourcePath, null, SelectAndPing);
+                return;
+            }
+
+            FrameVideo video = FrameVideoSources.Create(sourcePath);
+            FrameVideoBaker.Bake(video);
+            SelectAndPing(video);
+        }
+
+        static void SelectAndPing(FrameVideo video)
+        {
             Selection.activeObject = video;
             EditorGUIUtility.PingObject(video);
         }

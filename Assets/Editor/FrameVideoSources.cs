@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
@@ -7,13 +8,15 @@ using UnityEngine.Video;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds and makes the frame videos baked from a source: a video file, which is any file Unity imports as a <see cref="VideoClip"/>,
-    /// or a folder of PNG or JPG images.
+    /// Finds and makes the frame videos baked from a source. A frame video bakes from a video file, which is any file Unity imports
+    /// as a <see cref="VideoClip"/>. A folder of PNG or JPG images counts as a source too: it is first encoded into a video beside it.
     /// </summary>
     public static class FrameVideoSources
     {
         /// <summary>The suffix of a frame video's asset name: <c>Embers.mp4</c> makes <c>Embers_FrameVideo.asset</c>.</summary>
         const string AssetSuffix = "_FrameVideo.asset";
+
+        static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
         /// <summary>True when the asset at <paramref name="assetPath"/> is a file Unity imports as a video clip.</summary>
         public static bool IsVideoFile(string assetPath)
@@ -31,13 +34,45 @@ namespace Brian.FrameVideo
             if (!isFolder)
                 return false;
 
-            return FrameVideoBaker.ListImages(assetPath).Count > 0;
+            return ListImages(assetPath).Count > 0;
         }
 
-        /// <summary>True when a frame video can bake from the asset at <paramref name="assetPath"/>: a video file or a folder of images.</summary>
+        /// <summary>
+        /// True when a frame video can come from the asset at <paramref name="assetPath"/>: a video file, or a folder of images to encode first.
+        /// </summary>
         public static bool IsSource(string assetPath)
         {
             return IsVideoFile(assetPath) || IsImageFolder(assetPath);
+        }
+
+        /// <summary>True when <paramref name="path"/> names a PNG or JPG file, the images an image folder holds.</summary>
+        public static bool IsImageFile(string path)
+        {
+            string extension = Path.GetExtension(path).ToLowerInvariant();
+            return Array.IndexOf(ImageExtensions, extension) >= 0;
+        }
+
+        /// <summary>
+        /// Lists the PNG and JPG files of the folder at <paramref name="folderPath"/>, in natural order, as full paths.
+        /// </summary>
+        public static List<string> ListImages(string folderPath)
+        {
+            List<string> images = new List<string>();
+            string fullFolder = PhysicalPath(folderPath);
+
+            if (!Directory.Exists(fullFolder))
+                return images;
+
+            string[] files = Directory.GetFiles(fullFolder);
+
+            for (int i = 0; i < files.Length; i++)
+            {
+                if (IsImageFile(files[i]))
+                    images.Add(files[i]);
+            }
+
+            ImageSequenceOrder.Sort(images);
+            return images;
         }
 
         /// <summary>
@@ -76,16 +111,21 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video, by asset path, baked from the source at <paramref name="sourcePath"/>, or null when there is none.
+        /// Returns the first frame video, by asset path, that comes from the source at <paramref name="sourcePath"/>:
+        /// baked from that video file, or encoded from that image folder. Returns null when there is none.
         /// </summary>
         public static FrameVideo FindBySource(string sourcePath)
         {
             string sourceGuid = AssetDatabase.AssetPathToGUID(sourcePath);
+            if (string.IsNullOrEmpty(sourceGuid))
+                return null;
+
             List<FrameVideo> videos = FindAll();
 
             for (int i = 0; i < videos.Count; i++)
             {
-                if (videos[i].sourceGuid == sourceGuid)
+                bool isFromSource = videos[i].sourceGuid == sourceGuid || videos[i].encodedFromGuid == sourceGuid;
+                if (isFromSource)
                     return videos[i];
             }
 
@@ -93,49 +133,51 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Makes a new frame video asset beside the source at <paramref name="sourcePath"/>, named &lt;Source&gt;_FrameVideo.asset,
-        /// with a number added when that name is taken. A video file's frame video keeps the video's own frame rate.
-        /// Doesn't bake it.
+        /// Makes a new frame video asset beside the video file at <paramref name="videoPath"/>, named &lt;Video&gt;_FrameVideo.asset,
+        /// with a number added when that name is taken. It keeps the video's own frame rate. Doesn't bake it.
         /// </summary>
-        public static FrameVideo Create(string sourcePath)
+        public static FrameVideo Create(string videoPath)
         {
-            bool isVideoFile = IsVideoFile(sourcePath);
-
-            // A folder keeps its whole name, which may hold dots. A video file drops its extension.
-            string sourceName = Path.GetFileName(sourcePath);
-            if (isVideoFile)
-                sourceName = Path.GetFileNameWithoutExtension(sourcePath);
-
-            string parent = Path.GetDirectoryName(sourcePath).Replace('\\', '/');
-            string assetPath = AssetDatabase.GenerateUniqueAssetPath($"{parent}/{sourceName}{AssetSuffix}");
+            string parent = Path.GetDirectoryName(videoPath).Replace('\\', '/');
+            string assetPath = AssetDatabase.GenerateUniqueAssetPath($"{parent}/{Path.GetFileNameWithoutExtension(videoPath)}{AssetSuffix}");
 
             FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
-            video.sourceGuid = AssetDatabase.AssetPathToGUID(sourcePath);
-            if (isVideoFile)
-                video.frameRate = 0;
+            video.sourceGuid = AssetDatabase.AssetPathToGUID(videoPath);
+            video.frameRate = 0;
 
             AssetDatabase.CreateAsset(video, assetPath);
+            FrameVideoStreams.SyncStreamId(video);
             return video;
         }
 
         /// <summary>
-        /// Returns the frame video baked from the source at <paramref name="sourcePath"/>.
-        /// When there is none, makes one beside the source and bakes it.
-        /// A canceled or failed bake still returns the new frame video, unbaked, as Assets > Create > Frame Video leaves it.
+        /// Hands <paramref name="onReady"/> the frame video that comes from the source at <paramref name="sourcePath"/>.
+        /// When there is none, a video file gets a new frame video beside it, baked at once, and an image folder opens
+        /// <see cref="FrameVideoEncodeWizard"/>, which calls <paramref name="onReady"/> once the encode and the bake are done.
+        /// A canceled or failed bake still hands over the new frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
         /// </summary>
-        public static FrameVideo FindOrCreate(string sourcePath)
+        public static void FindOrCreate(string sourcePath, Action<FrameVideo> onReady)
         {
             FrameVideo existing = FindBySource(sourcePath);
             if (existing != null)
-                return existing;
+            {
+                onReady(existing);
+                return;
+            }
+
+            if (AssetDatabase.IsValidFolder(sourcePath))
+            {
+                FrameVideoEncodeWizard.Open(sourcePath, null, onReady);
+                return;
+            }
 
             FrameVideo created = Create(sourcePath);
             FrameVideoBaker.Bake(created);
-            return created;
+            onReady(created);
         }
 
         /// <summary>
-        /// Returns the asset path of the source, a video file or a folder, among <paramref name="objects"/>, or null when none is one.
+        /// Returns the asset path of the source, a video file or an image folder, among <paramref name="objects"/>, or null when none is one.
         /// </summary>
         public static string FindSource(IReadOnlyList<UnityEngine.Object> objects)
         {

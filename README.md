@@ -19,10 +19,22 @@ Frame Video sits between the two:
 ## How it will work
 
 1. Drop a video file or a folder of PNG frames into the project.
-2. Right-click it and pick *Create > Frame Video*. The bake reads the frames (through ffmpeg for video files), compresses them, and writes a frame video asset beside the source.
+2. Right-click it and pick *Create > Frame Video*. The bake decodes the video through ffmpeg, compresses the frames, and writes a frame video asset beside the source. A folder of images is first encoded into one video beside it (see below).
 3. Add a *Frame Video Surface* to a UI object or a renderer and assign the asset. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
 
 Changing the source or a bake setting bakes again automatically.
+
+## Image folders
+
+The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one transparent row or column. The frame video then bakes from that video.
+
+The *Encode Review* window opens next. It plays the images on the left and the baked frame video, as the game shows it, on the right, with one scrub bar, Play button and frame steps for both. *A/B* shows one side at a time, larger, to flick between them on one frame. Its buttons:
+
+- *Keep PNGs* closes the window.
+- *Move PNGs to Trash* moves the folder to the trash, after a confirmation that shows its file count and size.
+- *Encode Again at Higher Quality* encodes one CRF step better, bakes again, and shows the new frames.
+
+Closing the window keeps the images. While the folder exists, the frame video's inspector reopens the window with *Review Against Source Images*. A frame video that an older version of the package baked straight from an image folder shows *Encode Images to Video...* in its inspector, which moves it onto an encoded video.
 
 ## Where the frames live
 
@@ -90,7 +102,7 @@ public class OneShotEffect : MonoBehaviour
 
 A *Frame Video* track binds to a *Frame Video Surface*. Drop a frame video asset on the track, or on empty space in the Timeline window, and Timeline makes a clip as long as the video. The clip's speed multiplier and clip-in offset pick which frame shows at each time, and scrubbing shows the exact frame.
 
-Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video baked from that source, or a new one made and baked beside it.
+Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video that comes from that source, or a new one made and baked beside it. An image folder goes through *Encode Images to Video* first.
 
 - A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
 - When clips overlap, the later one shows, with no crossfade.
@@ -128,7 +140,7 @@ Effects that are mostly black or transparent shrink a lot. In one 231-frame spar
 
 ## ffmpeg
 
-This repository doesn't include ffmpeg. The editor tool runs `ffmpeg` and `ffprobe` only to read source videos during a bake, and they never ship in a game build.
+This repository doesn't include ffmpeg. The editor tool runs `ffmpeg` and `ffprobe` only to encode image folders and to read source videos during a bake, and they never ship in a game build.
 
 The bake looks for them in this order:
 
@@ -146,7 +158,7 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 
 - [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
-- [FFmpeg](https://ffmpeg.org/), which the bake uses to read video files.
+- [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
 
 ## License
 

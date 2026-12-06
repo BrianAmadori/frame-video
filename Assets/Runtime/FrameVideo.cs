@@ -10,7 +10,7 @@ namespace Brian.FrameVideo
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
     /// The frames live in a stream file each machine bakes into its Library folder, so only the source video goes into version control.
-    /// Make one with Assets > Create > Frame Video on a video file or a folder of images (which is encoded to a video first),
+    /// Make one with Assets > Create > Frame Video on a video file, or on a folder of images, which is first encoded into a video beside it,
     /// or by dropping either on a frame video field.
     /// </summary>
     public class FrameVideo : ScriptableObject
@@ -61,6 +61,12 @@ namespace Brian.FrameVideo
 
         [Tooltip("The GUID of the video file the frames were baked from.")]
         public string sourceGuid;
+
+        [Tooltip("The GUID of the image folder the source video was encoded from, or empty when the source was a video from the start.")]
+        public string encodedFromGuid;
+
+        [Tooltip("The H.264 CRF the source video was encoded at from its image folder: lower is better quality and a larger file.")]
+        public int encodeQuality;
 
         [Tooltip("The name of the stream file, in the Library folder and in a build. The editor keeps it equal to the asset's GUID.")]
         public string streamId;

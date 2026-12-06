@@ -9,13 +9,13 @@ namespace Brian.FrameVideo
     /// <summary>
     /// Keeps every frame video's stream file current on this machine. After the editor loads, and after each import batch,
     /// it runs <see cref="FrameVideoStreams.Sweep"/>, which bakes the streams this machine is missing.
-    /// It also re-bakes a frame video when its source changes: the video file reimports, or an image in the source folder is added,
-    /// changed, moved or deleted. Changes from one import batch become one re-bake per frame video, after the import finishes.
+    /// It also re-bakes a frame video when its source video file reimports with new contents.
+    /// Changes from one import batch become one re-bake per frame video, after the import finishes.
     /// </summary>
     [InitializeOnLoad]
     class FrameVideoSourceWatcher : AssetPostprocessor
     {
-        /// <summary>The GUIDs of sources that changed since the last check: video files, and folders whose images changed.</summary>
+        /// <summary>The GUIDs of the video files that reimported or moved since the last check.</summary>
         static readonly HashSet<string> ChangedGuids = new HashSet<string>();
 
         static bool IsCheckQueued;
@@ -45,17 +45,6 @@ namespace Brian.FrameVideo
                 AddChange(movedAssets[i]);
             }
 
-            // A deleted or moved-away image changes the folder it left. The image itself has no GUID any more.
-            for (int i = 0; i < deletedAssets.Length; i++)
-            {
-                AddImageFolderChange(deletedAssets[i]);
-            }
-
-            for (int i = 0; i < movedFromAssetPaths.Length; i++)
-            {
-                AddImageFolderChange(movedFromAssetPaths[i]);
-            }
-
             bool hasChanges = ChangedGuids.Count > 0 || hasFrameVideoImport || deletedAssets.Length > 0;
             if (hasChanges)
                 QueueCheck();
@@ -73,24 +62,9 @@ namespace Brian.FrameVideo
 
         static void AddChange(string assetPath)
         {
-            // Only a video file or a folder can be a source, so other imports never load the frame videos.
-            bool canBeSource = FrameVideoSources.IsVideoFile(assetPath) || AssetDatabase.IsValidFolder(assetPath);
-            if (canBeSource)
+            // Only a video file can be a source, so other imports never load the frame videos.
+            if (FrameVideoSources.IsVideoFile(assetPath))
                 ChangedGuids.Add(AssetDatabase.AssetPathToGUID(assetPath));
-
-            AddImageFolderChange(assetPath);
-        }
-
-        static void AddImageFolderChange(string assetPath)
-        {
-            if (!FrameVideoBaker.IsImageFile(assetPath))
-                return;
-
-            string folder = Path.GetDirectoryName(assetPath).Replace('\\', '/');
-            string folderGuid = AssetDatabase.AssetPathToGUID(folder);
-
-            if (!string.IsNullOrEmpty(folderGuid))
-                ChangedGuids.Add(folderGuid);
         }
 
         /// <summary>
@@ -174,10 +148,7 @@ namespace Brian.FrameVideo
             if (!stream.Exists)
                 return true;
 
-            // A folder's own write time changes when an image is added, removed or renamed, which the remaining images' times don't show.
             DateTime newestSource = DateTime.MinValue;
-            if (AssetDatabase.IsValidFolder(sourcePath))
-                newestSource = Directory.GetLastWriteTimeUtc(FrameVideoSources.PhysicalPath(sourcePath));
 
             for (int i = 0; i < sourceFiles.Count; i++)
             {

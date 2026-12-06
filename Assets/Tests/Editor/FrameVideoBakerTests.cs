@@ -34,13 +34,13 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
+        public void BakeFrames_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
         {
             // A 16x8 black frame (4x2 blocks) with white only in block 1 (x 4..7, bottom row) bakes to BC1 with that one block stored.
-            string image = WriteImage("frame_0.png", 16, 8, Black, 4, 0, 4, White);
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             string streamPath = Path.Combine(folder, "Opaque.fvstream");
 
-            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath);
 
             Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.DXT1, video.textureFormat);
@@ -52,13 +52,13 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
+        public void BakeFrames_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
         {
             // An 8x8 transparent frame with one opaque red block at the top right bakes to BC7 with only that block stored.
-            string image = WriteImage("frame_0.png", 8, 8, Transparent, 4, 4, 4, Red);
+            byte[] frame = Frame(8, 8, Transparent, 4, 4, 4, Red);
             string streamPath = Path.Combine(folder, "Alpha.fvstream");
 
-            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 8, 8, true, streamPath);
 
             Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.BC7, video.textureFormat);
@@ -83,14 +83,14 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
+        public void BakeFrames_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
         {
             // A 6x6 black frame with a white 2x2 square at its top-right corner pads to 8x8, crops with UV 6/8 x 6/8,
             // and reads back with the square where it was. The repeated edges fill block 3 with white, so only block 3 is stored.
-            string image = WriteImage("frame_0.png", 6, 6, Black, 4, 4, 2, White);
+            byte[] frame = Frame(6, 6, Black, 4, 4, 2, White);
             string streamPath = Path.Combine(folder, "Padded.fvstream");
 
-            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 6, 6, false, streamPath);
 
             Assert.AreEqual(FrameVideoBakeResult.Baked, result);
 
@@ -201,7 +201,12 @@ namespace Brian.FrameVideo.Tests
             return videoPath;
         }
 
-        string WriteImage(string fileName, int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
+        static byte[] Frame(int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
+        {
+            return TestFrameVideos.ToBytes(Pixels(width, height, fill, squareX, squareY, squareSize, squareColor));
+        }
+
+        static Color32[] Pixels(int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
         {
             Color32[] pixels = new Color32[width * height];
 
@@ -218,14 +223,7 @@ namespace Brian.FrameVideo.Tests
                 }
             }
 
-            Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false, false);
-            texture.SetPixels32(pixels);
-            texture.Apply();
-
-            string path = Path.Combine(folder, fileName);
-            File.WriteAllBytes(path, texture.EncodeToPNG());
-            Object.DestroyImmediate(texture);
-            return path;
+            return pixels;
         }
 
         static void AssertWhiteSquareOnBlack(Color32[] pixels, int rowLength, int width, int height, int squareX, int squareY, int squareSize)

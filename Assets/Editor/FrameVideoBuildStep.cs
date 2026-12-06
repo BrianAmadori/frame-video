@@ -59,7 +59,8 @@ namespace Brian.FrameVideo
                     FrameVideoStreams.SyncStreamId(video);
                     FrameVideoStreams.MoveStreamFromBesideAsset(video);
 
-                    if (FrameVideoStreams.IsMissingHere(video))
+                    bool canBake = FrameVideoStreams.IsMissingHere(video) && !FrameVideoStreams.BakesFromImageFolder(video);
+                    if (canBake)
                         FrameVideoStreams.BakeMissing(video);
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)

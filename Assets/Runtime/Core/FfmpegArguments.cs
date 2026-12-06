@@ -1,3 +1,4 @@
+using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -66,6 +67,63 @@ namespace Brian.FrameVideo
             arguments.Append(" -map 0:v:0");
             arguments.Append(" -vf fps=").Append(frameRate).Append(",scale=").Append(width).Append(':').Append(height).Append(",vflip");
             arguments.Append(" -f rawvideo -pix_fmt rgba -");
+            return arguments.ToString();
+        }
+
+        /// <summary>The ffmpeg filter that pads a picture's width and height up to even numbers, adding at the right and the bottom.</summary>
+        const string PadToEven = "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0";
+
+        /// <summary>
+        /// The color tags of an encoded video: BT.601 with limited range, the matrix ffmpeg assumes for an untagged video,
+        /// so a decoder that ignores the tags still turns it back into the same RGB.
+        /// </summary>
+        const string ColorTags = "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv";
+
+        /// <summary>The highest CRF H.264 takes, and the quality scale <see cref="EncodeImages"/> reads.</summary>
+        public const int MaxQuality = 51;
+
+        /// <summary>The highest CRF VP9 takes.</summary>
+        const int MaxVp9Quality = 63;
+
+        /// <summary>
+        /// Returns the ffmpeg arguments that encode a numbered image sequence into one video, and report progress on standard output.
+        /// An opaque sequence becomes H.264 in 4:2:0. A sequence with alpha becomes VP9 with alpha, which only a .webm holds.
+        /// An odd width or height grows by one transparent black column or row, since 4:2:0 needs even sizes.
+        /// </summary>
+        /// <param name="inputPattern">The images, numbered from 0 with six digits, such as C:/Temp/%06d.png.</param>
+        /// <param name="frameRate">The frame rate as ffmpeg reads it, such as 30 or 30000/1001.</param>
+        /// <param name="quality">The H.264 CRF, from 0 (lossless) to 51. VP9 gets the same point on its own 0 to 63 scale.</param>
+        /// <param name="hasAlpha">True to keep the images' alpha.</param>
+        /// <param name="outputPath">The video file to write: an .mp4 for opaque images, a .webm for images with alpha.</param>
+        /// <param name="rules">The command-line rules to quote the paths by.</param>
+        public static string EncodeImages(string inputPattern, string frameRate, int quality, bool hasAlpha, string outputPath, CommandLineRules rules)
+        {
+            StringBuilder arguments = new StringBuilder("-v error -nostdin -y -progress pipe:1 ");
+            arguments.Append("-framerate ").Append(frameRate).Append(" -start_number 0 -i ").Append(Quote(inputPattern, rules));
+
+            string pixelFormat = "yuv420p";
+            if (hasAlpha)
+                pixelFormat = "yuva420p";
+
+            string filters = $"{PadToEven},scale=out_color_matrix=bt601:out_range=tv,format={pixelFormat}";
+            arguments.Append(" -vf ").Append(Quote(filters, rules));
+
+            if (hasAlpha)
+            {
+                int vp9Quality = (int)Math.Round(quality * (double)MaxVp9Quality / MaxQuality);
+                arguments.Append(" -c:v libvpx-vp9 -crf ").Append(vp9Quality).Append(" -b:v 0 -row-mt 1 -auto-alt-ref 0");
+            }
+            else
+            {
+                arguments.Append(" -c:v libx264 -preset slow -crf ").Append(quality);
+            }
+
+            arguments.Append(' ').Append(ColorTags);
+
+            if (!hasAlpha)
+                arguments.Append(" -movflags +faststart");
+
+            arguments.Append(' ').Append(Quote(outputPath, rules));
             return arguments.ToString();
         }
 

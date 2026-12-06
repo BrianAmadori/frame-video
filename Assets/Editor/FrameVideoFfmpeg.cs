@@ -424,7 +424,14 @@ namespace Brian.FrameVideo
 
         static void DrawPreferences()
         {
-            EditorGUILayout.LabelField("ffmpeg bakes video sources into frame videos. Leave the path empty to use the install folder, then the PATH.", EditorStyles.wordWrappedLabel);
+            EditorGUI.BeginChangeCheck();
+            GUIContent qualityLabel = new GUIContent("Encode Quality (CRF)", "The H.264 CRF an image folder's encode starts at: lower is better quality and a larger file. 12 looks the same as the images for most effects.");
+            int quality = EditorGUILayout.IntSlider(qualityLabel, FrameVideoImageEncoder.preferredQuality, 0, FfmpegArguments.MaxQuality);
+            if (EditorGUI.EndChangeCheck())
+                FrameVideoImageEncoder.preferredQuality = quality;
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("ffmpeg encodes image folders and bakes videos into frame videos. Leave the path empty to use the install folder, then the PATH.", EditorStyles.wordWrappedLabel);
             EditorGUILayout.Space();
 
             using (new EditorGUILayout.HorizontalScope())

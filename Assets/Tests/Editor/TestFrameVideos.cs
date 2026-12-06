@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -17,23 +18,16 @@ namespace Brian.FrameVideo.Tests
         /// </summary>
         public static FrameVideo BakeBlack(string folder, string name, int frameCount, int width = 8, int height = 8)
         {
-            Texture2D image = new Texture2D(width, height, TextureFormat.RGBA32, false);
-            Color32[] pixels = new Color32[width * height];
-            for (int i = 0; i < pixels.Length; i++)
+            byte[] black = new byte[width * height * 4];
+            for (int i = 3; i < black.Length; i += 4)
             {
-                pixels[i] = new Color32(0, 0, 0, 255);
+                black[i] = 255;
             }
 
-            image.SetPixels32(pixels);
-            byte[] png = image.EncodeToPNG();
-            Object.DestroyImmediate(image);
-
-            List<string> imagePaths = new List<string>(frameCount);
+            List<byte[]> frames = new List<byte[]>(frameCount);
             for (int i = 0; i < frameCount; i++)
             {
-                string imagePath = Path.Combine(folder, $"{name}_{i}.png");
-                File.WriteAllBytes(imagePath, png);
-                imagePaths.Add(imagePath);
+                frames.Add(black);
             }
 
             FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
@@ -42,9 +36,55 @@ namespace Brian.FrameVideo.Tests
             video.streamId = name + "-id";
 
             string streamPath = Path.Combine(folder, name + ".fvstream");
-            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeImages(video, imagePaths, streamPath), $"{name} didn't bake");
+            Assert.AreEqual(FrameVideoBakeResult.Baked, Bake(video, frames, width, height, false, streamPath), $"{name} didn't bake");
             video.streamPathOverride = streamPath;
             return video;
+        }
+
+        /// <summary>
+        /// Bakes <paramref name="frames"/>, RGBA32 pixels with the bottom row first, at 10 fps into a stream file at <paramref name="streamPath"/>,
+        /// and writes the bake result into <paramref name="video"/>.
+        /// </summary>
+        public static FrameVideoBakeResult Bake(FrameVideo video, IReadOnlyList<byte[]> frames, int width, int height, bool hasAlpha, string streamPath)
+        {
+            FrameVideoBaker.FrameSettings settings = new FrameVideoBaker.FrameSettings
+            {
+                contentWidth = width,
+                contentHeight = height,
+                framesPerSecond = 10,
+                hasAlpha = hasAlpha,
+                blackThreshold = video.blackThreshold,
+            };
+
+            int next = 0;
+
+            int ReadFrame(byte[] buffer, Func<bool> isCanceled)
+            {
+                if (next == frames.Count)
+                    return 0;
+
+                Buffer.BlockCopy(frames[next], 0, buffer, 0, buffer.Length);
+                next++;
+                return buffer.Length;
+            }
+
+            return FrameVideoBaker.BakeFrames(video, settings, ReadFrame, "test-source-hash", streamPath, video.name, frames.Count);
+        }
+
+        /// <summary>Returns <paramref name="pixels"/> as RGBA32 bytes, in the same order.</summary>
+        public static byte[] ToBytes(Color32[] pixels)
+        {
+            byte[] bytes = new byte[pixels.Length * 4];
+
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                bytes[i * 4] = pixels[i].r;
+                bytes[i * 4 + 1] = pixels[i].g;
+                bytes[i * 4 + 2] = pixels[i].b;
+                bytes[i * 4 + 3] = pixels[i].a;
+            }
+
+            return bytes;
         }
     }
 }

@@ -24,8 +24,7 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// Bakes a frame video from its source into its stream file in Library/FrameVideos.
-    /// The source is a video file, which ffmpeg decodes, or a folder of images read in natural order.
+    /// Bakes a frame video from its source video file, which ffmpeg decodes, into its stream file in Library/FrameVideos.
     /// </summary>
     public static class FrameVideoBaker
     {
@@ -38,19 +37,24 @@ namespace Brian.FrameVideo
 
         const int MaxCachedSourceHashes = 32;
 
-        static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
-
         /// <summary>Source hashes by <see cref="SourceSignature"/>, so hashing the same unchanged files again reads nothing.</summary>
         static readonly Dictionary<string, string> SourceHashBySignature = new Dictionary<string, string>();
 
         /// <summary>
-        /// Bakes <paramref name="video"/> from the video file or image folder its <see cref="FrameVideo.sourceGuid"/> names,
+        /// Fills <paramref name="buffer"/> with the next frame's RGBA32 pixels, bottom row first, and returns the bytes read:
+        /// the whole buffer, 0 once there are no more frames, or -1 when <paramref name="isCanceled"/> returned true.
+        /// Throws <see cref="InvalidDataException"/> or <see cref="IOException"/> when the frames can't be read.
+        /// </summary>
+        internal delegate int FrameReader(byte[] buffer, Func<bool> isCanceled);
+
+        /// <summary>
+        /// Bakes <paramref name="video"/> from the video file its <see cref="FrameVideo.sourceGuid"/> names,
         /// replaces its stream file in Library/FrameVideos, and saves the asset.
         /// Shows a progress bar the user can cancel, and logs why a bake failed.
         /// </summary>
         /// <param name="video">The frame video to bake.</param>
         /// <param name="offersFfmpegInstall">
-        /// True to ask the user to install ffmpeg when a video file needs it and none is found.
+        /// True to ask the user to install ffmpeg when none is found.
         /// Pass false for a bake the user didn't ask for, such as one a source change starts.
         /// </param>
         public static FrameVideoBakeResult Bake(FrameVideo video, bool offersFfmpegInstall = true)
@@ -61,42 +65,41 @@ namespace Brian.FrameVideo
                 return FrameVideoBakeResult.Failed;
             }
 
+            string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
+
+            if (AssetDatabase.IsValidFolder(sourcePath))
+            {
+                Debug.LogError($"Frame video '{video.name}' can't bake: it bakes from video files now, and its source is the image folder {sourcePath}. "
+                               + "Click Encode Images to Video in its inspector.", video);
+                return FrameVideoBakeResult.Failed;
+            }
+
+            if (!FrameVideoSources.IsVideoFile(sourcePath))
+            {
+                Debug.LogError($"Frame video '{video.name}' can't bake: its source video file is missing.", video);
+                return FrameVideoBakeResult.Failed;
+            }
+
+            string ffmpegPath;
+            string ffprobePath;
+            bool hasFfmpeg;
+
+            if (offersFfmpegInstall)
+                hasFfmpeg = FrameVideoFfmpeg.FindOrOfferInstall(out ffmpegPath, out ffprobePath);
+            else
+                hasFfmpeg = FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _);
+
+            if (!hasFfmpeg)
+            {
+                Debug.LogError($"Frame video '{video.name}' can't bake its video: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.", video);
+                return FrameVideoBakeResult.Failed;
+            }
+
             FrameVideoStreams.SyncStreamId(video);
             string streamPath = video.streamPath;
             Directory.CreateDirectory(Path.GetDirectoryName(streamPath));
 
-            string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
-            FrameVideoBakeResult result;
-
-            if (AssetDatabase.IsValidFolder(sourcePath))
-            {
-                result = BakeImages(video, ListImages(sourcePath), streamPath);
-            }
-            else if (FrameVideoSources.IsVideoFile(sourcePath))
-            {
-                string ffmpegPath;
-                string ffprobePath;
-                bool hasFfmpeg;
-
-                if (offersFfmpegInstall)
-                    hasFfmpeg = FrameVideoFfmpeg.FindOrOfferInstall(out ffmpegPath, out ffprobePath);
-                else
-                    hasFfmpeg = FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _);
-
-                if (!hasFfmpeg)
-                {
-                    Debug.LogError($"Frame video '{video.name}' can't bake its video: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.", video);
-                    return FrameVideoBakeResult.Failed;
-                }
-
-                result = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), streamPath);
-            }
-            else
-            {
-                Debug.LogError($"Frame video '{video.name}' can't bake: its source, a video file or a folder of images, is missing.", video);
-                return FrameVideoBakeResult.Failed;
-            }
-
+            FrameVideoBakeResult result = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), streamPath);
             if (result != FrameVideoBakeResult.Baked)
                 return result;
 
@@ -109,166 +112,27 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the full paths of the files a frame video bakes from the source at <paramref name="sourcePath"/>:
-        /// the images of a folder in natural order, or the one video file. Returns null when the source is neither.
+        /// Returns the full paths of the files a frame video bakes from the source at <paramref name="sourcePath"/>: the one video file.
+        /// Returns null when the source isn't a video file.
         /// </summary>
         public static List<string> ListSourceFiles(string sourcePath)
         {
-            if (string.IsNullOrEmpty(sourcePath))
+            if (!FrameVideoSources.IsVideoFile(sourcePath))
                 return null;
 
-            if (AssetDatabase.IsValidFolder(sourcePath))
-                return ListImages(sourcePath);
-
-            if (FrameVideoSources.IsVideoFile(sourcePath))
-                return new List<string> { FrameVideoSources.PhysicalPath(sourcePath) };
-
-            return null;
-        }
-
-        /// <summary>
-        /// Lists the PNG and JPG files of <paramref name="folder"/>, in natural order, as full paths.
-        /// </summary>
-        public static List<string> ListImages(string folder)
-        {
-            List<string> images = new List<string>();
-            string fullFolder = FrameVideoSources.PhysicalPath(folder);
-
-            if (!Directory.Exists(fullFolder))
-                return images;
-
-            string[] files = Directory.GetFiles(fullFolder);
-
-            for (int i = 0; i < files.Length; i++)
-            {
-                if (IsImageFile(files[i]))
-                    images.Add(files[i]);
-            }
-
-            ImageSequenceOrder.Sort(images);
-            return images;
-        }
-
-        /// <summary>True when <paramref name="path"/> names a PNG or JPG file, the images a folder source bakes from.</summary>
-        public static bool IsImageFile(string path)
-        {
-            string extension = Path.GetExtension(path).ToLowerInvariant();
-            return Array.IndexOf(ImageExtensions, extension) >= 0;
-        }
-
-        /// <summary>
-        /// Bakes <paramref name="imagePaths"/>, one image per frame, into a stream file at <paramref name="streamPath"/>,
-        /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
-        /// Writes a temp file first and replaces the stream only when every frame is baked.
-        /// Doesn't save the asset, and logs why a bake failed.
-        /// </summary>
-        public static FrameVideoBakeResult BakeImages(FrameVideo video, IReadOnlyList<string> imagePaths, string streamPath)
-        {
-            if (imagePaths.Count == 0)
-            {
-                Debug.LogError($"Frame video '{video.name}' can't bake: its source folder holds no PNG or JPG images.", video);
-                return FrameVideoBakeResult.Failed;
-            }
-
-            if (video.frameRate <= 0)
-            {
-                Debug.LogError($"Frame video '{video.name}' can't bake: an image folder needs a frame rate above 0.", video);
-                return FrameVideoBakeResult.Failed;
-            }
-
-            string tempPath = streamPath + "~";
-            Texture2D decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
-
-            try
-            {
-                LoadImage(decoded, imagePaths[0], File.ReadAllBytes(imagePaths[0]));
-                FrameVideoSize.Fit(decoded.width, decoded.height, video.maxSize, out int contentWidth, out int contentHeight);
-
-                bool hasAlpha;
-                if (video.format == FrameVideoFormat.Auto)
-                {
-                    bool isChecked = TryFindAlpha(imagePaths, decoded, out hasAlpha);
-                    if (!isChecked)
-                        return FrameVideoBakeResult.Canceled;
-                }
-                else
-                {
-                    hasAlpha = video.format == FrameVideoFormat.BC7;
-                }
-
-                FrameEncoder encoder = new FrameEncoder(contentWidth, contentHeight, video.frameRate, hasAlpha, video.blackThreshold);
-                FrameVideoStreamHeader header = encoder.header;
-                header.frameCount = imagePaths.Count;
-
-                string sourceSignature = SourceSignature(imagePaths);
-                string sourceHash;
-
-                using (BakeHasher sourceHasher = new BakeHasher())
-                {
-                    using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, header);
-                        byte[] contentPixels = new byte[contentWidth * contentHeight * 4];
-
-                        for (int frame = 0; frame < imagePaths.Count; frame++)
-                        {
-                            string info = $"Frame {frame + 1} of {imagePaths.Count}";
-                            bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, info, BakeProgress(video, frame, imagePaths.Count));
-                            if (isCanceled)
-                                return FrameVideoBakeResult.Canceled;
-
-                            byte[] bytes = File.ReadAllBytes(imagePaths[frame]);
-                            AppendSourceFile(sourceHasher, imagePaths[frame], bytes);
-                            LoadImage(decoded, imagePaths[frame], bytes);
-
-                            Color32[] pixels = decoded.GetPixels32();
-                            bool needsResize = decoded.width != contentWidth || decoded.height != contentHeight;
-                            if (needsResize)
-                                pixels = Resize(pixels, decoded.width, decoded.height, contentWidth, contentHeight);
-
-                            CopyToBytes(pixels, contentPixels);
-                            encoder.Encode(contentPixels, writer);
-                        }
-
-                        writer.Finish();
-                    }
-
-                    sourceHash = sourceHasher.Finish();
-                }
-
-                ReplaceStream(tempPath, streamPath);
-                CacheSourceHash(sourceSignature, sourceHash);
-                ApplyResult(video, encoder, sourceHash);
-                return FrameVideoBakeResult.Baked;
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
-            {
-                Debug.LogError($"Frame video '{video.name}' failed to bake: {exception.Message}", video);
-                return FrameVideoBakeResult.Failed;
-            }
-            finally
-            {
-                EditorUtility.ClearProgressBar();
-                Object.DestroyImmediate(decoded);
-
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
-            }
+            return new List<string> { FrameVideoSources.PhysicalPath(sourcePath) };
         }
 
         /// <summary>
         /// Bakes the video file at <paramref name="videoPath"/> into a stream file at <paramref name="streamPath"/>,
         /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
-        /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size the settings ask for,
-        /// and the bake reads its raw frames one at a time.
+        /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size the settings ask for.
         /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate.
         /// Writes temp files first and replaces the stream only when every frame is baked.
         /// Doesn't save the asset, and logs why a bake failed.
         /// </summary>
         public static FrameVideoBakeResult BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath)
         {
-            string tempPath = streamPath + "~";
-            string frameDataPath = streamPath + ".frames~";
             string videoName = Path.GetFileName(videoPath);
 
             try
@@ -297,52 +161,121 @@ namespace Brian.FrameVideo
                     framesPerSecond = video.frameRate;
                 }
 
-                FrameEncoder encoder = new FrameEncoder(contentWidth, contentHeight, framesPerSecond, hasAlpha, video.blackThreshold);
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
                 string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
                 {
-                    using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    int ReadFrame(byte[] buffer, Func<bool> isCanceled)
                     {
-                        using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                        int read = ffmpeg.ReadFully(buffer, isCanceled);
+                        bool hasEnded = read >= 0 && read < buffer.Length;
+                        if (!hasEnded)
+                            return read;
+
+                        // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
+                        ffmpeg.CheckExitCode();
+                        if (read > 0)
+                            throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
+
+                        return 0;
+                    }
+
+                    FrameSettings settings = new FrameSettings
+                    {
+                        contentWidth = contentWidth,
+                        contentHeight = contentHeight,
+                        framesPerSecond = framesPerSecond,
+                        hasAlpha = hasAlpha,
+                        blackThreshold = video.blackThreshold,
+                    };
+
+                    return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
+            {
+                Debug.LogError($"Frame video '{video.name}' failed to bake {videoName}: {exception.Message}", video);
+                return FrameVideoBakeResult.Failed;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+        }
+
+        /// <summary>What the frames a bake reads look like, and how the bake treats them.</summary>
+        internal struct FrameSettings
+        {
+            /// <summary>The width of each frame <see cref="FrameReader"/> gives, in pixels.</summary>
+            public int contentWidth;
+
+            /// <summary>The height of each frame <see cref="FrameReader"/> gives, in pixels.</summary>
+            public int contentHeight;
+
+            /// <summary>The frames per second the frames play at.</summary>
+            public float framesPerSecond;
+
+            /// <summary>True to bake BC7 frames that keep alpha, false for opaque BC1 frames.</summary>
+            public bool hasAlpha;
+
+            /// <summary>The brightest channel value an opaque frame's empty blocks may hold.</summary>
+            public int blackThreshold;
+        }
+
+        /// <summary>
+        /// Bakes every frame <paramref name="readFrame"/> gives into a stream file at <paramref name="streamPath"/>,
+        /// and writes the bake result, with <paramref name="sourceHash"/>, into <paramref name="video"/>.
+        /// Writes temp files first and replaces the stream only when every frame is baked.
+        /// Shows a progress bar the user can cancel. Doesn't save the asset, and logs why a bake failed.
+        /// </summary>
+        /// <param name="video">The frame video that receives the bake result.</param>
+        /// <param name="settings">The frames' size, rate and format.</param>
+        /// <param name="readFrame">Gives the frames in order.</param>
+        /// <param name="sourceHash">The hash of the source the frames come from, for <see cref="CombineBakeHash"/>.</param>
+        /// <param name="streamPath">The stream file to write.</param>
+        /// <param name="sourceName">The source's name, for the progress bar.</param>
+        /// <param name="expectedFrameCount">About how many frames there are, for the progress bar, or 0 when unknown.</param>
+        internal static FrameVideoBakeResult BakeFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string sourceHash, string streamPath, string sourceName, int expectedFrameCount)
+        {
+            string tempPath = streamPath + "~";
+            string frameDataPath = streamPath + ".frames~";
+
+            try
+            {
+                FrameEncoder encoder = new FrameEncoder(settings);
+
+                using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, encoder.header);
+                        byte[] contentPixels = new byte[settings.contentWidth * settings.contentHeight * 4];
+
+                        int frame = 0;
+                        bool IsCanceled() => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, frame, expectedFrameCount), FrameProgress(frame, expectedFrameCount));
+
+                        while (true)
                         {
-                            FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, encoder.header);
-                            byte[] contentPixels = new byte[contentWidth * contentHeight * 4];
+                            frame = writer.framesWritten;
+                            if (IsCanceled())
+                                return FrameVideoBakeResult.Canceled;
 
-                            int frame = 0;
-                            bool IsCanceled() => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, VideoProgressInfo(videoName, frame, expectedFrameCount), VideoProgress(frame, expectedFrameCount));
+                            // The read also asks about Cancel while the source is slow to give the next frame.
+                            int read = readFrame(contentPixels, IsCanceled);
+                            if (read < 0)
+                                return FrameVideoBakeResult.Canceled;
 
-                            while (true)
-                            {
-                                frame = writer.framesWritten;
-                                if (IsCanceled())
-                                    return FrameVideoBakeResult.Canceled;
+                            if (read == 0)
+                                break;
 
-                                // The read also asks about Cancel while ffmpeg is slow to write the next frame.
-                                int read = ffmpeg.ReadFully(contentPixels, IsCanceled);
-                                if (read < 0)
-                                    return FrameVideoBakeResult.Canceled;
-
-                                if (read == 0)
-                                    break;
-
-                                if (read < contentPixels.Length)
-                                {
-                                    ffmpeg.CheckExitCode();
-                                    throw new InvalidDataException($"ffmpeg ended inside frame {frame} of {videoName}.");
-                                }
-
-                                encoder.Encode(contentPixels, writer);
-                            }
-
-                            ffmpeg.CheckExitCode();
-
-                            if (writer.framesWritten == 0)
-                                throw new InvalidDataException($"ffmpeg decoded no frames from {videoName}.");
-
-                            writer.Finish();
+                            encoder.Encode(contentPixels, writer);
                         }
+
+                        if (writer.framesWritten == 0)
+                            throw new InvalidDataException($"{sourceName} gave no frames.");
+
+                        writer.Finish();
                     }
                 }
 
@@ -352,7 +285,7 @@ namespace Brian.FrameVideo
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
             {
-                Debug.LogError($"Frame video '{video.name}' failed to bake {videoName}: {exception.Message}", video);
+                Debug.LogError($"Frame video '{video.name}' failed to bake {sourceName}: {exception.Message}", video);
                 return FrameVideoBakeResult.Failed;
             }
             finally
@@ -368,8 +301,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the hash of the source files' names and contents, in the given order: the images of a folder, or one video file.
-        /// Pass it to <see cref="CombineBakeHash"/>.
+        /// Returns the hash of the source files' names and contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
         /// Reads every file, unless the same files, with the same sizes and last write times, were hashed or baked before.
         /// </summary>
         public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles)
@@ -466,156 +398,21 @@ namespace Brian.FrameVideo
             SourceHashBySignature[signature] = hash;
         }
 
-        /// <summary>
-        /// Adds a source file's name, size and contents to <paramref name="hasher"/>, the same way <see cref="ComputeSourceHash"/> does.
-        /// </summary>
-        static void AppendSourceFile(BakeHasher hasher, string path, byte[] bytes)
-        {
-            hasher.Append($"{Path.GetFileName(path)} {bytes.Length}");
-            hasher.Append(bytes);
-        }
-
-        static float BakeProgress(FrameVideo video, int frame, int frameCount)
-        {
-            // With Auto format, the alpha check takes the first half of the progress bar.
-            float progress = (float)frame / frameCount;
-            if (video.format != FrameVideoFormat.Auto)
-                return progress;
-
-            return 0.5f + progress * 0.5f;
-        }
-
-        static string VideoProgressInfo(string videoName, int frame, int expectedFrameCount)
+        static string FrameProgressInfo(string sourceName, int frame, int expectedFrameCount)
         {
             if (expectedFrameCount <= 0)
-                return $"{videoName}: frame {frame + 1}";
+                return $"{sourceName}: frame {frame + 1}";
 
-            return $"{videoName}: frame {frame + 1} of about {expectedFrameCount}";
+            return $"{sourceName}: frame {frame + 1} of about {expectedFrameCount}";
         }
 
-        static float VideoProgress(int frame, int expectedFrameCount)
+        static float FrameProgress(int frame, int expectedFrameCount)
         {
-            // ffprobe's duration only estimates the frame count, so the bar stops short of full until ffmpeg ends.
+            // ffprobe's duration only estimates the frame count, so the bar stops short of full until the frames end.
             if (expectedFrameCount <= 0)
                 return 0;
 
             return Mathf.Min(0.99f, (float)frame / expectedFrameCount);
-        }
-
-        static bool TryFindAlpha(IReadOnlyList<string> imagePaths, Texture2D decoded, out bool hasAlpha)
-        {
-            hasAlpha = false;
-
-            for (int frame = 0; frame < imagePaths.Count; frame++)
-            {
-                string info = $"Checking alpha, frame {frame + 1} of {imagePaths.Count}";
-                bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, info, 0.5f * frame / imagePaths.Count);
-                if (isCanceled)
-                    return false;
-
-                LoadImage(decoded, imagePaths[frame], File.ReadAllBytes(imagePaths[frame]));
-
-                // LoadImage decodes an image without an alpha channel to RGB24.
-                if (decoded.format == TextureFormat.RGB24)
-                    continue;
-
-                Color32[] pixels = decoded.GetPixels32();
-
-                for (int i = 0; i < pixels.Length; i++)
-                {
-                    if (pixels[i].a < 255)
-                    {
-                        hasAlpha = true;
-                        return true;
-                    }
-                }
-            }
-
-            return true;
-        }
-
-        static void LoadImage(Texture2D decoded, string imagePath, byte[] bytes)
-        {
-            if (!decoded.LoadImage(bytes))
-                throw new InvalidDataException($"{imagePath} isn't a PNG or JPG image Unity can read.");
-        }
-
-        /// <summary>
-        /// Resizes an image by averaging the source pixels each target pixel covers.
-        /// </summary>
-        static Color32[] Resize(Color32[] source, int sourceWidth, int sourceHeight, int width, int height)
-        {
-            // Colors are weighted by alpha as well as coverage, so transparent pixels don't darken the edges of what they surround.
-            Color32[] target = new Color32[width * height];
-            float scaleX = (float)sourceWidth / width;
-            float scaleY = (float)sourceHeight / height;
-
-            for (int y = 0; y < height; y++)
-            {
-                float top = y * scaleY;
-                float bottom = top + scaleY;
-                int firstRow = Mathf.Clamp(Mathf.FloorToInt(top), 0, sourceHeight - 1);
-                int lastRow = Mathf.Clamp(Mathf.CeilToInt(bottom) - 1, 0, sourceHeight - 1);
-
-                for (int x = 0; x < width; x++)
-                {
-                    float left = x * scaleX;
-                    float right = left + scaleX;
-                    int firstColumn = Mathf.Clamp(Mathf.FloorToInt(left), 0, sourceWidth - 1);
-                    int lastColumn = Mathf.Clamp(Mathf.CeilToInt(right) - 1, 0, sourceWidth - 1);
-
-                    float red = 0;
-                    float green = 0;
-                    float blue = 0;
-                    float alpha = 0;
-                    float coverage = 0;
-
-                    for (int row = firstRow; row <= lastRow; row++)
-                    {
-                        float rowCoverage = Mathf.Min(bottom, row + 1) - Mathf.Max(top, row);
-
-                        for (int column = firstColumn; column <= lastColumn; column++)
-                        {
-                            float weight = rowCoverage * (Mathf.Min(right, column + 1) - Mathf.Max(left, column));
-                            Color32 pixel = source[row * sourceWidth + column];
-                            float alphaWeight = weight * pixel.a;
-
-                            red += pixel.r * alphaWeight;
-                            green += pixel.g * alphaWeight;
-                            blue += pixel.b * alphaWeight;
-                            alpha += alphaWeight;
-                            coverage += weight;
-                        }
-                    }
-
-                    Color32 averaged = new Color32(0, 0, 0, 0);
-                    if (alpha > 0)
-                    {
-                        averaged.r = (byte)Mathf.RoundToInt(red / alpha);
-                        averaged.g = (byte)Mathf.RoundToInt(green / alpha);
-                        averaged.b = (byte)Mathf.RoundToInt(blue / alpha);
-                        averaged.a = (byte)Mathf.RoundToInt(alpha / coverage);
-                    }
-
-                    target[y * width + x] = averaged;
-                }
-            }
-
-            return target;
-        }
-
-        static void CopyToBytes(Color32[] pixels, byte[] rgba32)
-        {
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                Color32 pixel = pixels[i];
-                int target = i * 4;
-
-                rgba32[target] = pixel.r;
-                rgba32[target + 1] = pixel.g;
-                rgba32[target + 2] = pixel.b;
-                rgba32[target + 3] = pixel.a;
-            }
         }
 
         /// <summary>
@@ -721,7 +518,7 @@ namespace Brian.FrameVideo
         /// </summary>
         sealed class FrameEncoder
         {
-            /// <summary>The stream header every frame shares. The frame count is left for the caller or the writer to fill.</summary>
+            /// <summary>The stream header every frame shares. The frame count is left for the writer to fill.</summary>
             public readonly FrameVideoStreamHeader header;
 
             /// <summary>The compressed format of the frames: BC7 for a video with alpha, BC1 otherwise.</summary>
@@ -732,10 +529,10 @@ namespace Brian.FrameVideo
             readonly byte[] paddedPixels;
             readonly bool[] storedBlocks;
 
-            public FrameEncoder(int contentWidth, int contentHeight, float framesPerSecond, bool hasAlpha, int blackThreshold)
+            public FrameEncoder(FrameSettings settings)
             {
-                this.hasAlpha = hasAlpha;
-                this.blackThreshold = blackThreshold;
+                hasAlpha = settings.hasAlpha;
+                blackThreshold = settings.blackThreshold;
 
                 textureFormat = TextureFormat.DXT1;
                 int blockSize = Bc1BlockSize;
@@ -747,11 +544,11 @@ namespace Brian.FrameVideo
 
                 header = new FrameVideoStreamHeader
                 {
-                    width = FrameVideoPadding.PadToBlock(contentWidth),
-                    height = FrameVideoPadding.PadToBlock(contentHeight),
-                    contentWidth = contentWidth,
-                    contentHeight = contentHeight,
-                    framesPerSecond = framesPerSecond,
+                    width = FrameVideoPadding.PadToBlock(settings.contentWidth),
+                    height = FrameVideoPadding.PadToBlock(settings.contentHeight),
+                    contentWidth = settings.contentWidth,
+                    contentHeight = settings.contentHeight,
+                    framesPerSecond = settings.framesPerSecond,
                     textureFormat = (int)textureFormat,
                     blockSize = blockSize,
                     emptyBlock = CompressEmptyBlock(textureFormat, hasAlpha, blockSize),

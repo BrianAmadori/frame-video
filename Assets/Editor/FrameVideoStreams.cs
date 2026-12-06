@@ -15,6 +15,9 @@ namespace Brian.FrameVideo
     {
         const string SweepCanceledKey = "Brian.FrameVideo.SweepCanceled";
 
+        /// <summary>The stream IDs of the image-folder frame videos the sweep warned about, so each warning shows once per script reload.</summary>
+        static readonly HashSet<string> WarnedImageFolderSources = new HashSet<string>();
+
         /// <summary>
         /// The bake <see cref="Sweep"/> runs for a frame video whose stream is missing. Tests replace it to count the bakes it asks for.
         /// </summary>
@@ -128,7 +131,12 @@ namespace Brian.FrameVideo
                 if (!string.IsNullOrEmpty(video.streamId))
                     streamIds.Add(video.streamId);
 
-                if (IsMissingHere(video))
+                if (!IsMissingHere(video))
+                    continue;
+
+                if (BakesFromImageFolder(video))
+                    WarnImageFolderSourceOnce(video);
+                else
                     toBake.Add(video);
             }
 
@@ -149,6 +157,27 @@ namespace Brian.FrameVideo
 
             DeleteOrphans(streamFolder, streamIds);
             return toBake;
+        }
+
+        /// <summary>
+        /// True when <paramref name="video"/>'s source is a folder of images, as an older version of the package baked from.
+        /// The bake reads only video files now, so the folder needs encoding first: Encode Images to Video in the frame video's inspector.
+        /// </summary>
+        public static bool BakesFromImageFolder(FrameVideo video)
+        {
+            if (string.IsNullOrEmpty(video.sourceGuid))
+                return false;
+
+            return AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+        }
+
+        static void WarnImageFolderSourceOnce(FrameVideo video)
+        {
+            if (!WarnedImageFolderSources.Add(video.streamId))
+                return;
+
+            Debug.LogWarning($"Frame video '{video.name}' isn't baked on this machine and can't bake: its source is an image folder, "
+                             + "and the bake reads only video files. Click Encode Images to Video in its inspector.", video);
         }
 
         /// <summary>

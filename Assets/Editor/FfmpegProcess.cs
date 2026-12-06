@@ -106,6 +106,46 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Reads the progress lines an ffmpeg run started with -progress pipe:1 writes, until the run ends,
+        /// then throws <see cref="InvalidDataException"/> when it failed. Returns false when <paramref name="isCanceled"/> returned true.
+        /// It calls <paramref name="isCanceled"/> with the number of frames ffmpeg reported done, after each line and about every 100 ms.
+        /// Throws <see cref="IOException"/> when no line arrives for <see cref="QuietTimeout"/>.
+        /// </summary>
+        public bool ReadProgressToEnd(Func<int, bool> isCanceled)
+        {
+            StreamReader reader = process.StandardOutput;
+            int framesDone = 0;
+
+            while (true)
+            {
+                Task<string> pending = reader.ReadLineAsync();
+                Stopwatch quiet = Stopwatch.StartNew();
+
+                while (Task.WaitAny(new Task[] { pending }, CancelCheckInterval) < 0)
+                {
+                    if (isCanceled(framesDone))
+                        return false;
+
+                    if (quiet.Elapsed > QuietTimeout)
+                        throw new IOException($"{executableName} reported nothing for {QuietTimeout.TotalSeconds:0} seconds, so it was stopped. {errors}");
+                }
+
+                string line = pending.GetAwaiter().GetResult();
+                if (line == null)
+                    break;
+
+                const string FramePrefix = "frame=";
+                bool isFrameLine = line.StartsWith(FramePrefix, StringComparison.Ordinal)
+                                   && int.TryParse(line.Substring(FramePrefix.Length), out framesDone);
+                if (isFrameLine && isCanceled(framesDone))
+                    return false;
+            }
+
+            CheckExitCode();
+            return true;
+        }
+
+        /// <summary>
         /// Waits for the process to exit, once its output is read to the end, and returns its exit code.
         /// Every line of standard error is in <see cref="errors"/> afterwards.
         /// Throws <see cref="IOException"/> when it doesn't exit within <see cref="QuietTimeout"/>.
