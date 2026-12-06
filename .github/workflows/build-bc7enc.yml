@@ -1,0 +1,157 @@
+name: Build bc7enc_rdo
+
+# Builds bc7enc_rdo, which the bake runs to compress frames on every CPU core, from a pinned upstream commit,
+# for every platform the editor runs on. Each build compresses a test chunk through the core tests, and the
+# builds go up as the release bc7enc-<commit>. FrameVideoBc7enc pins that release's SHA-256s.
+#
+# To update: change BC7ENC_COMMIT, run this workflow, then copy the printed SHA-256s and sizes into
+# Assets/Editor/FrameVideoBc7enc.cs along with the new commit. A release that already exists is never replaced,
+# so the pinned hashes stay valid.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-bc7enc.yml
+
+env:
+  BC7ENC_COMMIT: b9438627eef73a1157e84201b6fa6eb2ffd6d9f0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2022
+          - platform: macos-arm64
+            runner: macos-14
+          - platform: macos-x64
+            runner: macos-15-intel
+          # The oldest Ubuntu runner, so the build runs on older Linux systems too.
+          - platform: linux-x64
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: richgel999/bc7enc_rdo
+          ref: ${{ env.BC7ENC_COMMIT }}
+          path: bc7enc_rdo
+
+      # Apple's clang has no -fopenmp. It takes OpenMP through the preprocessor, linked from a static libomp,
+      # so the binary uses every core and needs no Homebrew at run time.
+      - name: Use a static OpenMP runtime (macOS)
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          brew install libomp
+          LIBOMP="$(brew --prefix libomp)"
+          sed -i '' "s|-fopenmp|-Xpreprocessor -fopenmp -I$LIBOMP/include|g" bc7enc_rdo/CMakeLists.txt
+          echo "BC7ENC_LINK_FLAGS=$LIBOMP/lib/libomp.a" >> "$GITHUB_ENV"
+
+      - name: Link the C++ runtime statically (Linux)
+        if: matrix.platform == 'linux-x64'
+        run: echo "BC7ENC_LINK_FLAGS=-static-libgcc -static-libstdc++" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: |
+          cmake -S bc7enc_rdo -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="${BC7ENC_LINK_FLAGS:-}"
+          cmake --build build --config Release --parallel
+
+      - name: Gather the files
+        shell: bash
+        run: |
+          mkdir package
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            cp build/Release/bc7enc.exe package/
+            # The OpenMP runtime ships beside the tool, so it runs without the Visual C++ redistributable.
+            VCOMP="$(find "/c/Program Files/Microsoft Visual Studio/2022" -path "*Redist/MSVC/*/x64/Microsoft.VC14*.OpenMP/vcomp140.dll" | head -1)"
+            test -n "$VCOMP"
+            cp "$VCOMP" package/
+          else
+            cp build/bc7enc package/
+          fi
+          cp bc7enc_rdo/LICENSE package/LICENSE.txt
+          ls -l package
+
+      - name: Check the runtime dependencies
+        shell: bash
+        run: |
+          case "${{ matrix.platform }}" in
+            macos-*)
+              otool -L package/bc7enc
+              ! otool -L package/bc7enc | grep -q libomp
+              ;;
+            linux-x64)
+              ldd package/bc7enc
+              ! ldd package/bc7enc | grep -q -E "libstdc\+\+|libgcc_s"
+              ;;
+          esac
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      # The core test packs a chunk, writes it as a PNG, compresses it with this build, reads the DDS back and decodes it.
+      - name: Compress a test chunk with this build
+        shell: bash
+        run: |
+          EXECUTABLE="$PWD/package/bc7enc"
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then EXECUTABLE="$PWD/package/bc7enc.exe"; fi
+          export FRAMEVIDEO_BC7ENC="$EXECUTABLE"
+          dotnet test dotnet/Core.Tests/FrameVideo.Core.Tests.csproj --configuration Release \
+            --filter "FullyQualifiedName~Bc7enc_CompressesAChunkWithItsBlockRowsInOrder" \
+            --logger "console;verbosity=detailed" | tee test-output.txt
+          grep -q "bc7enc compressed the test chunk" test-output.txt
+
+      - name: Zip
+        shell: bash
+        run: |
+          cd package
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            7z a -tzip "../bc7enc-${{ matrix.platform }}.zip" .
+          else
+            zip -X -r "../bc7enc-${{ matrix.platform }}.zip" .
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bc7enc-${{ matrix.platform }}
+          path: bc7enc-${{ matrix.platform }}.zip
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish the release, unless it exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="bc7enc-$BC7ENC_COMMIT"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "The release $TAG exists and keeps its files, so its pinned hashes stay valid."
+          else
+            NOTES="bc7enc_rdo by Rich Geldreich (MIT or public domain, see LICENSE.txt in each zip), built from https://github.com/richgel999/bc7enc_rdo/commit/$BC7ENC_COMMIT by this repository's build-bc7enc workflow. Frame Video's editor tool downloads these to compress baked frames. LodePNG, inside bc7enc_rdo, is under the zlib license."
+            gh release create "$TAG" artifacts/*.zip --target "$GITHUB_SHA" --title "bc7enc_rdo $BC7ENC_COMMIT" --notes "$NOTES"
+          fi
+
+          echo "Pins for FrameVideoBc7enc (the release's files):"
+          mkdir released
+          gh release download "$TAG" --dir released
+          for file in released/*.zip; do
+            echo "$(basename "$file") sha256=$(sha256sum "$file" | cut -d' ' -f1) size=$(stat -c %s "$file")"
+          done
