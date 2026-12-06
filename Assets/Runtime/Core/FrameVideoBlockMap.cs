@@ -118,14 +118,14 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Turns per-block stored flags into the block map's run lengths, starting with an empty run.
         /// </summary>
-        public static void GetRuns(IReadOnlyList<bool> storedBlocks, List<int> runs)
+        public static void GetRuns(bool[] storedBlocks, List<int> runs)
         {
             runs.Clear();
 
             bool runIsStored = false;
             int runLength = 0;
 
-            for (int i = 0; i < storedBlocks.Count; i++)
+            for (int i = 0; i < storedBlocks.Length; i++)
             {
                 if (storedBlocks[i] == runIsStored)
                 {
@@ -144,9 +144,14 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Writes the block map for <paramref name="storedBlocks"/> to <paramref name="output"/> and returns its size in bytes.
         /// </summary>
-        public static int Write(IReadOnlyList<bool> storedBlocks, Stream output)
+        /// <param name="storedBlocks">One flag per block, true for a stored block.</param>
+        /// <param name="output">The stream the block map goes to.</param>
+        /// <param name="runs">A list to build the runs in, so a caller that writes many frames can reuse one. Null makes a new one.</param>
+        public static int Write(bool[] storedBlocks, Stream output, List<int> runs = null)
         {
-            List<int> runs = new List<int>();
+            if (runs == null)
+                runs = new List<int>();
+
             GetRuns(storedBlocks, runs);
 
             int byteCount = 0;

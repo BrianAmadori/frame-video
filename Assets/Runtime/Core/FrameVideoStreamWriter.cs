@@ -9,7 +9,7 @@ namespace Brian.FrameVideo
     /// Writes a frame video stream file, one frame at a time. <see cref="FrameVideoStreamFormat"/> describes the layout and reads it.
     /// </summary>
     /// <remarks>
-    /// Create the writer, call <see cref="WriteFrame(IReadOnlyList{bool}, byte[], int)"/> once per frame in order, then call <see cref="Finish"/>.
+    /// Create the writer, call <see cref="WriteFrame(bool[], byte[], int)"/> once per frame in order, then call <see cref="Finish"/>.
     /// When the frame count is known up front, the frames go straight into the stream file, which must be seekable,
     /// because <see cref="Finish"/> goes back to fill in the frame table.
     /// When the frame count is known only at the end, as with a video ffmpeg decodes, the frames go into a separate frame data stream,
@@ -25,6 +25,7 @@ namespace Brian.FrameVideo
         readonly long frameDataBase;
         readonly List<long> frameOffsets = new List<long>();
         readonly List<int> frameSizes = new List<int>();
+        readonly List<int> runs = new List<int>();
 
         /// <summary>
         /// Starts a stream file of <see cref="FrameVideoStreamHeader.frameCount"/> frames on <paramref name="stream"/>.
@@ -86,7 +87,7 @@ namespace Brian.FrameVideo
         /// <param name="storedBlocks">One flag per block, true for a stored block.</param>
         /// <param name="storedBlockData">Holds the compressed stored blocks, in block order and back to back, one per true flag.</param>
         /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
-        public void WriteFrame(IReadOnlyList<bool> storedBlocks, byte[] storedBlockData, int offset)
+        public void WriteFrame(bool[] storedBlocks, byte[] storedBlockData, int offset)
         {
             int blockCount = header.blockCount;
 
@@ -94,8 +95,8 @@ namespace Brian.FrameVideo
             if (isTooManyFrames)
                 throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, and all of them are written.");
 
-            if (storedBlocks.Count != blockCount)
-                throw new ArgumentException($"A frame has {blockCount} blocks, but got {storedBlocks.Count} flags.", nameof(storedBlocks));
+            if (storedBlocks.Length != blockCount)
+                throw new ArgumentException($"A frame has {blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
 
             int storedCount = 0;
             for (int i = 0; i < blockCount; i++)
@@ -109,7 +110,7 @@ namespace Brian.FrameVideo
                 throw new ArgumentException($"The frame stores {storedCount} blocks, {storedBytes} bytes, past the end of the block data.", nameof(storedBlockData));
 
             long frameStart = frameData.Position;
-            int size = FrameVideoBlockMap.Write(storedBlocks, frameData);
+            int size = FrameVideoBlockMap.Write(storedBlocks, frameData, runs);
             frameData.Write(storedBlockData, offset, storedBytes);
             size += storedBytes;
 

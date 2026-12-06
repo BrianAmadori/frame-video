@@ -45,6 +45,9 @@ namespace Brian.FrameVideo
         /// <summary>The chunk buffers that exist at most: the one being packed, and two that wait for the main thread to compress them.</summary>
         const int MaxChunkBuffers = 3;
 
+        /// <summary>The buffers of compressed blocks: the one being filled, and two that wait for the writer to cut them into frames.</summary>
+        const int CompressedChunkBuffers = 3;
+
         const int MaxCachedSourceHashes = 32;
 
         /// <summary>Source hashes by <see cref="SourceSignature"/>, so hashing the same unchanged files again reads nothing.</summary>
@@ -265,7 +268,6 @@ namespace Brian.FrameVideo
             string frameDataPath = streamPath + ".frames~";
             Stopwatch total = Stopwatch.StartNew();
             Stopwatch compressTime = new Stopwatch();
-            Stopwatch writeTime = new Stopwatch();
 
             TextureFormat textureFormat = TextureFormat.DXT1;
             int blockSize = Bc1BlockSize;
@@ -291,89 +293,84 @@ namespace Brian.FrameVideo
             {
                 using (FrameProducer producer = new FrameProducer(settings, header, readFrame))
                 {
-                    using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(textureFormat, blockSize))
                     {
-                        using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                        using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                         {
-                            FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, header);
-                            FrameVideoBlockSlicer slicer = new FrameVideoBlockSlicer(blockSize);
-
-                            void WriteReadyFrames()
+                            using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
                             {
-                                writeTime.Start();
-                                while (slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset))
+                                FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header);
+
+                                using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleFlags, sourceName))
                                 {
-                                    writer.WriteFrame(storedBlocks, blockData, offset);
+                                    if (settings.decodesInBackground)
+                                    {
+                                        producer.StartThread();
+                                        writer.StartThread();
+                                    }
+
+                                    bool hasEnded = false;
+                                    while (!hasEnded)
+                                    {
+                                        int framesProduced = producer.framesProduced;
+                                        bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, framesProduced, expectedFrameCount), FrameProgress(framesProduced, expectedFrameCount));
+                                        if (isCanceled)
+                                            return FrameVideoBakeResult.Canceled;
+
+                                        writer.ThrowIfFailed();
+
+                                        FrameProducer.Item item = producer.TakeNext();
+                                        if (item == null)
+                                            continue;
+
+                                        switch (item.kind)
+                                        {
+                                            case FrameProducer.ItemKind.Frame:
+                                                writer.AddFrame(item.storedBlocks, item.blockCount);
+                                                break;
+
+                                            case FrameProducer.ItemKind.Chunk:
+                                                byte[] blocks = writer.TakeBlockBuffer();
+
+                                                compressTime.Start();
+                                                compressor.Compress(item.chunk, blocks);
+                                                compressTime.Stop();
+
+                                                producer.RecycleBuffer(item.chunk.pixels);
+                                                writer.AddChunk(blocks, item.chunk.blockCount);
+                                                break;
+
+                                            case FrameProducer.ItemKind.End:
+                                                hasEnded = true;
+                                                break;
+
+                                            case FrameProducer.ItemKind.Canceled:
+                                                return FrameVideoBakeResult.Canceled;
+
+                                            case FrameProducer.ItemKind.Failed:
+                                                ExceptionDispatchInfo.Capture(item.exception).Throw();
+                                                break;
+                                        }
+                                    }
+
+                                    writer.Finish();
+
+                                    string packThread = "";
+                                    string writeThread = "";
+                                    if (settings.decodesInBackground)
+                                    {
+                                        packThread = " on a background thread";
+                                        writeThread = " on another background thread";
+                                    }
+
+                                    int frameCount = streamWriter.framesWritten;
+                                    double seconds = total.Elapsed.TotalSeconds;
+                                    Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
+                                              + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{packThread}, "
+                                              + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
+                                              + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}.", video);
                                 }
-
-                                writeTime.Stop();
                             }
-
-                            if (settings.decodesInBackground)
-                                producer.StartThread();
-
-                            bool hasEnded = false;
-                            while (!hasEnded)
-                            {
-                                int framesProduced = producer.framesProduced;
-                                bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, framesProduced, expectedFrameCount), FrameProgress(framesProduced, expectedFrameCount));
-                                if (isCanceled)
-                                    return FrameVideoBakeResult.Canceled;
-
-                                FrameProducer.Item item = producer.TakeNext();
-                                if (item == null)
-                                    continue;
-
-                                switch (item.kind)
-                                {
-                                    case FrameProducer.ItemKind.Frame:
-                                        slicer.AddFrame(item.storedBlocks, item.blockCount);
-                                        WriteReadyFrames();
-                                        break;
-
-                                    case FrameProducer.ItemKind.Chunk:
-                                        compressTime.Start();
-                                        byte[] blocks = FrameVideoChunkCompressor.Compress(item.chunk, textureFormat, blockSize);
-                                        compressTime.Stop();
-
-                                        producer.RecycleBuffer(item.chunk.pixels);
-                                        slicer.AddCompressedChunk(blocks, 0, item.chunk.blockCount);
-                                        WriteReadyFrames();
-                                        break;
-
-                                    case FrameProducer.ItemKind.End:
-                                        hasEnded = true;
-                                        break;
-
-                                    case FrameProducer.ItemKind.Canceled:
-                                        return FrameVideoBakeResult.Canceled;
-
-                                    case FrameProducer.ItemKind.Failed:
-                                        ExceptionDispatchInfo.Capture(item.exception).Throw();
-                                        break;
-                                }
-                            }
-
-                            if (slicer.pendingFrameCount > 0)
-                                throw new InvalidDataException($"{slicer.pendingFrameCount} frames of {sourceName} didn't get all their compressed blocks back.");
-
-                            if (writer.framesWritten == 0)
-                                throw new InvalidDataException($"{sourceName} gave no frames.");
-
-                            writeTime.Start();
-                            writer.Finish();
-                            writeTime.Stop();
-
-                            string readThread = "";
-                            if (settings.decodesInBackground)
-                                readThread = " on a background thread";
-
-                            int frameCount = writer.framesWritten;
-                            double seconds = total.Elapsed.TotalSeconds;
-                            Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
-                                      + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{readThread}, "
-                                      + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
-                                      + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s, write {writeTime.Elapsed.TotalSeconds:0.0} s.", video);
                         }
                     }
                 }
@@ -633,6 +630,7 @@ namespace Brian.FrameVideo
             readonly byte[] paddedPixels;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBuffers = new BlockingCollection<byte[]>();
+            readonly BlockingCollection<bool[]> freeFlags = new BlockingCollection<bool[]>();
             readonly CancellationTokenSource cancel = new CancellationTokenSource();
             Thread thread;
             int createdBuffers;
@@ -691,6 +689,12 @@ namespace Brian.FrameVideo
                 freeBuffers.Add(buffer);
             }
 
+            /// <summary>Gives back a frame's block flags once the frame is written, for a later frame to reuse. Safe from any thread.</summary>
+            public void RecycleFlags(bool[] storedBlocks)
+            {
+                freeFlags.Add(storedBlocks);
+            }
+
             public void Dispose()
             {
                 cancel.Cancel();
@@ -746,8 +750,10 @@ namespace Brian.FrameVideo
                     return false;
                 }
 
-                // Each frame gets its own flags, which the slicer keeps until the frame is written.
-                bool[] storedBlocks = new bool[header.blockCount];
+                // Each frame gets its own flags, which the writer keeps until the frame is written, then gives back.
+                if (!freeFlags.TryTake(out bool[] storedBlocks))
+                    storedBlocks = new bool[header.blockCount];
+
                 Pad(contentPixels, header.contentWidth, header.contentHeight, header.width, header.height, settings.hasAlpha, paddedPixels);
                 FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, settings.hasAlpha, settings.blackThreshold, storedBlocks);
                 FrameVideoPackedFrame packed = packer.AddFrame(paddedPixels, header.width, header.height, storedBlocks, AddChunk);
@@ -792,6 +798,213 @@ namespace Brian.FrameVideo
                 {
                     bufferWaitTime.Stop();
                     packTime.Start();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Cuts the compressed chunks back into frames and writes each frame once all its blocks are back, in frame order.
+        /// It runs on a background thread once started, or inline in each call. It touches no Unity object.
+        /// </summary>
+        sealed class FrameWriter : IDisposable
+        {
+            enum ItemKind
+            {
+                Frame,
+                Chunk,
+                End,
+            }
+
+            struct Item
+            {
+                public ItemKind kind;
+                public bool[] storedBlocks;
+                public int blockCount;
+                public byte[] blocks;
+            }
+
+            /// <summary>Time spent cutting chunks into frames and writing them.</summary>
+            public readonly Stopwatch writeTime = new Stopwatch();
+
+            readonly FrameVideoStreamWriter streamWriter;
+            readonly FrameVideoBlockSlicer slicer;
+            readonly Action<bool[]> recycleFlags;
+            readonly string sourceName;
+            readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
+            readonly BlockingCollection<byte[]> freeBlockBuffers = new BlockingCollection<byte[]>();
+            Thread thread;
+            volatile Exception failure;
+            volatile bool isStopping;
+
+            /// <param name="streamWriter">The stream the frames go to.</param>
+            /// <param name="blockSize">The size of one compressed block: 8 for BC1, 16 for BC7.</param>
+            /// <param name="chunkBlockBytes">The size of one chunk's compressed blocks, for <see cref="TakeBlockBuffer"/>.</param>
+            /// <param name="recycleFlags">Receives each frame's block flags once the frame is written.</param>
+            /// <param name="sourceName">The source's name, for errors.</param>
+            public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<bool[]> recycleFlags, string sourceName)
+            {
+                this.streamWriter = streamWriter;
+                this.recycleFlags = recycleFlags;
+                this.sourceName = sourceName;
+                slicer = new FrameVideoBlockSlicer(blockSize);
+
+                for (int i = 0; i < CompressedChunkBuffers; i++)
+                {
+                    freeBlockBuffers.Add(new byte[chunkBlockBytes]);
+                }
+            }
+
+            /// <summary>Starts cutting and writing on a background thread, behind the main thread.</summary>
+            public void StartThread()
+            {
+                thread = new Thread(() =>
+                {
+                    foreach (Item item in items.GetConsumingEnumerable())
+                    {
+                        // After a failure or a stop, chunk buffers still go back, so the main thread never waits for one forever.
+                        bool isSkipped = failure != null || isStopping;
+                        if (isSkipped)
+                        {
+                            if (item.kind == ItemKind.Chunk)
+                                freeBlockBuffers.Add(item.blocks);
+
+                            continue;
+                        }
+
+                        try
+                        {
+                            Handle(item);
+                        }
+                        catch (Exception exception)
+                        {
+                            failure = exception;
+                        }
+                    }
+                })
+                {
+                    IsBackground = true,
+                    Name = "Frame Video write",
+                };
+
+                thread.Start();
+            }
+
+            /// <summary>
+            /// Returns a buffer for one chunk's compressed blocks, to fill and pass to <see cref="AddChunk"/>.
+            /// Waits while the writer still cuts every buffer's chunk.
+            /// </summary>
+            public byte[] TakeBlockBuffer()
+            {
+                return freeBlockBuffers.Take();
+            }
+
+            /// <summary>Adds the next frame's block flags, and how many of its blocks are stored.</summary>
+            public void AddFrame(bool[] storedBlocks, int blockCount)
+            {
+                Add(new Item { kind = ItemKind.Frame, storedBlocks = storedBlocks, blockCount = blockCount });
+            }
+
+            /// <summary>Adds the next chunk's compressed blocks, in a buffer from <see cref="TakeBlockBuffer"/>, which goes back once cut.</summary>
+            public void AddChunk(byte[] blocks, int blockCount)
+            {
+                Add(new Item { kind = ItemKind.Chunk, blocks = blocks, blockCount = blockCount });
+            }
+
+            /// <summary>Throws what the background thread's writing threw, if anything.</summary>
+            public void ThrowIfFailed()
+            {
+                Exception thrown = failure;
+                if (thrown != null)
+                    ExceptionDispatchInfo.Capture(thrown).Throw();
+            }
+
+            /// <summary>
+            /// Writes the frames still waiting and finishes the stream. Throws <see cref="InvalidDataException"/> when a frame
+            /// didn't get all its blocks back or no frame came, and throws what writing threw.
+            /// </summary>
+            public void Finish()
+            {
+                Add(new Item { kind = ItemKind.End });
+
+                if (thread != null)
+                {
+                    items.CompleteAdding();
+                    thread.Join();
+                    thread = null;
+                }
+
+                ThrowIfFailed();
+            }
+
+            public void Dispose()
+            {
+                if (thread == null)
+                    return;
+
+                isStopping = true;
+                items.CompleteAdding();
+                thread.Join();
+            }
+
+            void Add(Item item)
+            {
+                if (thread == null)
+                    Handle(item);
+                else
+                    items.Add(item);
+            }
+
+            void Handle(Item item)
+            {
+                writeTime.Start();
+
+                try
+                {
+                    switch (item.kind)
+                    {
+                        case ItemKind.Frame:
+                            slicer.AddFrame(item.storedBlocks, item.blockCount);
+                            break;
+
+                        case ItemKind.Chunk:
+                            try
+                            {
+                                slicer.AddCompressedChunk(item.blocks, 0, item.blockCount);
+                            }
+                            finally
+                            {
+                                freeBlockBuffers.Add(item.blocks);
+                            }
+
+                            break;
+
+                        case ItemKind.End:
+                            WriteReadyFrames();
+
+                            if (slicer.pendingFrameCount > 0)
+                                throw new InvalidDataException($"{slicer.pendingFrameCount} frames of {sourceName} didn't get all their compressed blocks back.");
+
+                            if (streamWriter.framesWritten == 0)
+                                throw new InvalidDataException($"{sourceName} gave no frames.");
+
+                            streamWriter.Finish();
+                            return;
+                    }
+
+                    WriteReadyFrames();
+                }
+                finally
+                {
+                    writeTime.Stop();
+                }
+            }
+
+            void WriteReadyFrames()
+            {
+                while (slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset))
+                {
+                    streamWriter.WriteFrame(storedBlocks, blockData, offset);
+                    recycleFlags(storedBlocks);
                 }
             }
         }
