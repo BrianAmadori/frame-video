@@ -13,11 +13,12 @@ namespace Brian.FrameVideo
     /// where <see cref="FrameVideo.streamPath"/> looks in a build.
     /// </summary>
     /// <remarks>
-    /// First, the step bakes every frame video whose stream file isn't on this machine yet, as on a fresh build machine.
+    /// First, the step bakes every frame video whose latest bake has no stream file on this machine yet, as on a fresh build machine.
     /// The streams are then copied, named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
     /// Nothing is written into the project's Assets folder, so a failed build leaves nothing to clean up there.
-    /// A frame video that can't ship, such as an unbaked one or one whose bake failed, stops the build
+    /// A frame video that can't ship, such as an unbaked one or one whose bake failed with no stream to fall back on, stops the build
     /// through <see cref="FrameVideoBuildStepCheck"/>, which runs at the build's start, after this step.
+    /// A stream an older version of the package baked, with no bake record, still ships with a warning when its bake fails here.
     /// </remarks>
     class FrameVideoBuildStep : BuildPlayerProcessor
     {
@@ -47,8 +48,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> whose stream file isn't on this machine.
-        /// A bake that fails leaves the stream missing, which <see cref="Check"/> then reports.
+        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> that has no stream file of its latest bake on this machine.
+        /// A bake that fails or is canceled leaves the stream missing, which <see cref="Check"/> then judges.
         /// </summary>
         internal static void BakeMissingStreams(IReadOnlyList<FrameVideo> videos)
         {
@@ -200,7 +201,7 @@ namespace Brian.FrameVideo
                 if (!FrameVideoStreams.IsOlderStreamOfSameSize(video))
                     return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
 
-                UnityEngine.Debug.LogWarning($"Frame video '{video.name}' ships the stream an older version of the package baked, because baking it again failed. "
+                UnityEngine.Debug.LogWarning($"Frame video '{video.name}' ships the stream an older version of the package baked, because this machine couldn't bake it again. "
                                              + "It may hold an older bake of the same size. Bake it once this machine can.", video);
                 return null;
             }

@@ -229,7 +229,7 @@ namespace Brian.FrameVideo
                 return false;
 
             string path = video.streamPath;
-            bool isUnrecorded = path != null && File.Exists(path) && ReadBakeRecord(path, out string _) == null;
+            bool isUnrecorded = path != null && File.Exists(path) && !File.Exists(BakeRecordPathOf(path));
             if (!isUnrecorded)
                 return false;
 
