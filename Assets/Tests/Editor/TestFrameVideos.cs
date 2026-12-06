@@ -42,7 +42,7 @@ namespace Brian.FrameVideo.Tests
             video.streamId = name + "-id";
 
             string streamPath = Path.Combine(folder, name + ".fvstream");
-            Assert.IsTrue(FrameVideoBaker.BakeImages(video, imagePaths, streamPath), $"{name} didn't bake");
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeImages(video, imagePaths, streamPath), $"{name} didn't bake");
             video.streamPathOverride = streamPath;
             return video;
         }

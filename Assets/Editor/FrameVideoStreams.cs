@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEditor;
+using UnityEngine;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Keeps the editor's baked stream files in Library/FrameVideos in step with the project's frame videos:
+    /// each frame video's stream ID equals its asset GUID, every baked frame video has its stream on this machine,
+    /// and no stream is left that no frame video names.
+    /// </summary>
+    public static class FrameVideoStreams
+    {
+        const string SweepCanceledKey = "Brian.FrameVideo.SweepCanceled";
+
+        /// <summary>
+        /// The bake <see cref="Sweep"/> runs for a frame video whose stream is missing. Tests replace it to count the bakes it asks for.
+        /// </summary>
+        internal static Func<FrameVideo, FrameVideoBakeResult> BakeMissing = video => FrameVideoBaker.Bake(video, offersFfmpegInstall: false);
+
+        /// <summary>
+        /// True once the user canceled a sweep's bake in this editor session. Later sweeps then bake nothing on their own,
+        /// and each unbaked frame video's inspector offers its Bake button instead.
+        /// </summary>
+        public static bool isSweepCanceled
+        {
+            get => SessionState.GetBool(SweepCanceledKey, false);
+            set => SessionState.SetBool(SweepCanceledKey, value);
+        }
+
+        /// <summary>
+        /// True when <paramref name="video"/> was baked, on some machine, but its stream file isn't on this one, as after a clone or a pull.
+        /// </summary>
+        public static bool IsMissingHere(FrameVideo video)
+        {
+            if (!video.isBaked)
+                return false;
+
+            string path = video.streamPath;
+            return path == null || !File.Exists(path);
+        }
+
+        /// <summary>
+        /// Sets <paramref name="video"/>'s stream ID to its asset GUID and saves the asset, when they differ.
+        /// A stream already baked under the old ID is copied to the new name, so a duplicated frame video starts with the original's frames
+        /// and the original keeps its own. Returns true when the ID changed.
+        /// </summary>
+        public static bool SyncStreamId(FrameVideo video)
+        {
+            string assetStreamId = video.assetStreamId;
+            bool isInSync = assetStreamId == null || video.streamId == assetStreamId;
+            if (isInSync)
+                return false;
+
+            string oldPath = video.streamPath;
+            video.streamId = assetStreamId;
+            string newPath = video.streamPath;
+
+            bool canCopyOldStream = oldPath != null && File.Exists(oldPath) && !File.Exists(newPath);
+            if (canCopyOldStream)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(newPath));
+                File.Copy(oldPath, newPath);
+            }
+
+            EditorUtility.SetDirty(video);
+            AssetDatabase.SaveAssetIfDirty(video);
+            return true;
+        }
+
+        /// <summary>
+        /// Moves a stream file that an older version of the package baked beside the asset, &lt;Asset&gt;.fvstream, into Library/FrameVideos,
+        /// so a project that updates the package keeps its bakes. Returns true when it moved one.
+        /// </summary>
+        public static bool MoveStreamFromBesideAsset(FrameVideo video)
+        {
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            if (string.IsNullOrEmpty(assetPath))
+                return false;
+
+            string besideAssetPath = Path.ChangeExtension(assetPath, FrameVideoStreamFormat.FileExtension);
+            string besideFile = Path.GetFullPath(FileUtil.GetPhysicalPath(besideAssetPath));
+            if (!File.Exists(besideFile))
+                return false;
+
+            string libraryPath = video.streamPath;
+            if (!File.Exists(libraryPath))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(libraryPath));
+                File.Copy(besideFile, libraryPath);
+            }
+
+            AssetDatabase.DeleteAsset(besideAssetPath);
+            Debug.Log($"Frame video '{video.name}': moved its stream file from {besideAssetPath} into {FrameVideo.LibraryStreamFolder}.", video);
+            return true;
+        }
+
+        /// <summary>
+        /// Brings every frame video in <paramref name="videos"/> in step with this machine:
+        /// syncs each stream ID, moves streams baked beside their assets into Library, bakes each baked frame video whose stream is missing,
+        /// then deletes the streams in <paramref name="streamFolder"/> that no frame video names.
+        /// A canceled bake stops the sweep's bakes for the rest of the editor session.
+        /// </summary>
+        /// <param name="videos">Every frame video in the project. A stream no frame video in the list names is deleted.</param>
+        /// <param name="streamFolder">The folder of baked streams: the full path of Library/FrameVideos.</param>
+        /// <returns>The frame videos whose stream was missing, which it asked to bake.</returns>
+        public static List<FrameVideo> Sweep(IReadOnlyList<FrameVideo> videos, string streamFolder)
+        {
+            List<FrameVideo> toBake = new List<FrameVideo>();
+            HashSet<string> streamIds = new HashSet<string>();
+
+            for (int i = 0; i < videos.Count; i++)
+            {
+                FrameVideo video = videos[i];
+
+                try
+                {
+                    SyncStreamId(video);
+                    MoveStreamFromBesideAsset(video);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    Debug.LogException(exception, video);
+                }
+
+                if (!string.IsNullOrEmpty(video.streamId))
+                    streamIds.Add(video.streamId);
+
+                if (IsMissingHere(video))
+                    toBake.Add(video);
+            }
+
+            if (!isSweepCanceled)
+            {
+                for (int i = 0; i < toBake.Count; i++)
+                {
+                    Debug.Log($"Frame video '{toBake[i].name}' bakes: its stream file isn't on this machine yet.", toBake[i]);
+                    FrameVideoBakeResult result = BakeMissing(toBake[i]);
+
+                    if (result == FrameVideoBakeResult.Canceled)
+                    {
+                        isSweepCanceled = true;
+                        break;
+                    }
+                }
+            }
+
+            DeleteOrphans(streamFolder, streamIds);
+            return toBake;
+        }
+
+        /// <summary>
+        /// Deletes every .fvstream file in <paramref name="folder"/> whose name isn't one of <paramref name="streamIds"/>.
+        /// </summary>
+        public static void DeleteOrphans(string folder, ICollection<string> streamIds)
+        {
+            if (!Directory.Exists(folder))
+                return;
+
+            string[] files = Directory.GetFiles(folder, "*" + FrameVideoStreamFormat.FileExtension);
+
+            for (int i = 0; i < files.Length; i++)
+            {
+                string streamId = Path.GetFileNameWithoutExtension(files[i]);
+                if (streamIds.Contains(streamId))
+                    continue;
+
+                try
+                {
+                    File.Delete(files[i]);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    // A reader can hold the file open. The next sweep tries again.
+                    Debug.LogWarning($"Frame Video couldn't delete the unused stream file {files[i]}: {exception.Message}");
+                }
+            }
+        }
+    }
+}

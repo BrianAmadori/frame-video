@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -342,9 +341,9 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            if (!File.Exists(video.streamPath))
+            if (FrameVideoStreams.IsMissingHere(video))
             {
-                EditorGUILayout.HelpBox("Stale: the stream file beside the asset is missing.", MessageType.Warning);
+                EditorGUILayout.HelpBox("Not baked on this machine: its stream file isn't in Library/FrameVideos yet. Bake to make it.", MessageType.Warning);
                 return;
             }
 

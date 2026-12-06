@@ -24,6 +24,14 @@ Frame Video sits between the two:
 
 Changing the source or a bake setting bakes again automatically.
 
+## Where the frames live
+
+A frame video asset holds the bake settings and the bake result. The frames themselves go into a stream file, `Library/FrameVideos/<asset GUID>.fvstream`, which each machine bakes for itself, the way Unity imports textures into `Library`. Version control holds only the source video and the asset.
+
+- After the editor loads, and after each import, every baked frame video whose stream file isn't on this machine bakes, as on a fresh clone or after a pull. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button.
+- A copied frame video (Ctrl+D) gets its own stream, starting from a copy of the original's frames. Moving or renaming one keeps its stream. Deleting one deletes its stream, and stream files that no frame video names are deleted too.
+- A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own.
+
 ## Playing backward
 
 Every frame stands alone, so a frame video plays backward as cheaply as forward. A surface's *Speed* can be negative: playing then starts from the video's end and goes back to frame 0, where *Wrap* finishes or loops. The start on the last frame is set when playback starts, so a speed turned negative later plays back from where the video is: from frame 0, a Hold video finishes at once and holds frame 0. Reading ahead follows the direction frames are asked for, whoever asks: a Timeline clip, an Animator or code. The surface inspector's *Frames Read Late* counts the frames that showed late because they weren't read in time. A frame that can't be read at all doesn't count there: `OnError` reports it.
@@ -95,15 +103,15 @@ On an object with a renderer, the surface sets the frame on the material's *Text
 
 ## Builds
 
-A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. The build step copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. First, the build step bakes every frame video whose stream file isn't on this machine yet, so a fresh build machine needs ffmpeg. It then copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
 
 The build stops, with a list, when a frame video can't ship:
 
 - it isn't baked;
-- it has no stream ID, or shares one with another frame video;
-- its stream file is missing, can't be read, or doesn't match the asset's bake result. A Git LFS file that wasn't pulled looks like this.
+- it has no stream ID;
+- its stream file is missing because its bake failed, can't be read, or doesn't match the asset's bake result.
 
-The check reads only the stream files, so a build machine needs no ffmpeg. Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
+Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
 ## How the format works
 

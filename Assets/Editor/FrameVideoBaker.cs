@@ -10,8 +10,21 @@ using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo
 {
+    /// <summary>How a <see cref="FrameVideoBaker.Bake"/> ended.</summary>
+    public enum FrameVideoBakeResult
+    {
+        /// <summary>The stream file holds the new frames, and the asset its new bake result.</summary>
+        Baked,
+
+        /// <summary>The user canceled the bake. The old stream file and bake result stay.</summary>
+        Canceled,
+
+        /// <summary>The bake failed, and the console says why. The old stream file and bake result stay.</summary>
+        Failed,
+    }
+
     /// <summary>
-    /// Bakes a frame video from its source into the stream file beside the asset.
+    /// Bakes a frame video from its source into its stream file in Library/FrameVideos.
     /// The source is a video file, which ffmpeg decodes, or a folder of images read in natural order.
     /// </summary>
     public static class FrameVideoBaker
@@ -32,29 +45,32 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Bakes <paramref name="video"/> from the video file or image folder its <see cref="FrameVideo.sourceGuid"/> names,
-        /// replaces the stream file beside the asset, and saves the asset.
-        /// Shows a progress bar the user can cancel. Returns false when the bake is canceled or fails, and logs why it failed.
+        /// replaces its stream file in Library/FrameVideos, and saves the asset.
+        /// Shows a progress bar the user can cancel, and logs why a bake failed.
         /// </summary>
         /// <param name="video">The frame video to bake.</param>
         /// <param name="offersFfmpegInstall">
         /// True to ask the user to install ffmpeg when a video file needs it and none is found.
         /// Pass false for a bake the user didn't ask for, such as one a source change starts.
         /// </param>
-        public static bool Bake(FrameVideo video, bool offersFfmpegInstall = true)
+        public static FrameVideoBakeResult Bake(FrameVideo video, bool offersFfmpegInstall = true)
         {
-            string streamAssetPath = video.streamAssetPath;
-            if (streamAssetPath == null)
+            if (video.assetStreamId == null)
             {
                 Debug.LogError($"Frame video '{video.name}' can't bake: it isn't saved as an asset.", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
 
+            FrameVideoStreams.SyncStreamId(video);
+            string streamPath = video.streamPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(streamPath));
+
             string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
-            bool isBaked;
+            FrameVideoBakeResult result;
 
             if (AssetDatabase.IsValidFolder(sourcePath))
             {
-                isBaked = BakeImages(video, ListImages(sourcePath), video.streamPath);
+                result = BakeImages(video, ListImages(sourcePath), streamPath);
             }
             else if (FrameVideoSources.IsVideoFile(sourcePath))
             {
@@ -70,30 +86,26 @@ namespace Brian.FrameVideo
                 if (!hasFfmpeg)
                 {
                     Debug.LogError($"Frame video '{video.name}' can't bake its video: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.", video);
-                    return false;
+                    return FrameVideoBakeResult.Failed;
                 }
 
-                isBaked = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), video.streamPath);
+                result = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), streamPath);
             }
             else
             {
                 Debug.LogError($"Frame video '{video.name}' can't bake: its source, a video file or a folder of images, is missing.", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
 
-            if (!isBaked)
-                return false;
-
-            if (string.IsNullOrEmpty(video.streamId))
-                video.streamId = Guid.NewGuid().ToString("N");
+            if (result != FrameVideoBakeResult.Baked)
+                return result;
 
             EditorUtility.SetDirty(video);
             AssetDatabase.SaveAssetIfDirty(video);
-            AssetDatabase.ImportAsset(streamAssetPath);
 
             // An edit-mode surface shows the new frames on its next update.
             EditorApplication.QueuePlayerLoopUpdate();
-            return true;
+            return FrameVideoBakeResult.Baked;
         }
 
         /// <summary>
@@ -148,20 +160,20 @@ namespace Brian.FrameVideo
         /// Bakes <paramref name="imagePaths"/>, one image per frame, into a stream file at <paramref name="streamPath"/>,
         /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
         /// Writes a temp file first and replaces the stream only when every frame is baked.
-        /// Doesn't save the asset. Returns false when the bake is canceled or fails, and logs why it failed.
+        /// Doesn't save the asset, and logs why a bake failed.
         /// </summary>
-        public static bool BakeImages(FrameVideo video, IReadOnlyList<string> imagePaths, string streamPath)
+        public static FrameVideoBakeResult BakeImages(FrameVideo video, IReadOnlyList<string> imagePaths, string streamPath)
         {
             if (imagePaths.Count == 0)
             {
                 Debug.LogError($"Frame video '{video.name}' can't bake: its source folder holds no PNG or JPG images.", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
 
             if (video.frameRate <= 0)
             {
                 Debug.LogError($"Frame video '{video.name}' can't bake: an image folder needs a frame rate above 0.", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
 
             string tempPath = streamPath + "~";
@@ -177,7 +189,7 @@ namespace Brian.FrameVideo
                 {
                     bool isChecked = TryFindAlpha(imagePaths, decoded, out hasAlpha);
                     if (!isChecked)
-                        return false;
+                        return FrameVideoBakeResult.Canceled;
                 }
                 else
                 {
@@ -203,7 +215,7 @@ namespace Brian.FrameVideo
                             string info = $"Frame {frame + 1} of {imagePaths.Count}";
                             bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, info, BakeProgress(video, frame, imagePaths.Count));
                             if (isCanceled)
-                                return false;
+                                return FrameVideoBakeResult.Canceled;
 
                             byte[] bytes = File.ReadAllBytes(imagePaths[frame]);
                             AppendSourceFile(sourceHasher, imagePaths[frame], bytes);
@@ -227,12 +239,12 @@ namespace Brian.FrameVideo
                 ReplaceStream(tempPath, streamPath);
                 CacheSourceHash(sourceSignature, sourceHash);
                 ApplyResult(video, encoder, sourceHash);
-                return true;
+                return FrameVideoBakeResult.Baked;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
             {
                 Debug.LogError($"Frame video '{video.name}' failed to bake: {exception.Message}", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
             finally
             {
@@ -251,9 +263,9 @@ namespace Brian.FrameVideo
         /// and the bake reads its raw frames one at a time.
         /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate.
         /// Writes temp files first and replaces the stream only when every frame is baked.
-        /// Doesn't save the asset. Returns false when the bake is canceled or fails, and logs why it failed.
+        /// Doesn't save the asset, and logs why a bake failed.
         /// </summary>
-        public static bool BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath)
+        public static FrameVideoBakeResult BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath)
         {
             string tempPath = streamPath + "~";
             string frameDataPath = streamPath + ".frames~";
@@ -268,7 +280,7 @@ namespace Brian.FrameVideo
 
                 string sourceHash = ComputeSourceHash(new[] { videoPath }, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
                 if (sourceHash == null)
-                    return false;
+                    return FrameVideoBakeResult.Canceled;
 
                 FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
 
@@ -305,12 +317,12 @@ namespace Brian.FrameVideo
                             {
                                 frame = writer.framesWritten;
                                 if (IsCanceled())
-                                    return false;
+                                    return FrameVideoBakeResult.Canceled;
 
                                 // The read also asks about Cancel while ffmpeg is slow to write the next frame.
                                 int read = ffmpeg.ReadFully(contentPixels, IsCanceled);
                                 if (read < 0)
-                                    return false;
+                                    return FrameVideoBakeResult.Canceled;
 
                                 if (read == 0)
                                     break;
@@ -336,12 +348,12 @@ namespace Brian.FrameVideo
 
                 ReplaceStream(tempPath, streamPath);
                 ApplyResult(video, encoder, sourceHash);
-                return true;
+                return FrameVideoBakeResult.Baked;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
             {
                 Debug.LogError($"Frame video '{video.name}' failed to bake {videoName}: {exception.Message}", video);
-                return false;
+                return FrameVideoBakeResult.Failed;
             }
             finally
             {

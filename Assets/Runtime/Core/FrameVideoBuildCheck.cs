@@ -28,12 +28,11 @@ namespace Brian.FrameVideo
     {
         /// <summary>
         /// Returns one message per problem among <paramref name="entries"/>, in their order: an unbaked frame video,
-        /// one with no stream ID, a stream problem, or two frame videos that share a stream ID. Returns an empty list when all can ship.
+        /// one with no stream ID, or a stream problem. Returns an empty list when all can ship.
         /// </summary>
         public static List<string> FindProblems(IReadOnlyList<FrameVideoBuildEntry> entries)
         {
             List<string> problems = new List<string>();
-            Dictionary<string, string> nameByStreamId = new Dictionary<string, string>();
 
             for (int i = 0; i < entries.Count; i++)
             {
@@ -50,14 +49,6 @@ namespace Brian.FrameVideo
                     problems.Add($"{entry.name} has no stream ID. Bake it again.");
                     continue;
                 }
-
-                if (nameByStreamId.TryGetValue(entry.streamId, out string firstName))
-                {
-                    problems.Add($"{entry.name} and {firstName} share the stream ID {entry.streamId}. Reimport the copy so it gets its own ID and bake.");
-                    continue;
-                }
-
-                nameByStreamId.Add(entry.streamId, entry.name);
 
                 if (entry.streamProblem != null)
                     problems.Add($"{entry.name}: {entry.streamProblem}");

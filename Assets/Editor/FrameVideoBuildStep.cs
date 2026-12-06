@@ -13,9 +13,10 @@ namespace Brian.FrameVideo
     /// where <see cref="FrameVideo.streamPath"/> looks in a build.
     /// </summary>
     /// <remarks>
-    /// The streams are copied, named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
+    /// First, the step bakes every frame video whose stream file isn't on this machine yet, as on a fresh build machine.
+    /// The streams are then copied, named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
     /// Nothing is written into the project's Assets folder, so a failed build leaves nothing to clean up there.
-    /// A frame video that can't ship, such as an unbaked one or one whose stream is a Git LFS pointer, stops the build
+    /// A frame video that can't ship, such as an unbaked one or one whose bake failed, stops the build
     /// through <see cref="FrameVideoBuildStepCheck"/>, which runs at the build's start, after this step.
     /// </remarks>
     class FrameVideoBuildStep : BuildPlayerProcessor
@@ -38,8 +39,34 @@ namespace Brian.FrameVideo
 
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
         {
-            Prepare(FrameVideoSources.FindAll(), buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
+            List<FrameVideo> videos = FrameVideoSources.FindAll();
+            BakeMissingStreams(videos);
+
+            Prepare(videos, buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
                 staging => buildPlayerContext.AddAdditionalPathToStreamingAssets(staging, FrameVideoBuildPath.Folder));
+        }
+
+        /// <summary>
+        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> whose stream file isn't on this machine.
+        /// A bake that fails leaves the stream missing, which <see cref="Check"/> then reports.
+        /// </summary>
+        internal static void BakeMissingStreams(IReadOnlyList<FrameVideo> videos)
+        {
+            foreach (FrameVideo video in videos)
+            {
+                try
+                {
+                    FrameVideoStreams.SyncStreamId(video);
+                    FrameVideoStreams.MoveStreamFromBesideAsset(video);
+
+                    if (FrameVideoStreams.IsMissingHere(video))
+                        FrameVideoStreams.BakeMissing(video);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    UnityEngine.Debug.LogException(exception, video);
+                }
+            }
         }
 
         /// <summary>
@@ -156,7 +183,7 @@ namespace Brian.FrameVideo
         {
             string path = video.streamPath;
             if (path == null || !File.Exists(path))
-                return $"its stream file {path} is missing. Bake it again.";
+                return "its stream file isn't on this machine, and baking it failed. The console says why.";
 
             try
             {
@@ -173,7 +200,7 @@ namespace Brian.FrameVideo
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
             {
-                return $"its stream file {path} can't be read: {exception.Message} If the project uses Git LFS, a file that wasn't pulled looks like this: run git lfs pull.";
+                return $"its stream file {path} can't be read: {exception.Message} Bake it again.";
             }
 
             return null;

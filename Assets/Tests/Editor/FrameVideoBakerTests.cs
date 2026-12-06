@@ -40,9 +40,9 @@ namespace Brian.FrameVideo.Tests
             string image = WriteImage("frame_0.png", 16, 8, Black, 4, 0, 4, White);
             string streamPath = Path.Combine(folder, "Opaque.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.DXT1, video.textureFormat);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
@@ -58,9 +58,9 @@ namespace Brian.FrameVideo.Tests
             string image = WriteImage("frame_0.png", 8, 8, Transparent, 4, 4, 4, Red);
             string streamPath = Path.Combine(folder, "Alpha.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.BC7, video.textureFormat);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader _, out bool[] storedBlocks);
@@ -90,9 +90,9 @@ namespace Brian.FrameVideo.Tests
             string image = WriteImage("frame_0.png", 6, 6, Black, 4, 4, 2, White);
             string streamPath = Path.Combine(folder, "Padded.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
 
@@ -112,9 +112,9 @@ namespace Brian.FrameVideo.Tests
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern.mkv");
             video.frameRate = 0;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern.fvstream"));
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern.fvstream"));
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(20, video.frameCount);
             Assert.AreEqual(32, video.width);
             Assert.AreEqual(16, video.height);
@@ -130,9 +130,9 @@ namespace Brian.FrameVideo.Tests
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=25 -t 2", "pattern25.mkv");
             video.frameRate = 10;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(20, video.frameCount);
             Assert.AreEqual(10f, video.framesPerSecond);
         }
@@ -147,9 +147,9 @@ namespace Brian.FrameVideo.Tests
             string streamPath = Path.Combine(folder, "Quarter.fvstream");
             video.frameRate = 0;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(10, video.frameCount);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
