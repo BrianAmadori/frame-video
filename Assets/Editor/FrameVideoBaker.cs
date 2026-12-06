@@ -402,12 +402,8 @@ namespace Brian.FrameVideo
             finally
             {
                 EditorUtility.ClearProgressBar();
-
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
-
-                if (File.Exists(frameDataPath))
-                    File.Delete(frameDataPath);
+                FrameVideoFileRetry.DeleteLeftover(tempPath);
+                FrameVideoFileRetry.DeleteLeftover(frameDataPath);
             }
         }
 
@@ -587,10 +583,14 @@ namespace Brian.FrameVideo
         static void ReplaceStream(string tempPath, string streamPath)
         {
             // Replacing works while a reader has the stream open, because readers open it with FileShare.Delete.
-            if (File.Exists(streamPath))
-                File.Replace(tempPath, streamPath, null);
-            else
-                File.Move(tempPath, streamPath);
+            // An antivirus scan of the old stream can still lock it for a moment after a bake wrote it.
+            FrameVideoFileRetry.WhileLocked(() =>
+            {
+                if (File.Exists(streamPath))
+                    File.Replace(tempPath, streamPath, null);
+                else
+                    File.Move(tempPath, streamPath);
+            });
         }
 
         /// <summary>

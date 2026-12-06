@@ -134,7 +134,7 @@ namespace Brian.FrameVideo
                         return false;
                 }
 
-                File.Copy(tempVideo, videoFile, true);
+                FrameVideoFileRetry.WhileLocked(() => File.Copy(tempVideo, videoFile, true));
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -145,9 +145,7 @@ namespace Brian.FrameVideo
             finally
             {
                 EditorUtility.ClearProgressBar();
-
-                if (Directory.Exists(tempFolder))
-                    Directory.Delete(tempFolder, true);
+                FrameVideoFileRetry.DeleteLeftover(tempFolder);
             }
         }
 

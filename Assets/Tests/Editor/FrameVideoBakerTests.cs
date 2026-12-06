@@ -105,6 +105,58 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void BakeFrames_OldStreamLockedForAMoment_ReplacesItOnceFreed()
+        {
+            // A 1-frame bake leaves a stream that another process holds for 300 ms, without sharing delete, as an antivirus scan does.
+            // A 2-frame bake of the same stream waits the lock out and replaces it.
+            string streamPath = Path.Combine(folder, "Locked.fvstream");
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
+
+            FileStream holder = new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            System.Threading.Thread release = new System.Threading.Thread(() =>
+            {
+                System.Threading.Thread.Sleep(300);
+                holder.Dispose();
+            });
+            release.Start();
+
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame, frame }, 16, 8, false, streamPath);
+            release.Join();
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
+            Assert.AreEqual(2, video.frameCount);
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                Assert.AreEqual(2, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
+            }
+        }
+
+        [Test]
+        public void BakeFrames_OldStreamStaysLocked_FailsAndKeepsTheOldStream()
+        {
+            // When the lock outlasts every retry, the bake fails cleanly, leaves the 1-frame stream in place, and leaves no temp files.
+            string streamPath = Path.Combine(folder, "StaysLocked.fvstream");
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
+
+            FrameVideoBakeResult result;
+            using (new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("failed to bake"));
+                result = TestFrameVideos.Bake(video, new[] { frame, frame }, 16, 8, false, streamPath);
+            }
+
+            Assert.AreEqual(FrameVideoBakeResult.Failed, result);
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                Assert.AreEqual(1, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
+            }
+
+            CollectionAssert.AreEqual(new[] { streamPath }, Directory.GetFiles(folder, "StaysLocked*"));
+        }
+
+        [Test]
         public void BakeVideoFile_TestPattern_BakesEveryFrameAtTheVideosOwnRateAndSize()
         {
             // A 2-second 32x16 test pattern at 10 fps, with frame rate 0, bakes to 20 opaque BC1 frames of 32x16 at 10 fps.
