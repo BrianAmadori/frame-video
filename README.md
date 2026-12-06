@@ -125,6 +125,14 @@ The build stops, with a list, when a frame video can't ship:
 
 Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
+## How the bake runs
+
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7.
+
+The chunks compress with [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) on every CPU core when it is installed, otherwise with Unity's compressor. The console logs each bake's time per step and the compressor it used.
+
+bc7enc_rdo is found like ffmpeg: the path in *Preferences > Frame Video*, then the install folder (`%LOCALAPPDATA%/FrameVideo/bc7enc/<commit>/` on Windows), then the `PATH`. When it is missing, a bake you start offers to install the build for your machine. This repository's `build-bc7enc` workflow builds it for Windows x64, macOS arm64 and x64, and Linux x64 from a pinned upstream commit, and publishes the builds as a release whose SHA-256s the code pins. The download checks the zip against its pin. Declining keeps baking with Unity's compressor.
+
 ## How the format works
 
 The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake compresses each whole frame, then keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
@@ -159,6 +167,7 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 - [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
 - [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
+- [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) by Rich Geldreich, which compresses the baked frames.
 
 ## License
 

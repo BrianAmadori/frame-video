@@ -172,6 +172,146 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
+        [Test]
+        public void BakeFrames_PackedBlocks_CompressAsTheyWouldInTheirWholeFrame()
+        {
+            // An 8x8 frame stores blocks 0 and 3, each a different gradient. Packed into a chunk and compressed there,
+            // they come out byte for byte as Unity compresses them in the whole frame.
+            byte[] frame = new byte[8 * 8 * 4];
+            for (int y = 0; y < 8; y++)
+            {
+                for (int x = 0; x < 8; x++)
+                {
+                    bool isStored = (x < 4 && y < 4) || (x >= 4 && y >= 4);
+                    int pixel = (y * 8 + x) * 4;
+                    frame[pixel + 3] = 255;
+
+                    if (isStored)
+                    {
+                        frame[pixel] = (byte)(40 + x * 25);
+                        frame[pixel + 1] = (byte)(200 - y * 20);
+                        frame[pixel + 2] = (byte)(90 + x * y * 3);
+                    }
+                }
+            }
+
+            string streamPath = Path.Combine(folder, "Packed.fvstream");
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 8, 8, false, streamPath));
+
+            Texture2D whole = new Texture2D(8, 8, TextureFormat.RGBA32, false, false);
+            whole.LoadRawTextureData(frame);
+            EditorUtility.CompressTexture(whole, TextureFormat.DXT1, TextureCompressionQuality.Normal);
+            byte[] wholeBlocks = whole.GetRawTextureData();
+            Object.DestroyImmediate(whole);
+
+            byte[] baked = ReadExpandedFrame(streamPath, 0, out FrameVideoStreamHeader header, out bool[] storedBlocks);
+
+            CollectionAssert.AreEqual(new[] { true, false, false, true }, storedBlocks);
+            CollectionAssert.AreEqual(Slice(wholeBlocks, 0, 8), Slice(baked, 0, 8), "block 0");
+            CollectionAssert.AreEqual(Slice(wholeBlocks, 24, 8), Slice(baked, 24, 8), "block 3");
+            CollectionAssert.AreEqual(FrameVideoBlockMap.EmptyBlock(false), header.emptyBlock);
+        }
+
+        [Test]
+        public void BakeVideoFile_DecodingInTheBackground_WritesTheSameStreamAsDecodingInline()
+        {
+            // The 2-second 32x16 test pattern at 10 fps bakes to the same 20 frames, byte for byte, either way.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pipelined.mkv");
+            string backgroundStream = Path.Combine(folder, "Background.fvstream");
+            string inlineStream = Path.Combine(folder, "Inline.fvstream");
+            video.frameRate = 0;
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, backgroundStream, null, true));
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, inlineStream, null, false));
+
+            CollectionAssert.AreEqual(File.ReadAllBytes(inlineStream), File.ReadAllBytes(backgroundStream));
+        }
+
+        [Test]
+        public void BakeVideoFile_Bc7encAndUnitysCompressor_GiveTheSameFramesWithinRounding()
+        {
+            // The two encoders pick different block colors, so frames match in count, size and stored blocks, and their pixels within 4.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string bc7encPath = FrameVideoBc7enc.TryFind();
+            if (bc7encPath == null)
+                Assert.Ignore("bc7enc_rdo wasn't found. Install it from Preferences > Frame Video to run this test.");
+
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 1", "agree.mkv");
+            string unityStream = Path.Combine(folder, "Unity.fvstream");
+            string bc7encStream = Path.Combine(folder, "Bc7enc.fvstream");
+            video.frameRate = 0;
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, unityStream));
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, bc7encStream, bc7encPath));
+
+            for (int frame = 0; frame < 10; frame++)
+            {
+                Color32[] unityPixels = DecodeFrame(unityStream, frame, out bool[] unityBlocks);
+                Color32[] bc7encPixels = DecodeFrame(bc7encStream, frame, out bool[] bc7encBlocks);
+
+                CollectionAssert.AreEqual(unityBlocks, bc7encBlocks, $"frame {frame}'s stored blocks");
+                for (int i = 0; i < unityPixels.Length; i++)
+                {
+                    int difference = Mathf.Max(Mathf.Abs(unityPixels[i].r - bc7encPixels[i].r), Mathf.Abs(unityPixels[i].g - bc7encPixels[i].g), Mathf.Abs(unityPixels[i].b - bc7encPixels[i].b));
+                    Assert.That(difference <= 4, $"frame {frame}, pixel {i}: {unityPixels[i]} against {bc7encPixels[i]}");
+                }
+            }
+        }
+
+        [Test]
+        public void BakeVideoFile_TwiceWithBc7enc_GivesTheSameBytes()
+        {
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string bc7encPath = FrameVideoBc7enc.TryFind();
+            if (bc7encPath == null)
+                Assert.Ignore("bc7enc_rdo wasn't found. Install it from Preferences > Frame Video to run this test.");
+
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 1", "twice.mkv");
+            string first = Path.Combine(folder, "First.fvstream");
+            string second = Path.Combine(folder, "Second.fvstream");
+            video.frameRate = 0;
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, first, bc7encPath));
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, second, bc7encPath));
+
+            CollectionAssert.AreEqual(File.ReadAllBytes(first), File.ReadAllBytes(second));
+        }
+
+        static byte[] Slice(byte[] bytes, int start, int length)
+        {
+            byte[] slice = new byte[length];
+            System.Buffer.BlockCopy(bytes, start, slice, 0, length);
+            return slice;
+        }
+
+        static byte[] ReadExpandedFrame(string streamPath, int frame, out FrameVideoStreamHeader header, out bool[] storedBlocks)
+        {
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                header = FrameVideoStreamFormat.ReadHeader(stream);
+                byte[] frameData = new byte[header.largestFrameSize];
+                int size = FrameVideoStreamFormat.ReadFrame(stream, header, frame, frameData);
+
+                storedBlocks = new bool[header.blockCount];
+                FrameVideoBlockMap.Read(frameData, size, header.blockCount, storedBlocks);
+
+                byte[] expanded = new byte[header.expandedFrameSize];
+                FrameVideoBlockMap.Expand(frameData, size, header.blockCount, header.emptyBlock, expanded);
+                return expanded;
+            }
+        }
+
+        static Color32[] DecodeFrame(string streamPath, int frame, out bool[] storedBlocks)
+        {
+            byte[] expanded = ReadExpandedFrame(streamPath, frame, out FrameVideoStreamHeader header, out storedBlocks);
+            Texture2D texture = new Texture2D(header.width, header.height, (TextureFormat)header.textureFormat, false, false);
+            texture.LoadRawTextureData(expanded);
+            Color32[] pixels = texture.GetPixels32();
+            Object.DestroyImmediate(texture);
+            return pixels;
+        }
+
         static string FindFfmpegOrIgnore(out string ffprobePath)
         {
             if (!FrameVideoFfmpeg.TryFind(out string ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _))

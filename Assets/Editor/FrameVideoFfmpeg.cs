@@ -1,11 +1,7 @@
 using System;
 using System.IO;
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Threading;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.Networking;
 
 namespace Brian.FrameVideo
 {
@@ -190,168 +186,28 @@ namespace Brian.FrameVideo
         /// </summary>
         public static bool Install()
         {
-            const string ProgressTitle = "Installing ffmpeg";
-            string downloadFolder = Path.Combine(Path.GetTempPath(), "FrameVideo-ffmpeg-" + Guid.NewGuid().ToString("N"));
-            string zipPath = Path.Combine(downloadFolder, Path.GetFileName(DownloadUrl));
-            string extractFolder = InstallFolder + ".partial";
-
-            try
-            {
-                Directory.CreateDirectory(downloadFolder);
-
-                if (!Download(zipPath, ProgressTitle))
-                    return false;
-
-                if (!HasPinnedHash(zipPath, ProgressTitle))
-                    return false;
-
-                EditorUtility.DisplayProgressBar(ProgressTitle, "Extracting ffmpeg and ffprobe", 1f);
-
-                if (Directory.Exists(extractFolder))
-                    Directory.Delete(extractFolder, true);
-
-                Directory.CreateDirectory(extractFolder);
-                ExtractExecutables(zipPath, extractFolder);
-
-                // The folder appears whole or not at all, so TryFind never meets a half-written install.
-                if (Directory.Exists(InstallFolder))
-                    Directory.Delete(InstallFolder, true);
-
-                Directory.Move(extractFolder, InstallFolder);
-                Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
-                return true;
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
-            {
-                EditorUtility.DisplayDialog(DialogTitle, $"The ffmpeg install failed: {exception.Message}", "OK");
-                return false;
-            }
-            finally
-            {
-                EditorUtility.ClearProgressBar();
-
-                string[] leftovers = { downloadFolder, extractFolder };
-
-                for (int i = 0; i < leftovers.Length; i++)
-                {
-                    try
-                    {
-                        if (Directory.Exists(leftovers[i]))
-                            Directory.Delete(leftovers[i], true);
-                    }
-                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-                    {
-                        Debug.LogWarning($"The ffmpeg install couldn't remove its temp folder {leftovers[i]}: {exception.Message}");
-                    }
-                }
-            }
-        }
-
-        static bool Download(string zipPath, string progressTitle)
-        {
-            using (UnityWebRequest request = UnityWebRequest.Get(DownloadUrl))
-            {
-                request.downloadHandler = new DownloadHandlerFile(zipPath) { removeFileOnAbort = true };
-                request.SendWebRequest();
-
-                while (!request.isDone)
-                {
-                    long received = (long)request.downloadedBytes;
-                    string info = $"Downloading ffmpeg {Version}: {received / (1024 * 1024)} of {DownloadSize / (1024 * 1024)} MB";
-                    bool isCanceled = EditorUtility.DisplayCancelableProgressBar(progressTitle, info, (float)received / DownloadSize);
-
-                    if (isCanceled)
-                    {
-                        request.Abort();
-                        return false;
-                    }
-
-                    Thread.Sleep(50);
-                }
-
-                if (request.result != UnityWebRequest.Result.Success)
-                {
-                    EditorUtility.DisplayDialog(DialogTitle, $"The ffmpeg download failed: {request.error}\n{DownloadUrl}", "OK");
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        static bool HasPinnedHash(string zipPath, string progressTitle)
-        {
-            byte[] buffer = new byte[1024 * 1024];
-
-            using (SHA256 sha = SHA256.Create())
-            {
-                using (FileStream file = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    long length = file.Length;
-                    int count;
-
-                    while ((count = file.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        sha.TransformBlock(buffer, 0, count, null, 0);
-
-                        bool isCanceled = EditorUtility.DisplayCancelableProgressBar(progressTitle, "Checking the download's SHA-256", (float)file.Position / length);
-                        if (isCanceled)
-                            return false;
-                    }
-                }
-
-                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                string hash = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
-
-                if (hash != DownloadSha256)
-                {
-                    EditorUtility.DisplayDialog(DialogTitle, $"The ffmpeg download doesn't match its pinned SHA-256, so it wasn't installed.\nExpected {DownloadSha256}\nGot {hash}", "OK");
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// Extracts every bin/ffmpeg.exe and bin/ffprobe.exe of the zip into <paramref name="folder"/>. Throws when either is missing.
-        /// </summary>
-        static void ExtractExecutables(string zipPath, string folder)
-        {
             string[] names = { "ffmpeg.exe", "ffprobe.exe" };
-            bool[] isExtracted = new bool[names.Length];
 
-            using (ZipArchive archive = new ZipArchive(File.OpenRead(zipPath), ZipArchiveMode.Read))
+            string TargetNameOf(string entryPath)
             {
-                for (int entryIndex = 0; entryIndex < archive.Entries.Count; entryIndex++)
+                for (int i = 0; i < names.Length; i++)
                 {
-                    ZipArchiveEntry entry = archive.Entries[entryIndex];
-                    string entryPath = entry.FullName.Replace('\\', '/');
-
-                    for (int i = 0; i < names.Length; i++)
-                    {
-                        bool isWanted = entryPath.EndsWith("/bin/" + names[i], StringComparison.OrdinalIgnoreCase);
-                        if (!isWanted)
-                            continue;
-
-                        using (Stream source = entry.Open())
-                        {
-                            using (FileStream target = new FileStream(Path.Combine(folder, names[i]), FileMode.Create, FileAccess.Write, FileShare.None))
-                            {
-                                source.CopyTo(target);
-                            }
-                        }
-
-                        isExtracted[i] = true;
-                    }
+                    if (entryPath.EndsWith("/bin/" + names[i], StringComparison.OrdinalIgnoreCase))
+                        return names[i];
                 }
+
+                return null;
             }
 
-            for (int i = 0; i < names.Length; i++)
+            FrameVideoToolInstall.Download download = new FrameVideoToolInstall.Download
             {
-                if (!isExtracted[i])
-                    throw new InvalidDataException($"The ffmpeg download holds no bin/{names[i]}.");
-            }
+                label = $"ffmpeg {Version}",
+                url = DownloadUrl,
+                sha256 = DownloadSha256,
+                size = DownloadSize,
+            };
+
+            return FrameVideoToolInstall.Install(download, InstallFolder, TargetNameOf, names, DialogTitle);
         }
 
         /// <summary>
@@ -417,8 +273,12 @@ namespace Brian.FrameVideo
         {
             return new SettingsProvider(PreferencesPage, SettingsScope.User)
             {
-                guiHandler = _ => DrawPreferences(),
-                keywords = new[] { "ffmpeg", "ffprobe", "video", "bake" },
+                guiHandler = _ =>
+                {
+                    DrawPreferences();
+                    FrameVideoBc7enc.DrawPreferences();
+                },
+                keywords = new[] { "ffmpeg", "ffprobe", "bc7enc", "video", "bake", "encode" },
             };
         }
 
