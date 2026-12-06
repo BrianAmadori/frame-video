@@ -26,7 +26,7 @@ jobs:
           - platform: windows-x64
             runner: windows-2022
           - platform: macos-arm64
-            runner: macos-14
+            runner: macos-15
           - platform: macos-x64
             runner: macos-15-intel
           # The oldest Ubuntu runner, so the build runs on older Linux systems too.
@@ -57,10 +57,11 @@ jobs:
         if: matrix.platform == 'linux-x64'
         run: echo "BC7ENC_LINK_FLAGS=-static-libgcc -static-libstdc++" >> "$GITHUB_ENV"
 
+      # The upstream CMakeLists asks for a CMake older than 3.5, which newer CMake refuses without the policy minimum.
       - name: Build
         shell: bash
         run: |
-          cmake -S bc7enc_rdo -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="${BC7ENC_LINK_FLAGS:-}"
+          cmake -S bc7enc_rdo -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_EXE_LINKER_FLAGS="${BC7ENC_LINK_FLAGS:-}"
           cmake --build build --config Release --parallel
 
       - name: Gather the files
