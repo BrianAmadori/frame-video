@@ -1,0 +1,119 @@
+using System.IO;
+using UnityEditor;
+using UnityEditor.AssetImporters;
+using UnityEngine;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Imports a video file as a frame video, in place of Unity's video importer: the import bakes the video's frames, and the file's main object is a
+    /// <see cref="FrameVideo"/> instead of a VideoClip. A video uses it once its importer is set to Frame Video, in the importer dropdown of its inspector
+    /// or with <see cref="AssetDatabase.SetImporterOverride{T}"/>. The bake settings live in the video's .meta file, and the stream file in Unity's import results.
+    /// </summary>
+    // The extensions are those of FrameVideoSources.IsVideoFile, without the dot.
+    [ScriptedImporter(ImporterVersion, (string[])null, new[] { "asf", "avi", "dv", "m4v", "mov", "mp4", "mpg", "mpeg", "ogv", "vp8", "webm", "wmv" })]
+    public sealed class FrameVideoImporter : ScriptedImporter
+    {
+        /// <summary>Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.</summary>
+        const int ImporterVersion = 1;
+
+        /// <summary>The identifier of the frame video among the import's objects.</summary>
+        const string VideoIdentifier = "video";
+
+        [Tooltip("The largest width or height of a baked frame. A larger video scales down to fit, keeping its aspect.")]
+        [Min(4)]
+        public int maxSize = 2048;
+
+        [Tooltip("The frames per second the baked frames play at. 0 keeps the video's own frame rate.")]
+        [Min(0)]
+        public float frameRate;
+
+        [Tooltip("The compressed format of the baked frames. Auto picks BC7 when the video has alpha, otherwise BC1.")]
+        public FrameVideoFormat format = FrameVideoFormat.Auto;
+
+        [Tooltip("How the frame texture samples between pixels.")]
+        public FilterMode filterMode = FilterMode.Bilinear;
+
+        [Tooltip("In an opaque video, a 4x4 block whose every channel is at or below this value counts as black and isn't stored.")]
+        [Range(0, 255)]
+        public int blackThreshold;
+
+        [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
+        public FrameVideoWrap wrap = FrameVideoWrap.Hold;
+
+        /// <summary>True when the asset at <paramref name="assetPath"/> is a video file set to import as a frame video.</summary>
+        public static bool IsImportedBy(string assetPath)
+        {
+            if (string.IsNullOrEmpty(assetPath))
+                return false;
+
+            return AssetDatabase.GetImporterOverride(assetPath) == typeof(FrameVideoImporter);
+        }
+
+        public override void OnImportAsset(AssetImportContext ctx)
+        {
+            string guid = AssetDatabase.AssetPathToGUID(ctx.assetPath);
+
+            FrameVideo MakeUnbaked()
+            {
+                FrameVideo made = ScriptableObject.CreateInstance<FrameVideo>();
+                made.name = Path.GetFileNameWithoutExtension(ctx.assetPath);
+                made.maxSize = maxSize;
+                made.frameRate = frameRate;
+                made.format = format;
+                made.filterMode = filterMode;
+                made.blackThreshold = blackThreshold;
+                made.wrap = wrap;
+                made.sourceGuid = guid;
+                made.streamId = guid;
+                return made;
+            }
+
+            FrameVideo video = MakeUnbaked();
+
+            if (FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _))
+            {
+                // The bake writes a temp file, which becomes the import's stream only once every frame is baked,
+                // so a canceled or failed bake leaves the import without one.
+                string tempPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+
+                try
+                {
+                    FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFileInPlace(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
+                    if (result == FrameVideoBakeResult.Baked)
+                        File.Copy(tempPath, ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.')));
+                }
+                catch (IOException exception)
+                {
+                    ctx.LogImportError($"{ctx.assetPath} isn't baked: its stream file couldn't be stored. {exception.Message}");
+                    DestroyImmediate(video);
+                    video = MakeUnbaked();
+                }
+                finally
+                {
+                    FrameVideoFileRetry.DeleteLeftover(tempPath);
+                }
+            }
+            else
+            {
+                ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.");
+            }
+
+            ctx.AddObjectToAsset(VideoIdentifier, video);
+            ctx.SetMainObject(video);
+        }
+    }
+
+    /// <summary>
+    /// Forgets the stream files found for frame videos once any asset imports, since an import writes its stream to a new file.
+    /// An edit-mode surface then reads the new frames on its next update.
+    /// </summary>
+    class FrameVideoImportWatcher : AssetPostprocessor
+    {
+        static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths)
+        {
+            FrameVideoArtifacts.ForgetAll();
+            EditorApplication.QueuePlayerLoopUpdate();
+        }
+    }
+}

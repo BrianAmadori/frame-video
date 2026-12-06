@@ -13,8 +13,9 @@ namespace Brian.FrameVideo
     {
         static AssetDeleteResult OnWillDeleteAsset(string assetPath, RemoveAssetOptions options)
         {
-            bool isFrameVideo = AssetDatabase.GetMainAssetTypeAtPath(assetPath) == typeof(FrameVideo);
-            if (!isFrameVideo)
+            // A video file's own frame video keeps its stream among the file's import results, which Unity removes itself.
+            bool isFrameVideoAsset = AssetDatabase.GetMainAssetTypeAtPath(assetPath) == typeof(FrameVideo) && !FrameVideoImporter.IsImportedBy(assetPath);
+            if (!isFrameVideoAsset)
                 return AssetDeleteResult.DidNotDelete;
 
             // A copy whose stream ID isn't synced yet still names the original's stream, which must stay.

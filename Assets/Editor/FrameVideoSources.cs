@@ -94,7 +94,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns every frame video asset in the project and its packages, ordered by asset path.
+        /// Returns every frame video asset file in the project and its packages, ordered by asset path.
+        /// A video file's own frame video, which <see cref="FrameVideoImporter"/> bakes in the file's import, isn't listed.
         /// </summary>
         public static List<FrameVideo> FindAll()
         {
@@ -103,7 +104,9 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < guids.Length; i++)
             {
-                paths.Add(AssetDatabase.GUIDToAssetPath(guids[i]));
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                if (!FrameVideoImporter.IsImportedBy(path))
+                    paths.Add(path);
             }
 
             paths.Sort(string.CompareOrdinal);

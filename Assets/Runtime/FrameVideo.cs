@@ -125,6 +125,11 @@ namespace Brian.FrameVideo
                     return streamPathOverride;
 
 #if UNITY_EDITOR
+                // A video file's own frame video has its stream among the file's import results. A frame video asset file has it in Library/FrameVideos.
+                string importedPath = FrameVideoArtifacts.StreamPathOf(streamId);
+                if (importedPath != null)
+                    return importedPath;
+
                 return LibraryStreamPathOf(streamId);
 #else
                 string buildPath = FrameVideoBuildPath.Of(streamId);

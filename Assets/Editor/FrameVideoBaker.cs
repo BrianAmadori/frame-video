@@ -77,6 +77,19 @@ namespace Brian.FrameVideo
         /// </param>
         public static FrameVideoBakeResult Bake(FrameVideo video, bool offersFfmpegInstall = true)
         {
+            // A video file's own frame video bakes in its import, so baking it again means importing the file again.
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            if (FrameVideoImporter.IsImportedBy(assetPath))
+            {
+                AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
+
+                FrameVideo imported = AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath);
+                if (imported != null && imported.isBaked)
+                    return FrameVideoBakeResult.Baked;
+
+                return FrameVideoBakeResult.Failed;
+            }
+
             if (video.assetStreamId == null)
             {
                 Debug.LogError($"Frame video '{video.name}' can't bake: it isn't saved as an asset.", video);
@@ -159,19 +172,70 @@ namespace Brian.FrameVideo
         {
             string videoName = Path.GetFileName(videoPath);
 
-            try
+            FrameVideoBakeResult BakeIntoLibrary(FrameSettings settings, FrameReader readFrame, int expectedFrameCount)
             {
-                FfmpegArguments.CommandLineRules rules = FfmpegArguments.HostRules;
-
-                EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
-                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
-
                 // The signature is read before the hash, so a source written during the bake counts as changed afterwards.
                 string[] sourceFiles = { videoPath };
                 string sourceSignature = SourceSignature(sourceFiles);
                 string sourceHash = ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
                 if (sourceHash == null)
                     return FrameVideoBakeResult.Canceled;
+
+                return BakeFrames(video, settings, readFrame, sourceHash, sourceSignature, streamPath, videoName, expectedFrameCount);
+            }
+
+            return DecodeVideoFile(video, ffmpegPath, ffprobePath, videoPath, decodesInBackground, BakeIntoLibrary);
+        }
+
+        /// <summary>
+        /// Bakes the video file at <paramref name="videoPath"/> into a new stream file at <paramref name="outputPath"/>,
+        /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
+        /// Writes the file in place, with no temp file or replace, and deletes it when the bake doesn't finish, so no partial stream stays.
+        /// Logs why a bake failed.
+        /// </summary>
+        /// <param name="video">The frame video that holds the bake settings and receives the bake result.</param>
+        /// <param name="ffmpegPath">The ffmpeg executable.</param>
+        /// <param name="ffprobePath">The ffprobe executable.</param>
+        /// <param name="videoPath">The video file to bake.</param>
+        /// <param name="outputPath">The new stream file to write.</param>
+        internal static FrameVideoBakeResult BakeVideoFileInPlace(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string outputPath)
+        {
+            string videoName = Path.GetFileName(videoPath);
+
+            FrameVideoBakeResult WriteOutput(FrameSettings settings, FrameReader readFrame, int expectedFrameCount)
+            {
+                FrameVideoBakeResult written = WriteFrames(video, settings, readFrame, outputPath, videoName, expectedFrameCount, out FrameVideoStreamHeader header);
+                if (written == FrameVideoBakeResult.Baked)
+                    ApplyResult(video, header);
+
+                return written;
+            }
+
+            FrameVideoBakeResult result = DecodeVideoFile(video, ffmpegPath, ffprobePath, videoPath, true, WriteOutput);
+            if (result != FrameVideoBakeResult.Baked)
+                FrameVideoFileRetry.DeleteLeftover(outputPath);
+
+            return result;
+        }
+
+        /// <summary>Bakes the frames <paramref name="readFrame"/> gives, which <see cref="DecodeVideoFile"/> hands it, and returns how the bake ended.</summary>
+        delegate FrameVideoBakeResult DecodedFramesBake(FrameSettings settings, FrameReader readFrame, int expectedFrameCount);
+
+        /// <summary>
+        /// Reads the video file at <paramref name="videoPath"/> with ffprobe, starts ffmpeg decoding it at the frame rate and size
+        /// <paramref name="video"/>'s settings ask for, and hands the frames to <paramref name="bake"/>.
+        /// Logs why the decode failed.
+        /// </summary>
+        static FrameVideoBakeResult DecodeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, bool decodesInBackground, DecodedFramesBake bake)
+        {
+            string videoName = Path.GetFileName(videoPath);
+
+            try
+            {
+                FfmpegArguments.CommandLineRules rules = FfmpegArguments.HostRules;
+
+                EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
+                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
 
                 FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
 
@@ -222,7 +286,7 @@ namespace Brian.FrameVideo
                         decodesInBackground = decodesInBackground,
                     };
 
-                    return BakeFrames(video, settings, ReadFrame, sourceHash, sourceSignature, streamPath, videoName, expectedFrameCount);
+                    return bake(settings, ReadFrame, expectedFrameCount);
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -284,7 +348,63 @@ namespace Brian.FrameVideo
         internal static FrameVideoBakeResult BakeFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string sourceHash, string sourceSignature, string streamPath, string sourceName, int expectedFrameCount)
         {
             string tempPath = streamPath + "~";
-            string frameDataPath = streamPath + ".frames~";
+
+            try
+            {
+                FrameVideoBakeResult result = WriteFrames(video, settings, readFrame, tempPath, sourceName, expectedFrameCount, out FrameVideoStreamHeader header);
+                if (result != FrameVideoBakeResult.Baked)
+                    return result;
+
+                // The old record goes before the stream changes, and comes back with the old stream when the replace fails.
+                string oldBakeHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string oldSourceSignature);
+                FrameVideoStreams.DeleteBakeRecord(streamPath);
+
+                try
+                {
+                    ReplaceStream(tempPath, streamPath);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    if (oldBakeHash != null)
+                        FrameVideoStreams.WriteBakeRecord(streamPath, oldBakeHash, oldSourceSignature);
+
+                    throw;
+                }
+
+                video.streamRevision++;
+                ApplyResult(video, header);
+                video.bakeHash = CombineBakeHash(video, sourceHash);
+                FrameVideoStreams.WriteBakeRecord(streamPath, video.bakeHash, sourceSignature);
+                return FrameVideoBakeResult.Baked;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                Debug.LogError($"Frame video '{video.name}' failed to bake {sourceName}: {exception.Message}", video);
+                return FrameVideoBakeResult.Failed;
+            }
+            finally
+            {
+                FrameVideoFileRetry.DeleteLeftover(tempPath);
+            }
+        }
+
+        /// <summary>
+        /// Writes every frame <paramref name="readFrame"/> gives into a new stream file at <paramref name="outputPath"/>, and hands back its header.
+        /// Leaves <paramref name="video"/> as it is, and leaves a partial file at <paramref name="outputPath"/> when the bake doesn't finish.
+        /// Shows a progress bar the user can cancel. Logs how long each step took, or why the bake failed.
+        /// </summary>
+        /// <param name="video">The frame video being baked, named in the log.</param>
+        /// <param name="settings">The frames' size, rate and format, and how to compress them.</param>
+        /// <param name="readFrame">Gives the frames in order. With <see cref="FrameSettings.decodesInBackground"/>, it runs on a background thread.</param>
+        /// <param name="outputPath">The stream file to write.</param>
+        /// <param name="sourceName">The source's name, for the progress bar.</param>
+        /// <param name="expectedFrameCount">About how many frames there are, for the progress bar, or 0 when unknown.</param>
+        /// <param name="header">The written stream's header, with its frame count, once the bake finished.</param>
+        static FrameVideoBakeResult WriteFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string outputPath, string sourceName, int expectedFrameCount, out FrameVideoStreamHeader header)
+        {
+            // The frame table is written beside the frames, then appended. It goes to the project's Temp folder, so an output in Unity's
+            // import results gets no file of its own beside it.
+            string frameDataPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Stopwatch total = Stopwatch.StartNew();
             Stopwatch compressTime = new Stopwatch();
 
@@ -296,7 +416,7 @@ namespace Brian.FrameVideo
                 blockSize = Bc7BlockSize;
             }
 
-            FrameVideoStreamHeader header = new FrameVideoStreamHeader
+            header = new FrameVideoStreamHeader
             {
                 width = FrameVideoPadding.PadToBlock(settings.contentWidth),
                 height = FrameVideoPadding.PadToBlock(settings.contentHeight),
@@ -314,7 +434,7 @@ namespace Brian.FrameVideo
                 {
                     using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(textureFormat, blockSize))
                     {
-                        using (FileStream file = CreateTempFile(tempPath, FileAccess.Write))
+                        using (FileStream file = CreateTempFile(outputPath, FileAccess.Write))
                         {
                             using (FileStream frameData = CreateTempFile(frameDataPath, FileAccess.ReadWrite))
                             {
@@ -332,7 +452,8 @@ namespace Brian.FrameVideo
                                     while (!hasEnded)
                                     {
                                         int framesProduced = producer.framesProduced;
-                                        bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, framesProduced, expectedFrameCount), FrameProgress(framesProduced, expectedFrameCount));
+                                        bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, framesProduced, expectedFrameCount), FrameProgress(framesProduced, expectedFrameCount))
+                                                          || CancelsForTests();
                                         if (isCanceled)
                                             return FrameVideoBakeResult.Canceled;
 
@@ -394,25 +515,6 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                // The old record goes before the stream changes, and comes back with the old stream when the replace fails.
-                string oldBakeHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string oldSourceSignature);
-                FrameVideoStreams.DeleteBakeRecord(streamPath);
-
-                try
-                {
-                    ReplaceStream(tempPath, streamPath);
-                }
-                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-                {
-                    if (oldBakeHash != null)
-                        FrameVideoStreams.WriteBakeRecord(streamPath, oldBakeHash, oldSourceSignature);
-
-                    throw;
-                }
-
-                video.streamRevision++;
-                ApplyResult(video, header, textureFormat, sourceHash);
-                FrameVideoStreams.WriteBakeRecord(streamPath, video.bakeHash, sourceSignature);
                 return FrameVideoBakeResult.Baked;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -423,10 +525,12 @@ namespace Brian.FrameVideo
             finally
             {
                 EditorUtility.ClearProgressBar();
-                FrameVideoFileRetry.DeleteLeftover(tempPath);
                 FrameVideoFileRetry.DeleteLeftover(frameDataPath);
             }
         }
+
+        /// <summary>Returns true to cancel a bake at its next frame, as the progress bar's Cancel button does. Tests replace it.</summary>
+        internal static Func<bool> CancelsForTests = () => false;
 
         /// <summary>
         /// Returns the hash of the source files' contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
@@ -590,7 +694,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Writes the bake result into <paramref name="video"/>: the frame size, frame count, frame rate, texture format and bake hash.
         /// </summary>
-        static void ApplyResult(FrameVideo video, FrameVideoStreamHeader header, TextureFormat textureFormat, string sourceHash)
+        static void ApplyResult(FrameVideo video, FrameVideoStreamHeader header)
         {
             video.width = header.width;
             video.height = header.height;
@@ -598,8 +702,7 @@ namespace Brian.FrameVideo
             video.contentHeight = header.contentHeight;
             video.frameCount = header.frameCount;
             video.framesPerSecond = header.framesPerSecond;
-            video.textureFormat = textureFormat;
-            video.bakeHash = CombineBakeHash(video, sourceHash);
+            video.textureFormat = (TextureFormat)header.textureFormat;
         }
 
         /// <summary>
