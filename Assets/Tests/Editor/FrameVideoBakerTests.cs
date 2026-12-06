@@ -135,10 +135,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_OldStreamStaysLocked_FailsAndKeepsTheOldStream()
         {
-            // When the lock outlasts every retry, the bake fails cleanly, leaves the 1-frame stream in place, and leaves no temp files.
+            // When the lock outlasts every retry, the bake fails cleanly, leaves the 1-frame stream and its bake record in place, and leaves no temp files.
             string streamPath = Path.Combine(folder, "StaysLocked.fvstream");
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
+            string firstBake = video.bakeHash;
 
             FrameVideoBakeResult result;
             using (new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -153,7 +154,8 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(1, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
             }
 
-            CollectionAssert.AreEqual(new[] { streamPath }, Directory.GetFiles(folder, "StaysLocked*"));
+            CollectionAssert.AreEquivalent(new[] { streamPath, Path.ChangeExtension(streamPath, ".fvbake") }, Directory.GetFiles(folder, "StaysLocked*"));
+            Assert.AreEqual(firstBake, FrameVideoStreams.ReadBakeRecord(streamPath, out string _));
         }
 
         [Test]

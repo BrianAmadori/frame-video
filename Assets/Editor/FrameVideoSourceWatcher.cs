@@ -18,6 +18,9 @@ namespace Brian.FrameVideo
         /// <summary>The GUIDs of the video files that reimported or moved since the last check.</summary>
         static readonly HashSet<string> ChangedGuids = new HashSet<string>();
 
+        /// <summary>The frame videos the next check leaves out, because a caller baked them itself.</summary>
+        static readonly HashSet<FrameVideo> SkippedVideos = new HashSet<FrameVideo>();
+
         static bool IsCheckQueued;
 
         static FrameVideoSourceWatcher()
@@ -61,11 +64,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Drops the pending change of the video file at <paramref name="assetPath"/>, for a caller that just imported it and bakes it itself.
+        /// Leaves <paramref name="video"/> out of the next check, for a caller that just changed its source and bakes it itself.
+        /// Other frame videos of the same source are still checked.
         /// </summary>
-        internal static void ForgetChange(string assetPath)
+        internal static void SkipNextCheck(FrameVideo video)
         {
-            ChangedGuids.Remove(AssetDatabase.AssetPathToGUID(assetPath));
+            SkippedVideos.Add(video);
         }
 
         static void AddChange(string assetPath)
@@ -92,6 +96,8 @@ namespace Brian.FrameVideo
 
             HashSet<string> changedGuids = new HashSet<string>(ChangedGuids);
             ChangedGuids.Clear();
+            HashSet<FrameVideo> skipped = new HashSet<FrameVideo>(SkippedVideos);
+            SkippedVideos.Clear();
 
             List<FrameVideo> videos = FrameVideoSources.FindAll();
             List<FrameVideo> swept = FrameVideoStreams.Sweep(videos, Path.GetFullPath(FrameVideo.LibraryStreamFolder));
@@ -102,7 +108,7 @@ namespace Brian.FrameVideo
                 for (int i = 0; i < videos.Count; i++)
                 {
                     FrameVideo video = videos[i];
-                    bool isCandidate = changedGuids.Contains(video.sourceGuid) && !swept.Contains(video);
+                    bool isCandidate = changedGuids.Contains(video.sourceGuid) && !swept.Contains(video) && !skipped.Contains(video);
                     if (!isCandidate)
                         continue;
 

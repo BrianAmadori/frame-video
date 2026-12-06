@@ -31,7 +31,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Encodes the image folder at <paramref name="folderPath"/> into a video and bakes a frame video from it.
         /// With <paramref name="video"/>, that frame video moves onto the new video file, which replaces its earlier encode when there is one.
-        /// An earlier encode in the other container, as after the images gained or lost alpha, moves to the trash.
+        /// An earlier encode in the other container, as after the images gained or lost alpha, moves to the trash once the new one bakes.
         /// Without it, the video goes beside the folder as &lt;Folder&gt;.mp4 (or .webm), with a number added when the name is taken,
         /// and a new frame video is made for it.
         /// Shows progress bars the user can cancel. Returns the frame video, baked or not, or null when the encode was canceled or failed.
@@ -80,10 +80,6 @@ namespace Brian.FrameVideo
 
             AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
 
-            // The bake below is the only one this encode needs, so the source watcher doesn't bake the new video again later,
-            // as it would once the user canceled this bake.
-            FrameVideoSourceWatcher.ForgetChange(videoPath);
-
             if (video == null)
                 video = FrameVideoSources.FindBySource(videoPath);
 
@@ -102,10 +98,16 @@ namespace Brian.FrameVideo
             EditorUtility.SetDirty(video);
             AssetDatabase.SaveAssetIfDirty(video);
 
-            if (!keepsContainer && previousVideoPath != null)
+            // The bake below is the only one this frame video needs, so the source watcher doesn't bake it again later,
+            // as it would once the user canceled this bake. The watcher still checks other frame videos of the same file.
+            FrameVideoSourceWatcher.SkipNextCheck(video);
+            FrameVideoBakeResult result = FrameVideoBaker.Bake(video);
+
+            // The older encode stays until the new one baked, so a canceled or failed bake leaves it to go back to.
+            bool canTrashOldEncode = result == FrameVideoBakeResult.Baked && !keepsContainer && previousVideoPath != null;
+            if (canTrashOldEncode)
                 TrashReplacedEncode(previousVideoPath, video);
 
-            FrameVideoBaker.Bake(video);
             return video;
         }
 

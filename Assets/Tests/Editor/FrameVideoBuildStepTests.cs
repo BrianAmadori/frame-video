@@ -195,7 +195,7 @@ namespace Brian.FrameVideo.Tests
 
                 StringAssert.StartsWith("Frame Video: 2 frame videos can't ship in this build:", failure.Message);
                 StringAssert.Contains("\n- Unbaked isn't baked", failure.Message);
-                StringAssert.Contains("\n- Sunrise: its stream file", failure.Message);
+                StringAssert.Contains("\n- Sunrise: this machine has no stream file of its latest bake", failure.Message);
                 Assert.IsFalse(wasHandedOver);
                 Assert.IsFalse(Directory.Exists(staging));
             }

@@ -350,7 +350,10 @@ namespace Brian.FrameVideo
             Close();
         }
 
-        /// <summary>Counts the files and folders in the folder at <paramref name="folder"/> that aren't its images or .meta files.</summary>
+        /// <summary>
+        /// Counts the assets in the folder at <paramref name="folder"/> that aren't its images: files and folders Unity imports,
+        /// so hidden files, names that start with a dot or end with ~, and .meta files don't count.
+        /// </summary>
         static int CountOtherEntries(string folder)
         {
             string[] entries = Directory.GetFileSystemEntries(FrameVideoSources.PhysicalPath(folder));
@@ -358,7 +361,12 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < entries.Length; i++)
             {
-                bool isOther = !entries[i].EndsWith(".meta", System.StringComparison.OrdinalIgnoreCase) && !FrameVideoSources.IsImageFile(entries[i]);
+                string name = Path.GetFileName(entries[i]);
+                bool isHidden = name.StartsWith(".") || name.EndsWith("~") || (File.GetAttributes(entries[i]) & FileAttributes.Hidden) != 0;
+                bool isImage = File.Exists(entries[i]) && FrameVideoSources.IsImageFile(entries[i]);
+                bool isMeta = name.EndsWith(".meta", System.StringComparison.OrdinalIgnoreCase);
+
+                bool isOther = !isHidden && !isImage && !isMeta;
                 if (isOther)
                     count++;
             }
