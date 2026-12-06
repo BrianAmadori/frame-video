@@ -117,21 +117,39 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video, by asset path, that comes from the source at <paramref name="sourcePath"/>:
-        /// the video file's own frame video, or the frame video encoded from that image folder. Returns null when there is none.
+        /// Returns the asset paths of every frame video asset file in the project, as an older version of the package made beside a video.
+        /// Such a file has no stream any more: the frame video is now its video file's own, once that file's importer is set to Frame Video.
         /// </summary>
-        public static FrameVideo FindBySource(string sourcePath)
+        public static List<string> FindOldAssetFiles()
         {
-            string sourceGuid = AssetDatabase.AssetPathToGUID(sourcePath);
-            if (string.IsNullOrEmpty(sourceGuid))
+            string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
+            List<string> paths = new List<string>();
+
+            for (int i = 0; i < guids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                if (!FrameVideoImporter.IsImportedBy(path))
+                    paths.Add(path);
+            }
+
+            paths.Sort(string.CompareOrdinal);
+            return paths;
+        }
+
+        /// <summary>
+        /// Returns the first frame video, by asset path, encoded from the image folder at <paramref name="folderPath"/>, or null when there is none.
+        /// </summary>
+        public static FrameVideo FindEncodedFrom(string folderPath)
+        {
+            string folderGuid = AssetDatabase.AssetPathToGUID(folderPath);
+            if (string.IsNullOrEmpty(folderGuid))
                 return null;
 
             List<FrameVideo> videos = FindAll();
 
             for (int i = 0; i < videos.Count; i++)
             {
-                bool isFromSource = AssetDatabase.GetAssetPath(videos[i]) == sourcePath || videos[i].encodedFromGuid == sourceGuid;
-                if (isFromSource)
+                if (videos[i].encodedFromGuid == folderGuid)
                     return videos[i];
             }
 
@@ -149,7 +167,7 @@ namespace Brian.FrameVideo
         {
             if (AssetDatabase.IsValidFolder(sourcePath))
             {
-                FrameVideo encoded = FindBySource(sourcePath);
+                FrameVideo encoded = FindEncodedFrom(sourcePath);
                 if (encoded != null)
                     onReady(encoded);
                 else

@@ -63,11 +63,19 @@ namespace Brian.FrameVideo
             {
                 ClearStaging(staging);
 
-                if (videos.Count == 0)
-                    return;
-
                 problems = Check(videos, target);
-                if (problems.Count > 0)
+
+                // A frame video asset file an older version of the package made has no stream any more, so a reference to it would show nothing.
+                List<string> oldAssetFiles = FrameVideoSources.FindOldAssetFiles();
+
+                for (int i = 0; i < oldAssetFiles.Count; i++)
+                {
+                    problems.Add($"{oldAssetFiles[i]} is a frame video asset file from an older version of Frame Video, which has no frames to ship. "
+                                 + "Set its video file's importer to Frame Video, point its references at that video file, then delete it.");
+                }
+
+                bool canStage = problems.Count == 0 && videos.Count > 0;
+                if (!canStage)
                     return;
 
                 Stage(videos, staging);
@@ -158,19 +166,19 @@ namespace Brian.FrameVideo
             string path = video.streamPath;
             bool hasStream = path != null && File.Exists(path);
             if (!hasStream)
-                return "its import has no stream file. Click Bake in its inspector.";
+                return "its import has no stream file. Reimport the video file.";
 
             try
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     if (!MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
-                        return "its stream file doesn't match the bake result on the frame video. Bake it again.";
+                        return "its stream file doesn't match the bake result on the frame video. Reimport the video file.";
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
             {
-                return $"its stream file {path} can't be read: {exception.Message} Bake it again.";
+                return $"its stream file {path} can't be read: {exception.Message} Reimport the video file.";
             }
 
             return null;

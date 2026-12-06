@@ -293,7 +293,7 @@ namespace Brian.FrameVideo
             Texture2D videoFrame = VideoFrameAt(frame);
             if (videoFrame == null)
             {
-                EditorGUI.HelpBox(picture, "The frame video's stream file can't be read. Bake it again.", MessageType.Warning);
+                EditorGUI.HelpBox(picture, "The frame video's stream file can't be read. Reimport its video file.", MessageType.Warning);
                 return;
             }
 

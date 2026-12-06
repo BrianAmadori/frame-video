@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -26,9 +27,24 @@ namespace Brian.FrameVideo
         /// <summary>The GUID of the one new video file whose first import doesn't bake, since its settings come next and their import bakes it.</summary>
         internal static string deferredBakeGuid;
 
+        /// <summary>The folder, relative to the project folder, where an older version of the package baked its stream files.</summary>
+        const string OldStreamFolder = "Library/FrameVideos";
+
         static FrameVideoImports()
         {
+            EditorApplication.delayCall += DeleteOldStreamFolder;
             EditorApplication.delayCall += OfferOncePerSession;
+        }
+
+        /// <summary>Deletes the stream files an older version of the package baked into Library, which nothing reads any more.</summary>
+        static void DeleteOldStreamFolder()
+        {
+            string folder = Path.GetFullPath(OldStreamFolder);
+            if (!Directory.Exists(folder))
+                return;
+
+            FrameVideoFileRetry.DeleteLeftover(folder);
+            Debug.Log($"Frame Video deleted {OldStreamFolder}: an older version of the package baked its stream files there, and nothing reads them any more.");
         }
 
         /// <summary>

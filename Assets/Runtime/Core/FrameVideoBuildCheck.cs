@@ -46,7 +46,7 @@ namespace Brian.FrameVideo
 
                 if (string.IsNullOrEmpty(entry.streamId))
                 {
-                    problems.Add($"{entry.name} has no stream ID. Bake it again.");
+                    problems.Add($"{entry.name} has no stream ID. Reimport the video file.");
                     continue;
                 }
 

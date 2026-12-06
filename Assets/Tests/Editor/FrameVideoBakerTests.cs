@@ -133,11 +133,15 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeFrames_Canceled_DeletesThePartialStreamAndLeavesTheVideoUnbaked()
+        public void BakeFrames_Canceled_DeletesThePartialStreamAndKeepsTheEarlierBakeResult()
         {
-            // A cancel at the first frame ends the bake after it created the stream file, which goes, and no bake result is written.
-            string streamPath = Path.Combine(folder, "Canceled.fvstream");
+            // A 1-frame bake succeeds first. A cancel at the first frame of a 2-frame bake then ends it after it created its stream file,
+            // which goes, and the frame video keeps the 1-frame bake result.
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, Path.Combine(folder, "Baked.fvstream")));
+            Assert.AreEqual(1, video.frameCount);
+
+            string streamPath = Path.Combine(folder, "Canceled.fvstream");
             FrameVideoBaker.CancelsForTests = () => true;
 
             FrameVideoBakeResult result;
@@ -152,7 +156,7 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreEqual(FrameVideoBakeResult.Canceled, result);
             Assert.IsFalse(File.Exists(streamPath), streamPath);
-            Assert.IsFalse(video.isBaked);
+            Assert.AreEqual(1, video.frameCount);
         }
 
         [Test]
