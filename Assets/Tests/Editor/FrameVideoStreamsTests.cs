@@ -93,6 +93,8 @@ namespace Brian.FrameVideo.Tests
             original.frameCount = 3;
             original.framesPerSecond = 10;
             original.bakeHash = "ember-bake";
+            EditorUtility.SetDirty(original);
+            AssetDatabase.SaveAssetIfDirty(original);
             WriteLibraryStream(original.streamPath, new byte[] { 1, 2, 3 });
             FrameVideoStreams.WriteBakeRecord(original.streamPath, "ember-bake", "");
 
@@ -107,7 +109,26 @@ namespace Brian.FrameVideo.Tests
             Assert.AreNotEqual(original.streamId, copy.streamId);
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(copy.streamPath));
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(original.streamPath));
+            Assert.IsTrue(copy.isBaked);
             Assert.IsFalse(FrameVideoStreams.IsMissingHere(copy));
+        }
+
+        [Test]
+        public void Sweep_AnImageFolderFrameVideosStreamWithNoRecord_KeepsItAsTheAssetsBake()
+        {
+            // An older version of the package baked this frame video from its image folder, which can't bake now, and wrote no record.
+            FrameVideo baked = TestFrameVideos.BakeBlack(folder, "Older", 2);
+            created.Add(baked);
+            File.Delete(Path.ChangeExtension(baked.streamPath, ".fvbake"));
+            string imageFolder = AssetFolder + "/Images";
+            CreateAsset("Placeholder");
+            AssetDatabase.CreateFolder(AssetFolder, "Images");
+            baked.sourceGuid = AssetDatabase.AssetPathToGUID(imageFolder);
+
+            FrameVideoStreams.Sweep(new[] { baked }, Path.Combine(folder, "Library"));
+
+            Assert.IsFalse(FrameVideoStreams.IsMissingHere(baked));
+            CollectionAssert.IsEmpty(bakeRequests);
         }
 
         [Test]

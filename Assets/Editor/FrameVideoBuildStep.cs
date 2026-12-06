@@ -58,13 +58,15 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoStreams.SyncStreamId(video);
                     FrameVideoStreams.MoveStreamFromBesideAsset(video);
+                    FrameVideoStreams.AdoptUnrecordedStream(video);
 
                     bool canBake = FrameVideoStreams.IsMissingHere(video) && !FrameVideoStreams.BakesFromImageFolder(video);
                     if (canBake)
                         FrameVideoStreams.BakeMissing(video);
                 }
-                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                catch (Exception exception)
                 {
+                    // One frame video that can't bake leaves its stream missing, which Check reports. The others still bake.
                     UnityEngine.Debug.LogException(exception, video);
                 }
             }
@@ -196,12 +198,7 @@ namespace Brian.FrameVideo
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
-                    bool matchesAsset = header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
-                        && header.contentWidth == video.contentWidth && header.contentHeight == video.contentHeight
-                        && header.framesPerSecond == video.framesPerSecond && header.textureFormat == (int)video.textureFormat;
-
-                    if (!matchesAsset)
+                    if (!FrameVideoStreams.MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
                         return "its stream file doesn't match the bake result on the asset. Bake it again.";
                 }
             }

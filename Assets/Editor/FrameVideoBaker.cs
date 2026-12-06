@@ -394,7 +394,22 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                ReplaceStream(tempPath, streamPath);
+                // The old record goes before the stream changes, and comes back with the old stream when the replace fails.
+                string oldBakeHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string oldSourceSignature);
+                FrameVideoStreams.DeleteBakeRecord(streamPath);
+
+                try
+                {
+                    ReplaceStream(tempPath, streamPath);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    if (oldBakeHash != null)
+                        FrameVideoStreams.WriteBakeRecord(streamPath, oldBakeHash, oldSourceSignature);
+
+                    throw;
+                }
+
                 video.streamRevision++;
                 ApplyResult(video, header, textureFormat, sourceHash);
                 FrameVideoStreams.WriteBakeRecord(streamPath, video.bakeHash, sourceSignature);

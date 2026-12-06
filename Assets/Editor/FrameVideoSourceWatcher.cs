@@ -162,9 +162,10 @@ namespace Brian.FrameVideo
             if (!File.Exists(streamPath))
                 return true;
 
+            string signature = FrameVideoBaker.SourceSignature(sourceFiles);
             string recordedHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string recordedSignature);
-            bool isSourceUnchanged = recordedHash == video.bakeHash && recordedSignature == FrameVideoBaker.SourceSignature(sourceFiles);
-            if (isSourceUnchanged)
+            bool isRecordCurrent = recordedHash == video.bakeHash;
+            if (isRecordCurrent && recordedSignature == signature)
                 return false;
 
             string sourceHash = FrameVideoBaker.ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar("Checking frame video sources", video.name, progress));
@@ -173,7 +174,14 @@ namespace Brian.FrameVideo
             if (sourceHash == null)
                 return false;
 
-            return FrameVideoBaker.CombineBakeHash(video, sourceHash) != video.bakeHash;
+            bool isStale = FrameVideoBaker.CombineBakeHash(video, sourceHash) != video.bakeHash;
+
+            // A source with the same contents under a new signature, as after a project move or a checkout that rewrote it,
+            // gets the new signature recorded, so the next check reads nothing.
+            if (!isStale && isRecordCurrent)
+                FrameVideoStreams.WriteBakeRecord(streamPath, recordedHash, signature);
+
+            return isStale;
         }
     }
 }

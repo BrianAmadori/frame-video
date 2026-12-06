@@ -115,6 +115,15 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>
+        /// Deletes the bake record beside the stream file at <paramref name="streamPath"/>. Call it before replacing the stream,
+        /// so a bake cut short never leaves the old bake's record beside new frames: the stream then counts as missing until a bake records it.
+        /// </summary>
+        public static void DeleteBakeRecord(string streamPath)
+        {
+            FrameVideoFileRetry.DeleteLeftover(BakeRecordPathOf(streamPath));
+        }
+
         static string BakeRecordPathOf(string streamPath)
         {
             return Path.ChangeExtension(streamPath, BakeRecordExtension);
@@ -168,12 +177,14 @@ namespace Brian.FrameVideo
                 return false;
 
             // A clone that never ran git lfs pull holds a small pointer file in place of the stream. It isn't moved, so the sweep bakes instead.
+            // A file that stays beside a package's frame video is versioned with it, so it replaces a Library copy of another bake.
             bool isStream = IsReadableStream(besideFile);
             string libraryPath = video.streamPath;
-            if (isStream && !File.Exists(libraryPath))
+            bool needsCopy = !File.Exists(libraryPath) || ReadBakeRecord(libraryPath, out string _) != video.bakeHash;
+            if (isStream && needsCopy)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(libraryPath));
-                File.Copy(besideFile, libraryPath);
+                File.Copy(besideFile, libraryPath, true);
 
                 // The file beside the asset was versioned with it, so it holds the bake the asset names.
                 WriteBakeRecord(libraryPath, video.bakeHash, "");
@@ -189,6 +200,47 @@ namespace Brian.FrameVideo
                 Debug.Log($"Frame video '{video.name}': deleted {besideAssetPath}, which isn't a readable stream file, such as a Git LFS pointer that was never pulled.", video);
 
             return true;
+        }
+
+        /// <summary>
+        /// Records the stream file of <paramref name="video"/> as the asset's bake when an older version of the package baked it,
+        /// so it has no bake record, and it can't bake again: its source is still an image folder.
+        /// The stream counts only when its header matches the asset's bake result. Other frame videos bake again instead, which writes a record.
+        /// Returns true when it recorded the stream.
+        /// </summary>
+        public static bool AdoptUnrecordedStream(FrameVideo video)
+        {
+            if (!video.isBaked || !BakesFromImageFolder(video))
+                return false;
+
+            string path = video.streamPath;
+            bool isUnrecorded = path != null && File.Exists(path) && ReadBakeRecord(path, out string _) == null;
+            if (!isUnrecorded)
+                return false;
+
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (!MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
+                        return false;
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+            {
+                return false;
+            }
+
+            WriteBakeRecord(path, video.bakeHash, "");
+            return true;
+        }
+
+        /// <summary>True when a stream's <paramref name="header"/> holds the frame size, frame count, frame rate and format <paramref name="video"/>'s bake result names.</summary>
+        public static bool MatchesBakeResult(FrameVideo video, FrameVideoStreamHeader header)
+        {
+            return header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
+                   && header.contentWidth == video.contentWidth && header.contentHeight == video.contentHeight
+                   && header.framesPerSecond == video.framesPerSecond && header.textureFormat == (int)video.textureFormat;
         }
 
         static bool IsReadableStream(string path)
@@ -229,6 +281,7 @@ namespace Brian.FrameVideo
                 {
                     SyncStreamId(video);
                     MoveStreamFromBesideAsset(video);
+                    AdoptUnrecordedStream(video);
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
@@ -269,7 +322,9 @@ namespace Brian.FrameVideo
                         result = FrameVideoBakeResult.Failed;
                     }
 
-                    if (result == FrameVideoBakeResult.Failed)
+                    // A bake whose record couldn't be written still counts as missing, and would bake again on every sweep.
+                    bool hasFailed = result == FrameVideoBakeResult.Failed || (result == FrameVideoBakeResult.Baked && IsMissingHere(video));
+                    if (hasFailed)
                         sweepFailedStreamIds += video.streamId + "|";
 
                     if (result == FrameVideoBakeResult.Canceled)
