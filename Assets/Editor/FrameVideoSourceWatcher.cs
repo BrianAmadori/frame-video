@@ -60,6 +60,14 @@ namespace Brian.FrameVideo
             EditorApplication.delayCall += CheckFrameVideos;
         }
 
+        /// <summary>
+        /// Drops the pending change of the video file at <paramref name="assetPath"/>, for a caller that just imported it and bakes it itself.
+        /// </summary>
+        internal static void ForgetChange(string assetPath)
+        {
+            ChangedGuids.Remove(AssetDatabase.AssetPathToGUID(assetPath));
+        }
+
         static void AddChange(string assetPath)
         {
             // Only a video file can be a source, so other imports never load the frame videos.
@@ -134,7 +142,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// True when <paramref name="video"/>'s bake no longer matches its source and settings, or its stream file is missing.
         /// False when its source is gone, since there is nothing to bake from.
-        /// A stream written after every source file counts as up to date without reading the source,
+        /// A source whose files kept the paths, sizes and write times they had at this machine's bake counts as unchanged without reading it,
         /// so reimporting a whole project reads no video in full.
         /// </summary>
         static bool IsStale(FrameVideo video)
@@ -144,22 +152,13 @@ namespace Brian.FrameVideo
             if (sourceFiles == null)
                 return false;
 
-            FileInfo stream = new FileInfo(video.streamPath);
-            if (!stream.Exists)
+            string streamPath = video.streamPath;
+            if (!File.Exists(streamPath))
                 return true;
 
-            DateTime newestSource = DateTime.MinValue;
-
-            for (int i = 0; i < sourceFiles.Count; i++)
-            {
-                DateTime written = File.GetLastWriteTimeUtc(sourceFiles[i]);
-                if (written > newestSource)
-                    newestSource = written;
-            }
-
-            bool isStreamNewest = stream.LastWriteTimeUtc > newestSource;
-
-            if (isStreamNewest)
+            string recordedHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string recordedSignature);
+            bool isSourceUnchanged = recordedHash == video.bakeHash && recordedSignature == FrameVideoBaker.SourceSignature(sourceFiles);
+            if (isSourceUnchanged)
                 return false;
 
             string sourceHash = FrameVideoBaker.ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar("Checking frame video sources", video.name, progress));

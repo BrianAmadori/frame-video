@@ -73,7 +73,7 @@ namespace Brian.FrameVideo.Tests
             List<string> problems = FrameVideoBuildStep.Check(new[] { ember }, BuildTarget.StandaloneWindows64);
 
             Assert.AreEqual(1, problems.Count);
-            StringAssert.Contains("isn't on this machine", problems[0]);
+            StringAssert.Contains("no stream file of its latest bake", problems[0]);
         }
 
         [Test]

@@ -45,7 +45,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// True when <paramref name="video"/> was baked, on some machine, but its stream file isn't on this one, as after a clone or a pull.
+        /// The extension of the bake record beside each stream file, &lt;streamId&gt;.fvbake, which names the bake the stream holds.
+        /// </summary>
+        const string BakeRecordExtension = ".fvbake";
+
+        /// <summary>
+        /// True when <paramref name="video"/> was baked, on some machine, but this machine has no stream of that bake:
+        /// its stream file is missing, as after a clone, or holds another bake, as after a pull of a bake made elsewhere.
         /// </summary>
         public static bool IsMissingHere(FrameVideo video)
         {
@@ -53,7 +59,65 @@ namespace Brian.FrameVideo
                 return false;
 
             string path = video.streamPath;
-            return path == null || !File.Exists(path);
+            if (path == null || !File.Exists(path))
+                return true;
+
+            return ReadBakeRecord(path, out string _) != video.bakeHash;
+        }
+
+        /// <summary>
+        /// Records, beside the stream file at <paramref name="streamPath"/>, that it holds the bake <paramref name="bakeHash"/>
+        /// of the source files whose <paramref name="sourceSignature"/> is given. Logs a warning instead of throwing when it can't write the record:
+        /// the stream then counts as missing, and bakes again.
+        /// </summary>
+        /// <param name="streamPath">The stream file's full path.</param>
+        /// <param name="bakeHash">The <see cref="FrameVideo.bakeHash"/> the stream was baked with.</param>
+        /// <param name="sourceSignature">The source files' signature when they were baked, or empty when it isn't known.</param>
+        public static void WriteBakeRecord(string streamPath, string bakeHash, string sourceSignature)
+        {
+            string recordPath = BakeRecordPathOf(streamPath);
+
+            try
+            {
+                FrameVideoFileRetry.WhileLocked(() => File.WriteAllText(recordPath, bakeHash + "\n" + sourceSignature));
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"Frame Video couldn't record which bake {streamPath} holds, so it bakes again later: {exception.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Returns the bake hash recorded beside the stream file at <paramref name="streamPath"/>, and the source files' signature at that bake,
+        /// or null and an empty signature when there is no readable record.
+        /// </summary>
+        public static string ReadBakeRecord(string streamPath, out string sourceSignature)
+        {
+            sourceSignature = "";
+            string recordPath = BakeRecordPathOf(streamPath);
+
+            try
+            {
+                if (!File.Exists(recordPath))
+                    return null;
+
+                string record = File.ReadAllText(recordPath);
+                int lineEnd = record.IndexOf('\n');
+                if (lineEnd < 0)
+                    return record;
+
+                sourceSignature = record.Substring(lineEnd + 1);
+                return record.Substring(0, lineEnd);
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        static string BakeRecordPathOf(string streamPath)
+        {
+            return Path.ChangeExtension(streamPath, BakeRecordExtension);
         }
 
         /// <summary>
@@ -77,6 +141,10 @@ namespace Brian.FrameVideo
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(newPath));
                 File.Copy(oldPath, newPath);
+
+                string bakeHash = ReadBakeRecord(oldPath, out string sourceSignature);
+                if (bakeHash != null)
+                    WriteBakeRecord(newPath, bakeHash, sourceSignature);
             }
 
             EditorUtility.SetDirty(video);
@@ -106,6 +174,9 @@ namespace Brian.FrameVideo
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(libraryPath));
                 File.Copy(besideFile, libraryPath);
+
+                // The file beside the asset was versioned with it, so it holds the bake the asset names.
+                WriteBakeRecord(libraryPath, video.bakeHash, "");
             }
 
             // A frame video in a read-only package keeps the file beside it, and reads its Library copy.
@@ -184,8 +255,19 @@ namespace Brian.FrameVideo
                     if (HasSweepBakeFailed(video))
                         continue;
 
-                    Debug.Log($"Frame video '{video.name}' bakes: its stream file isn't on this machine yet.", video);
-                    FrameVideoBakeResult result = BakeMissing(video);
+                    Debug.Log($"Frame video '{video.name}' bakes: this machine has no stream file of its latest bake yet.", video);
+                    FrameVideoBakeResult result;
+
+                    // A bake that throws counts as failed, so the other frame videos still bake and the orphans still go.
+                    try
+                    {
+                        result = BakeMissing(video);
+                    }
+                    catch (Exception exception)
+                    {
+                        Debug.LogException(exception, video);
+                        result = FrameVideoBakeResult.Failed;
+                    }
 
                     if (result == FrameVideoBakeResult.Failed)
                         sweepFailedStreamIds += video.streamId + "|";
@@ -229,16 +311,17 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Deletes every .fvstream file in <paramref name="folder"/> whose name isn't one of <paramref name="streamIds"/>.
+        /// Deletes every .fvstream file and bake record in <paramref name="folder"/> whose name isn't one of <paramref name="streamIds"/>.
         /// </summary>
         public static void DeleteOrphans(string folder, ICollection<string> streamIds)
         {
             if (!Directory.Exists(folder))
                 return;
 
-            string[] files = Directory.GetFiles(folder, "*" + FrameVideoStreamFormat.FileExtension);
+            List<string> files = new List<string>(Directory.GetFiles(folder, "*" + FrameVideoStreamFormat.FileExtension));
+            files.AddRange(Directory.GetFiles(folder, "*" + BakeRecordExtension));
 
-            for (int i = 0; i < files.Length; i++)
+            for (int i = 0; i < files.Count; i++)
             {
                 string streamId = Path.GetFileNameWithoutExtension(files[i]);
                 if (streamIds.Contains(streamId))
@@ -251,7 +334,7 @@ namespace Brian.FrameVideo
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
                     // A reader can hold the file open. The next sweep tries again.
-                    Debug.LogWarning($"Frame Video couldn't delete the unused stream file {files[i]}: {exception.Message}");
+                    Debug.LogWarning($"Frame Video couldn't delete the unused file {files[i]}: {exception.Message}");
                 }
             }
         }

@@ -176,6 +176,51 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(8, video.contentHeight);
         }
 
+        [Test]
+        public void EncodeAndBake_AgainAfterTheBakeRateChanged_KeepsTheImagesRateAndTheBakeRate()
+        {
+            // The images play at 30 fps. The author then bakes at 15 fps, and encodes again a quality step better.
+            string imageFolder = AssetFolder + "/Rates";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "r0", "r1", "r2", "r3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            Assert.IsNotNull(video);
+            video.frameRate = 15;
+
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, video);
+
+            Assert.AreSame(video, encodedAgain);
+            Assert.AreEqual(30f, video.encodeFrameRate);
+            Assert.AreEqual(15f, video.frameRate);
+            Assert.AreEqual(15f, video.framesPerSecond);
+            Assert.AreEqual(11, video.encodeQuality);
+        }
+
+        [Test]
+        public void EncodeAndBake_ImagesThatGainedAlpha_ReplaceTheOlderEncode()
+        {
+            // Opaque images encode to Images.mp4. Once they hold alpha, the next encode is Images.webm, and Images.mp4 goes to the trash.
+            string imageFolder = AssetFolder + "/Images";
+            string physicalFolder = FrameVideoSources.PhysicalPath(imageFolder);
+            Directory.CreateDirectory(physicalFolder);
+            string[] names = { "a0", "a1", "a2" };
+            WriteImages(physicalFolder, names, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            Assert.IsNotNull(video);
+            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+
+            WriteImages(physicalFolder, names, new[] { new Color32(0, 0, 0, 0), new Color32(128, 128, 128, 128), Gray(255) }, 64, 48);
+            AssetDatabase.Refresh();
+            FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, video);
+
+            Assert.AreEqual(AssetFolder + "/Images.webm", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+            Assert.IsFalse(File.Exists(FrameVideoSources.PhysicalPath(AssetFolder + "/Images.mp4")));
+        }
+
         static Color32 Gray(byte value)
         {
             return new Color32(value, value, value, 255);

@@ -182,9 +182,15 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static string StreamProblemOf(FrameVideo video)
         {
+            if (FrameVideoStreams.IsMissingHere(video))
+            {
+                if (FrameVideoStreams.BakesFromImageFolder(video))
+                    return "this machine has no stream file of its latest bake, and its source is an image folder, which can't bake. Encode Images to Video in its inspector.";
+
+                return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
+            }
+
             string path = video.streamPath;
-            if (path == null || !File.Exists(path))
-                return "its stream file isn't on this machine, and baking it failed. The console says why.";
 
             try
             {

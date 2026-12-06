@@ -89,28 +89,47 @@ namespace Brian.FrameVideo
         /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
         public void WriteFrame(bool[] storedBlocks, byte[] storedBlockData, int offset)
         {
+            if (storedBlocks.Length != header.blockCount)
+                throw new ArgumentException($"A frame has {header.blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
+
+            FrameVideoBlockMap.GetRuns(storedBlocks, runs);
+            WriteFrame(runs, storedBlockData, offset);
+        }
+
+        /// <summary>
+        /// Writes the next frame: its block map, then its stored blocks.
+        /// </summary>
+        /// <param name="blockRuns">The frame's block map as run lengths, as <see cref="FrameVideoBlockMap.GetRuns"/> makes them: empty first.</param>
+        /// <param name="storedBlockData">Holds the compressed stored blocks, in block order and back to back, one per stored block.</param>
+        /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
+        public void WriteFrame(List<int> blockRuns, byte[] storedBlockData, int offset)
+        {
             int blockCount = header.blockCount;
 
             bool isTooManyFrames = isFrameCountKnown && framesWritten >= header.frameCount;
             if (isTooManyFrames)
                 throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, and all of them are written.");
 
-            if (storedBlocks.Length != blockCount)
-                throw new ArgumentException($"A frame has {blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
-
+            long runBlocks = 0;
             int storedCount = 0;
-            for (int i = 0; i < blockCount; i++)
+            for (int i = 0; i < blockRuns.Count; i++)
             {
-                if (storedBlocks[i])
-                    storedCount++;
+                runBlocks += blockRuns[i];
+
+                // Runs alternate empty and stored, starting with an empty one.
+                if (i % 2 == 1)
+                    storedCount += blockRuns[i];
             }
+
+            if (runBlocks != blockCount)
+                throw new ArgumentException($"A frame has {blockCount} blocks, but its runs add up to {runBlocks}.", nameof(blockRuns));
 
             int storedBytes = storedCount * header.blockSize;
             if (offset + storedBytes > storedBlockData.Length)
                 throw new ArgumentException($"The frame stores {storedCount} blocks, {storedBytes} bytes, past the end of the block data.", nameof(storedBlockData));
 
             long frameStart = frameData.Position;
-            int size = FrameVideoBlockMap.Write(storedBlocks, frameData, runs);
+            int size = FrameVideoBlockMap.WriteRuns(blockRuns, frameData);
             frameData.Write(storedBlockData, offset, storedBytes);
             size += storedBytes;
 

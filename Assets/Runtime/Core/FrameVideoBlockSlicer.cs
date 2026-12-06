@@ -5,7 +5,7 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Cuts the compressed chunks a <see cref="FrameVideoBlockPacker"/>'s chunks became back into frames, in frame order.
-    /// Add each frame's block flags as the packer packs it, and each compressed chunk in chunk order.
+    /// Add each frame's block runs as the packer packs it, and each compressed chunk in chunk order.
     /// A frame is ready once every chunk its blocks went into has come back.
     /// </summary>
     public sealed class FrameVideoBlockSlicer
@@ -19,7 +19,7 @@ namespace Brian.FrameVideo
 
         struct PendingFrame
         {
-            public bool[] storedBlocks;
+            public List<int> blockRuns;
             public int blockCount;
         }
 
@@ -33,11 +33,13 @@ namespace Brian.FrameVideo
         public int pendingFrameCount => pendingFrames.Count;
 
         /// <summary>
-        /// Adds the next frame: its block flags, which the slicer keeps until the frame is taken, and how many of its blocks are stored.
+        /// Adds the next frame: its block map's runs, as <see cref="FrameVideoBlockMap.GetRuns"/> makes them, which the slicer keeps until
+        /// the frame is taken, and how many of its blocks are stored.
+        /// A frame waits until the chunk its last blocks went into fills, so it keeps only its runs: few for a mostly empty frame.
         /// </summary>
-        public void AddFrame(bool[] storedBlocks, int blockCount)
+        public void AddFrame(List<int> blockRuns, int blockCount)
         {
-            pendingFrames.Enqueue(new PendingFrame { storedBlocks = storedBlocks, blockCount = blockCount });
+            pendingFrames.Enqueue(new PendingFrame { blockRuns = blockRuns, blockCount = blockCount });
         }
 
         /// <summary>
@@ -68,12 +70,12 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Takes the next frame when all its blocks have come back. Returns false when it hasn't, or when no frame is pending.
         /// </summary>
-        /// <param name="storedBlocks">The frame's block flags, as added.</param>
+        /// <param name="blockRuns">The frame's block runs, as added.</param>
         /// <param name="blockData">Holds the frame's compressed stored blocks, back to back, until the next <see cref="AddCompressedChunk"/>.</param>
         /// <param name="offset">Where the frame's first block starts in <paramref name="blockData"/>.</param>
-        public bool TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset)
+        public bool TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset)
         {
-            storedBlocks = null;
+            blockRuns = null;
             blockData = blocks;
             offset = start;
 
@@ -86,7 +88,7 @@ namespace Brian.FrameVideo
                 return false;
 
             pendingFrames.Dequeue();
-            storedBlocks = next.storedBlocks;
+            blockRuns = next.blockRuns;
             start += byteCount;
             return true;
         }

@@ -58,8 +58,12 @@ namespace Brian.FrameVideo.Tests
 
             for (int i = 0; i < libraryFiles.Count; i++)
             {
+                string record = Path.ChangeExtension(libraryFiles[i], ".fvbake");
                 if (File.Exists(libraryFiles[i]))
                     File.Delete(libraryFiles[i]);
+
+                if (File.Exists(record))
+                    File.Delete(record);
             }
 
             libraryFiles.Clear();
@@ -86,7 +90,11 @@ namespace Brian.FrameVideo.Tests
         {
             FrameVideo original = CreateAsset("Ember");
             FrameVideoStreams.SyncStreamId(original);
+            original.frameCount = 3;
+            original.framesPerSecond = 10;
+            original.bakeHash = "ember-bake";
             WriteLibraryStream(original.streamPath, new byte[] { 1, 2, 3 });
+            FrameVideoStreams.WriteBakeRecord(original.streamPath, "ember-bake", "");
 
             string copyPath = AssetFolder + "/Ember copy.asset";
             Assert.IsTrue(AssetDatabase.CopyAsset(AssetDatabase.GetAssetPath(original), copyPath));
@@ -99,6 +107,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreNotEqual(original.streamId, copy.streamId);
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(copy.streamPath));
             CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(original.streamPath));
+            Assert.IsFalse(FrameVideoStreams.IsMissingHere(copy));
         }
 
         [Test]
@@ -106,12 +115,48 @@ namespace Brian.FrameVideo.Tests
         {
             FrameVideo ember = BakedVideo("ember");
             FrameVideo sunrise = BakedVideo("sunrise");
-            File.WriteAllBytes(ember.streamPath, new byte[] { 1 });
+            WriteStream(ember, ember.bakeHash);
 
             List<FrameVideo> missing = FrameVideoStreams.Sweep(new[] { ember, sunrise }, folder);
 
             CollectionAssert.AreEqual(new[] { sunrise }, missing);
             CollectionAssert.AreEqual(new[] { sunrise }, bakeRequests);
+        }
+
+        [Test]
+        public void Sweep_AStreamOfAnotherBake_BakesAgain()
+        {
+            // This machine baked ember before a pull brought another machine's re-bake of it, with a new bake hash.
+            FrameVideo ember = BakedVideo("ember");
+            WriteStream(ember, "bake-before-the-pull");
+
+            FrameVideoStreams.Sweep(new[] { ember }, folder);
+
+            CollectionAssert.AreEqual(new[] { ember }, bakeRequests);
+        }
+
+        [Test]
+        public void Sweep_ABakeThatThrows_StillBakesTheOthersAndDeletesOrphans()
+        {
+            FrameVideo ember = BakedVideo("ember");
+            FrameVideo sunrise = BakedVideo("sunrise");
+            string orphan = Path.Combine(folder, "gone.fvstream");
+            File.WriteAllBytes(orphan, new byte[] { 2 });
+            FrameVideoStreams.BakeMissing = video =>
+            {
+                bakeRequests.Add(video);
+                if (video == ember)
+                    throw new InvalidOperationException("The bake broke.");
+
+                return FrameVideoBakeResult.Baked;
+            };
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("The bake broke"));
+
+            FrameVideoStreams.Sweep(new[] { ember, sunrise }, folder);
+
+            CollectionAssert.AreEqual(new[] { ember, sunrise }, bakeRequests);
+            StringAssert.Contains("ember|", FrameVideoStreams.sweepFailedStreamIds);
+            Assert.IsFalse(File.Exists(orphan));
         }
 
         [Test]
@@ -171,17 +216,40 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void MoveStreamFromBesideAsset_AStreamVersionedWithTheAsset_CountsAsItsBake()
+        {
+            FrameVideo baked = TestFrameVideos.BakeBlack(folder, "Baked", 2);
+            created.Add(baked);
+            FrameVideo video = CreateAsset("Ember");
+            FrameVideoStreams.SyncStreamId(video);
+            video.frameCount = baked.frameCount;
+            video.framesPerSecond = baked.framesPerSecond;
+            video.bakeHash = "versioned-bake";
+            string besidePath = AssetFolder + "/Ember.fvstream";
+            File.Copy(baked.streamPath, besidePath);
+            AssetDatabase.ImportAsset(besidePath);
+
+            FrameVideoStreams.MoveStreamFromBesideAsset(video);
+
+            Assert.IsFalse(File.Exists(besidePath));
+            Assert.IsFalse(FrameVideoStreams.IsMissingHere(video));
+        }
+
+        [Test]
         public void Sweep_StreamsNoFrameVideoNames_AreDeleted()
         {
             FrameVideo ember = BakedVideo("a");
-            File.WriteAllBytes(ember.streamPath, new byte[] { 1 });
+            WriteStream(ember, ember.bakeHash);
             string orphan = Path.Combine(folder, "b.fvstream");
             File.WriteAllBytes(orphan, new byte[] { 2 });
+            FrameVideoStreams.WriteBakeRecord(orphan, "b-bake", "");
 
             FrameVideoStreams.Sweep(new[] { ember }, folder);
 
             Assert.IsFalse(File.Exists(orphan));
+            Assert.IsFalse(File.Exists(Path.Combine(folder, "b.fvbake")));
             CollectionAssert.AreEqual(new byte[] { 1 }, File.ReadAllBytes(ember.streamPath));
+            Assert.IsTrue(File.Exists(Path.Combine(folder, "a.fvbake")));
         }
 
         FrameVideo CreateAsset(string name)
@@ -204,9 +272,17 @@ namespace Brian.FrameVideo.Tests
             video.streamId = streamId;
             video.frameCount = 3;
             video.framesPerSecond = 10;
+            video.bakeHash = streamId + "-bake";
             video.streamPathOverride = Path.Combine(folder, streamId + ".fvstream");
             created.Add(video);
             return video;
+        }
+
+        /// <summary>Writes a one-byte stream file for <paramref name="video"/>, recorded as the bake <paramref name="bakeHash"/>.</summary>
+        static void WriteStream(FrameVideo video, string bakeHash)
+        {
+            File.WriteAllBytes(video.streamPath, new byte[] { 1 });
+            FrameVideoStreams.WriteBakeRecord(video.streamPath, bakeHash, "");
         }
 
         void WriteLibraryStream(string path, byte[] bytes)

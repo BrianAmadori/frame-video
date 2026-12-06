@@ -50,6 +50,7 @@ namespace Brian.FrameVideo
         Texture2D texture;
         FrameVideo shownVideo;
         string shownBakeHash;
+        int shownStreamRevision;
         int shownFrame = -1;
         Rect shownContentUv;
 
@@ -883,7 +884,8 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            bool isShown = frameVideo == shownVideo && frame == shownFrame && frameVideo.bakeHash == shownBakeHash;
+            bool isShown = frameVideo == shownVideo && frame == shownFrame && frameVideo.bakeHash == shownBakeHash
+                           && frameVideo.streamRevision == shownStreamRevision;
             bool isReadLate = false;
 
             if (!isShown)
@@ -911,6 +913,7 @@ namespace Brian.FrameVideo
                 shownVideo = frameVideo;
                 shownFrame = frame;
                 shownBakeHash = frameVideo.bakeHash;
+                shownStreamRevision = frameVideo.streamRevision;
                 shownContentUv = new Rect(0, 0, FrameVideoPadding.ContentUvSize(header.contentWidth, header.width), FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
             }
 

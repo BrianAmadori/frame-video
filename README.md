@@ -31,8 +31,8 @@ The bake reads only video files, because a video takes far less space in version
 The *Encode Review* window opens next. It plays the images on the left and the baked frame video, as the game shows it, on the right, with one scrub bar, Play button and frame steps for both. *A/B* shows one side at a time, larger, to flick between them on one frame. Its buttons:
 
 - *Keep PNGs* closes the window.
-- *Move PNGs to Trash* moves the folder to the trash, after a confirmation that shows its file count and size.
-- *Encode Again at Higher Quality* encodes one CRF step better, bakes again, and shows the new frames.
+- *Move PNGs to Trash* moves the folder to the trash, after a confirmation that shows its file count and size. When the folder also holds other files or folders, only the images go, and the folder stays with the rest.
+- *Encode Again at Higher Quality* encodes one CRF step better, at the images' frame rate, bakes again, and shows the new frames. The bake keeps its own *Frame Rate*. When the images gained or lost alpha since the last encode, the new encode changes container, and the old video file goes to the trash.
 
 Closing the window keeps the images. While the folder exists, the frame video's inspector reopens the window with *Review Against Source Images*. A frame video that an older version of the package baked straight from an image folder shows *Encode Images to Video...* in its inspector, which moves it onto an encoded video.
 
@@ -40,7 +40,7 @@ Closing the window keeps the images. While the folder exists, the frame video's 
 
 A frame video asset holds the bake settings and the bake result. The frames themselves go into a stream file, `Library/FrameVideos/<asset GUID>.fvstream`, which each machine bakes for itself, the way Unity imports textures into `Library`. Version control holds only the source video and the asset.
 
-- After the editor loads, and after each import, every baked frame video whose stream file isn't on this machine bakes, as on a fresh clone or after a pull. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button. A frame video whose bake fails isn't baked again on its own until the editor restarts, so an import never waits on a bake that can't succeed.
+- After the editor loads, and after each import, every baked frame video bakes when this machine has no stream file of its latest bake: on a fresh clone, or after a pull of a bake made on another machine. A small `<streamId>.fvbake` file beside each stream in `Library/FrameVideos` records which bake the stream holds. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button. A frame video whose bake fails isn't baked again on its own until the editor restarts, so an import never waits on a bake that can't succeed.
 - A copied frame video (Ctrl+D) gets its own stream, starting from a copy of the original's frames. Moving or renaming one keeps its stream. Deleting one deletes its stream, and stream files that no frame video names are deleted too.
 - A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own. A Git LFS pointer left there by a clone that never pulled is deleted instead, and the frame video bakes.
 
@@ -115,7 +115,7 @@ On an object with a renderer, the surface sets the frame on the material's *Text
 
 ## Builds
 
-A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. First, the build step bakes every frame video whose stream file isn't on this machine yet, so a fresh build machine needs ffmpeg. It then copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. First, the build step bakes every frame video whose latest bake has no stream file on this machine yet, so a fresh build machine needs ffmpeg. It then copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
 
 The build stops, with a list, when a frame video can't ship:
 
