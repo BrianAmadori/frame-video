@@ -82,9 +82,7 @@ namespace Brian.FrameVideo
             string assetPath = AssetDatabase.GetAssetPath(video);
             if (FrameVideoImporter.IsImportedBy(assetPath))
             {
-                AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
-
-                FrameVideo imported = AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath);
+                FrameVideo imported = FrameVideoImports.ImportAndBake(assetPath, offersFfmpegInstall);
                 if (imported != null && imported.isBaked)
                     return FrameVideoBakeResult.Baked;
 

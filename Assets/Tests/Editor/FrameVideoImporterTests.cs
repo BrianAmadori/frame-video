@@ -1,6 +1,9 @@
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEngine;
+using UnityEngine.Timeline;
 
 namespace Brian.FrameVideo.Tests
 {
@@ -24,7 +27,107 @@ namespace Brian.FrameVideo.Tests
         public void TearDown()
         {
             FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideoImports.isBakingPaused = false;
+
+            if (FrameVideoFfmpeg.isHiddenForTests)
+            {
+                FrameVideoFfmpeg.isHiddenForTests = false;
+                FrameVideoImports.UpdateFfmpegDependency();
+            }
+
             AssetDatabase.DeleteAsset(AssetFolder);
+        }
+
+        [Test]
+        public void ImportWithoutFfmpeg_BakesOnceFfmpegIsFound()
+        {
+            // Imported while ffmpeg is missing, the video stays unbaked. Finding ffmpeg again changes the import's dependency, so the next refresh bakes it.
+            FrameVideoFfmpeg.isHiddenForTests = true;
+            FrameVideoImports.UpdateFfmpegDependency();
+
+            // Only this video imports while no ffmpeg is registered, so no other frame video in the project loses its bake.
+            string assetPath = WriteVideo("White64x48", 64, 48, true);
+            AssetDatabase.ImportAsset(assetPath);
+            Assert.IsFalse(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).isBaked);
+
+            FrameVideoFfmpeg.isHiddenForTests = false;
+            FrameVideoImports.UpdateFfmpegDependency();
+            AssetDatabase.Refresh();
+
+            Assert.AreEqual(10, AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).frameCount);
+        }
+
+        [Test]
+        public void CanceledBake_PausesLaterBakesUntilBakeIsClicked()
+        {
+            // After a cancel, the next import stays unbaked without a bake. Bake on the first video still bakes it.
+            FrameVideoBaker.CancelsForTests = () => true;
+            FrameVideo first = ImportFrameVideo("White64x48", 64, 48);
+            string firstPath = AssetDatabase.GetAssetPath(first);
+            Assert.IsFalse(first.isBaked);
+            Assert.IsTrue(FrameVideoImports.isBakingPaused);
+
+            FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideo second = ImportFrameVideo("White30x18", 30, 18);
+            Assert.IsFalse(second.isBaked);
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.Bake(first));
+            Assert.AreEqual(10, AssetDatabase.LoadAssetAtPath<FrameVideo>(firstPath).frameCount);
+            Assert.IsTrue(FrameVideoImports.isBakingPaused);
+        }
+
+        [Test]
+        public void UnbakedImport_BakesInTheSessionCheck()
+        {
+            // Unity keeps an unbaked import's result, so the session check imports the video again once baking may resume.
+            FrameVideoBaker.CancelsForTests = () => true;
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            Assert.IsFalse(video.isBaked);
+
+            FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideoImports.isBakingPaused = false;
+            FrameVideoImports.BakeUnbaked();
+
+            Assert.AreEqual(10, AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).frameCount);
+        }
+
+        [Test]
+        public void ClearingTheOverride_GivesBackAVideoClip()
+        {
+            // Unity's own importer takes the file back, and the frame video is gone.
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string assetPath = AssetDatabase.GetAssetPath(video);
+
+            AssetDatabase.ClearImporterOverride(assetPath);
+
+            Assert.AreEqual(typeof(UnityEngine.Video.VideoClip), AssetDatabase.GetMainAssetTypeAtPath(assetPath));
+            Assert.IsNull(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath));
+        }
+
+        [Test]
+        public void AddingAVideoToATrack_SwitchesItsImporterAndAddsItsFrameVideo()
+        {
+            // A video imported as a VideoClip, added to a Frame Video track, becomes a frame video and plays in the new clip.
+            string assetPath = WriteVideo("White64x48", 64, 48, false);
+            AssetDatabase.ImportAsset(assetPath);
+            TimelineAsset timeline = ScriptableObject.CreateInstance<TimelineAsset>();
+
+            try
+            {
+                FrameVideoTrack track = timeline.CreateTrack<FrameVideoTrack>(null, "Frame Video");
+
+                Assert.IsTrue(FrameVideoTrackClips.AddFromSource(new TrackAsset[] { track }, assetPath));
+
+                Assert.IsTrue(FrameVideoImporter.IsImportedBy(assetPath));
+                FrameVideo video = ((FrameVideoClip)track.GetClips().Single().asset).video;
+                Assert.AreEqual(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath), video);
+                Assert.AreEqual(10, video.frameCount);
+            }
+            finally
+            {
+                Object.DestroyImmediate(timeline);
+            }
         }
 
         [Test]

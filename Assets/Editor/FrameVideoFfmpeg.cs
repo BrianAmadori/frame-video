@@ -79,6 +79,9 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>True to make <see cref="TryFind"/> find no ffmpeg, as on a machine without one. Tests set it.</summary>
+        internal static bool isHiddenForTests;
+
         /// <summary>
         /// Finds ffmpeg and ffprobe without asking the user anything. Returns false when either is missing.
         /// </summary>
@@ -88,6 +91,13 @@ namespace Brian.FrameVideo
         public static bool TryFind(out string ffmpegPath, out string ffprobePath, out Location location)
         {
             location = Location.None;
+
+            if (isHiddenForTests)
+            {
+                ffmpegPath = null;
+                ffprobePath = null;
+                return false;
+            }
 
             string preference = PreferencePath;
             if (!string.IsNullOrEmpty(preference))
@@ -219,6 +229,9 @@ namespace Brian.FrameVideo
 
                 Directory.Move(extractFolder, InstallFolder);
                 Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
+
+                // Every video file imported as a frame video while ffmpeg was missing bakes now.
+                FrameVideoImports.UpdateFfmpegDependency();
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -439,13 +452,19 @@ namespace Brian.FrameVideo
                 EditorGUI.BeginChangeCheck();
                 string path = EditorGUILayout.DelayedTextField(new GUIContent("ffmpeg Path", "The ffmpeg executable, or the folder that holds it. ffprobe must sit beside it."), PreferencePath);
                 if (EditorGUI.EndChangeCheck())
+                {
                     PreferencePath = path;
+                    FrameVideoImports.UpdateFfmpegDependency();
+                }
 
                 if (GUILayout.Button("Browse...", GUILayout.Width(80)))
                 {
                     string chosen = EditorUtility.OpenFilePanel("Choose the ffmpeg executable", PreferenceFolder(PreferencePath) ?? "", ExecutableExtension.TrimStart('.'));
                     if (!string.IsNullOrEmpty(chosen))
+                    {
                         PreferencePath = chosen;
+                        FrameVideoImports.UpdateFfmpegDependency();
+                    }
                 }
             }
 

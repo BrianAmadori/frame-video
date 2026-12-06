@@ -70,9 +70,20 @@ namespace Brian.FrameVideo
                 return made;
             }
 
+            // A new ffmpeg imports the video again, so one imported before ffmpeg was installed bakes then.
+            ctx.DependsOnCustomDependency(FrameVideoImports.FfmpegDependency);
             FrameVideo video = MakeUnbaked();
 
-            if (FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _))
+            bool hasFfmpeg = FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _);
+            if (!hasFfmpeg)
+            {
+                ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it from the video's inspector, or set its path in Preferences > Frame Video.");
+            }
+            else if (!FrameVideoImports.CanBake(guid))
+            {
+                ctx.LogImportWarning($"{ctx.assetPath} isn't baked: a bake was canceled in this editor session, so imports don't bake. Click Bake in the video's inspector.");
+            }
+            else
             {
                 // The bake writes a temp file, which becomes the import's stream only once every frame is baked,
                 // so a canceled or failed bake leaves the import without one.
@@ -81,6 +92,9 @@ namespace Brian.FrameVideo
                 try
                 {
                     FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFileInPlace(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
+                    if (result == FrameVideoBakeResult.Canceled)
+                        FrameVideoImports.isBakingPaused = true;
+
                     if (result == FrameVideoBakeResult.Baked)
                     {
                         string outputPath = ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.'));
@@ -97,10 +111,6 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoFileRetry.DeleteLeftover(tempPath);
                 }
-            }
-            else
-            {
-                ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video.");
             }
 
             ctx.AddObjectToAsset(VideoIdentifier, video);

@@ -1,0 +1,113 @@
+using UnityEditor;
+using UnityEditor.AssetImporters;
+using UnityEngine;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// The inspector of a video file that <see cref="FrameVideoImporter"/> imports: the bake and playback settings with Unity's Revert and Apply,
+    /// where Apply imports the video again and re-bakes it, then the read-only bake result, and why the video isn't baked when it isn't.
+    /// </summary>
+    [CustomEditor(typeof(FrameVideoImporter))]
+    class FrameVideoImporterEditor : ScriptedImporterEditor
+    {
+        static readonly string[] BakeSettingNames =
+        {
+            nameof(FrameVideoImporter.maxSize), nameof(FrameVideoImporter.frameRate), nameof(FrameVideoImporter.format), nameof(FrameVideoImporter.blackThreshold),
+        };
+
+        static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
+
+        static readonly string[] ResultNames =
+        {
+            nameof(FrameVideo.width), nameof(FrameVideo.height), nameof(FrameVideo.contentWidth), nameof(FrameVideo.contentHeight),
+            nameof(FrameVideo.frameCount), nameof(FrameVideo.framesPerSecond), nameof(FrameVideo.textureFormat), nameof(FrameVideo.streamId),
+        };
+
+        /// <summary>The imported frame video's serialized fields, for the read-only bake result. Rebuilt when an import replaces the frame video.</summary>
+        SerializedObject result;
+
+        public override bool showImportedObject => false;
+
+        public override void OnInspectorGUI()
+        {
+            serializedObject.Update();
+
+            EditorGUILayout.LabelField("Bake Settings", EditorStyles.boldLabel);
+            DrawProperties(BakeSettingNames);
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Playback Settings", EditorStyles.boldLabel);
+            DrawProperties(PlaybackSettingNames);
+
+            serializedObject.ApplyModifiedProperties();
+            ApplyRevertGUI();
+
+            FrameVideo video = assetTarget as FrameVideo;
+            if (video == null)
+                return;
+
+            EditorGUILayout.Space();
+            DrawResult(video);
+
+            EditorGUILayout.Space();
+            DrawBakeStatus(video);
+        }
+
+        void DrawProperties(string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty(names[i]));
+            }
+        }
+
+        void DrawResult(FrameVideo video)
+        {
+            if (result == null || result.targetObject != video)
+                result = new SerializedObject(video);
+
+            result.Update();
+            EditorGUILayout.LabelField("Bake Result", EditorStyles.boldLabel);
+
+            using (new EditorGUI.DisabledScope(true))
+            {
+                for (int i = 0; i < ResultNames.Length; i++)
+                {
+                    EditorGUILayout.PropertyField(result.FindProperty(ResultNames[i]));
+                }
+            }
+        }
+
+        void DrawBakeStatus(FrameVideo video)
+        {
+            if (video.isBaked)
+                return;
+
+            string assetPath = AssetDatabase.GetAssetPath(video);
+
+            if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
+            {
+                EditorGUILayout.HelpBox("Not baked: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video. "
+                                        + "Every video imported as a frame video bakes once ffmpeg is found.", MessageType.Warning);
+
+                if (GUILayout.Button("Install ffmpeg..."))
+                    EditorApplication.delayCall += () => FrameVideoFfmpeg.FindOrOfferInstall(out string _, out string _);
+
+                return;
+            }
+
+            if (FrameVideoImports.isBakingPaused)
+                EditorGUILayout.HelpBox("Not baked: a bake was canceled in this editor session, so imports don't bake until you ask. Click Bake.", MessageType.Warning);
+            else
+                EditorGUILayout.HelpBox("Not baked: its last bake failed, and the console says why. Click Bake to try again.", MessageType.Warning);
+
+            // Bake imports the video with the applied settings, so it waits until the edits are applied or reverted.
+            using (new EditorGUI.DisabledScope(HasModified()))
+            {
+                if (GUILayout.Button("Bake"))
+                    EditorApplication.delayCall += () => FrameVideoImports.ImportAndBake(assetPath, offersFfmpegInstall: true);
+            }
+        }
+    }
+}

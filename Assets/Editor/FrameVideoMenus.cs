@@ -19,25 +19,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Makes &lt;Video&gt;_FrameVideo.asset beside the selected video file and bakes it.
+        /// Sets the selected video file to import as a frame video, which bakes it, and selects it.
         /// On a folder of images, selects the frame video encoded from it, or opens the encode wizard when there is none,
         /// which encodes the images into a video beside the folder first.
         /// </summary>
         [MenuItem(CreateFrameVideoPath, false, 400)]
         static void CreateFrameVideo()
         {
-            string sourcePath = SelectedSource();
-
-            // An image folder encoded before already has its frame video, which a second encode would duplicate.
-            if (AssetDatabase.IsValidFolder(sourcePath))
-            {
-                FrameVideoSources.FindOrCreate(sourcePath, SelectAndPing);
-                return;
-            }
-
-            FrameVideo video = FrameVideoSources.Create(sourcePath);
-            FrameVideoBaker.Bake(video);
-            SelectAndPing(video);
+            FrameVideoSources.FindOrCreate(SelectedSource(), SelectAndPing);
         }
 
         static void SelectAndPing(FrameVideo video)

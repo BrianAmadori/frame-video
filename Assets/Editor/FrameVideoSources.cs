@@ -165,28 +165,31 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Hands <paramref name="onReady"/> the frame video that comes from the source at <paramref name="sourcePath"/>.
-        /// When there is none, a video file gets a new frame video beside it, baked at once, and an image folder opens
-        /// <see cref="FrameVideoEncodeWizard"/>, which calls <paramref name="onReady"/> once the encode and the bake are done.
-        /// A canceled or failed bake still hands over the new frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
+        /// A video file is its own frame video: its importer is set to <see cref="FrameVideoImporter"/> when needed, and it bakes at once unless it's baked.
+        /// An image folder hands over the frame video encoded from it, or opens <see cref="FrameVideoEncodeWizard"/> when there is none,
+        /// which calls <paramref name="onReady"/> once the encode and the bake are done.
+        /// A canceled or failed bake still hands over the frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
         /// </summary>
         public static void FindOrCreate(string sourcePath, Action<FrameVideo> onReady)
         {
-            FrameVideo existing = FindBySource(sourcePath);
-            if (existing != null)
-            {
-                onReady(existing);
-                return;
-            }
-
             if (AssetDatabase.IsValidFolder(sourcePath))
             {
-                FrameVideoEncodeWizard.Open(sourcePath, null, onReady);
+                FrameVideo encoded = FindBySource(sourcePath);
+                if (encoded != null)
+                    onReady(encoded);
+                else
+                    FrameVideoEncodeWizard.Open(sourcePath, null, onReady);
+
                 return;
             }
 
-            FrameVideo created = Create(sourcePath);
-            FrameVideoBaker.Bake(created);
-            onReady(created);
+            FrameVideo own = AssetDatabase.LoadAssetAtPath<FrameVideo>(sourcePath);
+            bool isBaked = FrameVideoImporter.IsImportedBy(sourcePath) && own != null && own.isBaked;
+            if (!isBaked)
+                own = FrameVideoImports.ImportAndBake(sourcePath, offersFfmpegInstall: true);
+
+            if (own != null)
+                onReady(own);
         }
 
         /// <summary>
