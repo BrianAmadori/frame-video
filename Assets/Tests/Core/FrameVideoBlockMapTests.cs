@@ -14,7 +14,7 @@ namespace Brian.FrameVideo.Tests
             SetPixel(pixels, 8, 1, 1, 255, 0, 0, 255);
             bool[] stored = new bool[4];
 
-            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, 0, stored);
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, 0, stored, 0, 2);
 
             CollectionAssert.AreEqual(new[] { true, false, false, false }, stored);
         }
@@ -28,7 +28,7 @@ namespace Brian.FrameVideo.Tests
             SetPixel(pixels, 8, 1, 1, 5, 5, 5, 255);
             bool[] stored = new bool[4];
 
-            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, blackThreshold, stored);
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, blackThreshold, stored, 0, 2);
 
             CollectionAssert.AreEqual(expected, stored);
         }
@@ -41,7 +41,7 @@ namespace Brian.FrameVideo.Tests
             SetPixel(pixels, 8, 6, 5, 0, 0, 0, 10);
             bool[] stored = new bool[4];
 
-            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored);
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored, 0, 2);
 
             CollectionAssert.AreEqual(new[] { false, false, false, true }, stored);
         }
@@ -54,9 +54,24 @@ namespace Brian.FrameVideo.Tests
             SetPixel(pixels, 8, 2, 6, 0, 0, 0, 255);
             bool[] stored = new bool[4];
 
-            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored);
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored, 0, 2);
 
             CollectionAssert.AreEqual(new[] { false, false, true, false }, stored);
+        }
+
+        [Test]
+        public void FindStoredBlocks_OneBlockRow_MarksOnlyThatRowsBlocks()
+        {
+            // Pixels (1,1) and (6,5) put content in block 0 of block row 0 and block 3 of block row 1. Marking block row 1 alone
+            // flags block 3 and leaves block row 0's flags as they were, both false.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
+            SetPixel(pixels, 8, 1, 1, 255, 0, 0, 255);
+            SetPixel(pixels, 8, 6, 5, 255, 0, 0, 255);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, 0, stored, 1, 1);
+
+            CollectionAssert.AreEqual(new[] { false, false, false, true }, stored);
         }
 
         [TestCase(new[] { true, false, true, false }, new[] { 0, 1, 1, 1, 1 })]

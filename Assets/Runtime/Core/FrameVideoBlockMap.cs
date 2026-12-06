@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
@@ -48,7 +47,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Marks which 4x4 blocks of an RGBA32 frame hold content and must be stored.
+        /// Marks which 4x4 blocks of some block rows of an RGBA32 frame hold content and must be stored.
+        /// Calls for different block rows touch different pixels and flags, so they may run at the same time.
         /// </summary>
         /// <param name="pixels">
         /// The frame's pixels in Unity's texture data order: row 0 is the bottom row, and each pixel is 4 bytes, r, g, b, a.
@@ -60,8 +60,12 @@ namespace Brian.FrameVideo
         /// False for an opaque video, where a block is empty when every pixel's r, g and b are at or below <paramref name="blackThreshold"/>.
         /// </param>
         /// <param name="blackThreshold">The brightest channel value an opaque video still treats as black.</param>
-        /// <param name="storedBlocks">Receives one flag per block, true for a stored block. Must hold <see cref="BlockCount"/> flags.</param>
-        public static void FindStoredBlocks(byte[] pixels, int width, int height, bool hasAlpha, int blackThreshold, bool[] storedBlocks)
+        /// <param name="storedBlocks">
+        /// Receives one flag per block of the given block rows, true for a stored block. Must hold <see cref="BlockCount"/> flags.
+        /// </param>
+        /// <param name="firstBlockRow">The first block row to mark. Block row 0 covers pixel rows 0 to 3, the bottom of the frame.</param>
+        /// <param name="blockRowCount">How many block rows to mark.</param>
+        public static void FindStoredBlocks(byte[] pixels, int width, int height, bool hasAlpha, int blackThreshold, bool[] storedBlocks, int firstBlockRow, int blockRowCount)
         {
             int blockCount = BlockCount(width, height);
             int blocksWide = width / BlockPixels;
@@ -71,6 +75,10 @@ namespace Brian.FrameVideo
 
             if (storedBlocks.Length != blockCount)
                 throw new ArgumentException($"A {width}x{height} frame has {blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
+
+            bool isInFrame = firstBlockRow >= 0 && blockRowCount >= 0 && firstBlockRow + blockRowCount <= height / BlockPixels;
+            if (!isInFrame)
+                throw new ArgumentOutOfRangeException(nameof(firstBlockRow), $"Block rows {firstBlockRow} to {firstBlockRow + blockRowCount - 1} aren't all in a frame of {height / BlockPixels} block rows.");
 
             int rowBytes = width * 4;
             const int BlockRowBytes = BlockPixels * 4;
@@ -102,8 +110,7 @@ namespace Brian.FrameVideo
                 return false;
             }
 
-            // Each block row reads and writes only its own pixels and flags, so the rows run on every core.
-            Parallel.For(0, height / BlockPixels, blockY =>
+            for (int blockY = firstBlockRow; blockY < firstBlockRow + blockRowCount; blockY++)
             {
                 int rowStart = blockY * BlockPixels * rowBytes;
                 int firstBlock = blockY * blocksWide;
@@ -112,7 +119,7 @@ namespace Brian.FrameVideo
                 {
                     storedBlocks[firstBlock + blockX] = HasContent(rowStart + blockX * BlockRowBytes);
                 }
-            });
+            }
         }
 
         /// <summary>

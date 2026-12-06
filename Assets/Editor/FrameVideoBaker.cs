@@ -48,6 +48,12 @@ namespace Brian.FrameVideo
         /// <summary>The buffers of compressed blocks: the one being filled, and two that wait for the writer to cut them into frames.</summary>
         const int CompressedChunkBuffers = 3;
 
+        /// <summary>
+        /// Packing pads and scans a frame's block rows on a third of the cores, at least 2. ffmpeg and Unity's compressor run at the same time,
+        /// and packing on more cores slows them down: on 20 cores, 6 threads baked fastest.
+        /// </summary>
+        static readonly ParallelOptions PackingOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 3) };
+
         const int MaxCachedSourceHashes = 32;
 
         /// <summary>Source hashes by <see cref="SourceSignature"/>, so hashing the same unchanged files again reads nothing.</summary>
@@ -207,6 +213,7 @@ namespace Brian.FrameVideo
                         framesPerSecond = framesPerSecond,
                         hasAlpha = hasAlpha,
                         blackThreshold = video.blackThreshold,
+                        isSourceOpaque = !probe.hasAlpha,
                         decodesInBackground = decodesInBackground,
                     };
 
@@ -241,6 +248,12 @@ namespace Brian.FrameVideo
 
             /// <summary>The brightest channel value an opaque frame's empty blocks may hold.</summary>
             public int blackThreshold;
+
+            /// <summary>
+            /// True when every frame <see cref="FrameReader"/> gives already has alpha 255, as ffmpeg's frames of a source without alpha do.
+            /// False makes an opaque bake set every pixel's alpha to 255 itself.
+            /// </summary>
+            public bool isSourceOpaque;
 
             /// <summary>
             /// True to read and pack frames on a background thread while the main thread compresses and writes.
@@ -512,21 +525,31 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Copies the picture, RGBA32 bytes with the bottom row first, into the bottom-left corner of the padded frame,
-        /// and fills the padding on the right and top by repeating the picture's edge pixels.
+        /// Copies the picture rows of one block row, RGBA32 bytes with the bottom row first, into the padded frame at the same place,
+        /// and fills that block row's padding on the right and top by repeating the picture's edge pixels.
+        /// Calls for different block rows touch different rows, so they may run at the same time.
         /// </summary>
-        static void Pad(byte[] pixels, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, byte[] padded)
+        /// <param name="forcesOpaque">True to set every pixel's alpha to 255, for an opaque bake of frames that may hold other alpha.</param>
+        static void PadBlockRow(byte[] pixels, int contentWidth, int contentHeight, int width, bool forcesOpaque, byte[] padded, int blockRow)
         {
             // Repeated edges keep bilinear sampling at the crop from blending in black or transparent pixels.
             // The padding is under 4 pixels, so each padding pixel repeats a picture pixel of the same 4x4 block.
             // A block's stored-or-empty decision on the padded frame is therefore the same as on the picture alone.
             int contentRowBytes = contentWidth * 4;
             int rowBytes = width * 4;
+            int firstRow = blockRow * FrameVideoBlockMap.BlockPixels;
 
-            // Each picture row writes only its own padded row, so the rows run on every core.
-            Parallel.For(0, contentHeight, y =>
+            for (int y = firstRow; y < firstRow + FrameVideoBlockMap.BlockPixels; y++)
             {
                 int target = y * rowBytes;
+
+                // A row above the picture repeats its top row, which this block row already copied.
+                if (y >= contentHeight)
+                {
+                    Buffer.BlockCopy(padded, (contentHeight - 1) * rowBytes, padded, target, rowBytes);
+                    continue;
+                }
+
                 Buffer.BlockCopy(pixels, y * contentRowBytes, padded, target, contentRowBytes);
 
                 int edgePixel = target + contentRowBytes - 4;
@@ -535,21 +558,15 @@ namespace Brian.FrameVideo
                     Buffer.BlockCopy(padded, edgePixel, padded, target + column, 4);
                 }
 
-                // An opaque video keeps every pixel opaque, so BC1 never encodes punch-through alpha.
-                if (hasAlpha)
-                    return;
+                // An opaque bake keeps every pixel opaque, so BC1 never encodes punch-through alpha.
+                if (!forcesOpaque)
+                    continue;
 
                 int rowEnd = target + rowBytes;
                 for (int alpha = target + 3; alpha < rowEnd; alpha += 4)
                 {
                     padded[alpha] = 255;
                 }
-            });
-
-            int lastRow = (contentHeight - 1) * rowBytes;
-            for (int y = contentHeight; y < height; y++)
-            {
-                Buffer.BlockCopy(padded, lastRow, padded, y * rowBytes, rowBytes);
             }
         }
 
@@ -628,6 +645,7 @@ namespace Brian.FrameVideo
             readonly FrameVideoBlockPacker packer;
             readonly byte[] contentPixels;
             readonly byte[] paddedPixels;
+            readonly bool forcesOpaque;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBuffers = new BlockingCollection<byte[]>();
             readonly BlockingCollection<bool[]> freeFlags = new BlockingCollection<bool[]>();
@@ -645,6 +663,7 @@ namespace Brian.FrameVideo
                 packer = new FrameVideoBlockPacker(ChunkBlocks, ChunkBlocks, TakeBuffer);
                 contentPixels = new byte[settings.contentWidth * settings.contentHeight * 4];
                 paddedPixels = new byte[header.width * header.height * 4];
+                forcesOpaque = !settings.hasAlpha && !settings.isSourceOpaque;
             }
 
             /// <summary>The number of frames read and packed so far.</summary>
@@ -754,8 +773,13 @@ namespace Brian.FrameVideo
                 if (!freeFlags.TryTake(out bool[] storedBlocks))
                     storedBlocks = new bool[header.blockCount];
 
-                Pad(contentPixels, header.contentWidth, header.contentHeight, header.width, header.height, settings.hasAlpha, paddedPixels);
-                FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, settings.hasAlpha, settings.blackThreshold, storedBlocks);
+                // Each block row is padded and scanned while its pixels are still in the core's cache.
+                Parallel.For(0, header.height / FrameVideoBlockMap.BlockPixels, PackingOptions, blockRow =>
+                {
+                    PadBlockRow(contentPixels, header.contentWidth, header.contentHeight, header.width, forcesOpaque, paddedPixels, blockRow);
+                    FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, settings.hasAlpha, settings.blackThreshold, storedBlocks, blockRow, 1);
+                });
+
                 FrameVideoPackedFrame packed = packer.AddFrame(paddedPixels, header.width, header.height, storedBlocks, AddChunk);
                 items.Add(new Item { kind = ItemKind.Frame, storedBlocks = storedBlocks, blockCount = packed.blockCount });
 
