@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
@@ -128,7 +130,42 @@ namespace Brian.FrameVideo.Tests
             FrameVideoStreams.Sweep(new[] { baked }, Path.Combine(folder, "Library"));
 
             Assert.IsFalse(FrameVideoStreams.IsMissingHere(baked));
+        }
+
+        [Test]
+        public void Sweep_AStreamWithNoRecordWhoseBakeFails_KeepsItAsTheAssetsBake()
+        {
+            // An older version of the package baked this frame video. Its bake fails on this machine, as with its source or ffmpeg missing.
+            FrameVideo baked = TestFrameVideos.BakeBlack(folder, "Older", 2);
+            created.Add(baked);
+            File.Delete(Path.ChangeExtension(baked.streamPath, ".fvbake"));
+            FrameVideoStreams.BakeMissing = video =>
+            {
+                bakeRequests.Add(video);
+                return FrameVideoBakeResult.Failed;
+            };
+            LogAssert.Expect(LogType.Warning, new Regex("keeps the frames an older version of the package baked"));
+
+            FrameVideoStreams.Sweep(new[] { baked }, Path.Combine(folder, "Library"));
+
+            CollectionAssert.AreEqual(new[] { baked }, bakeRequests);
+            Assert.IsFalse(FrameVideoStreams.IsMissingHere(baked));
+        }
+
+        [Test]
+        public void Sweep_AFrameVideoACallerJustBaked_IsntBakedAgainButKeepsItsStream()
+        {
+            // The encode canceled its own bake of ember, whose stream isn't on this machine. The sweep leaves it to the inspector's Bake button.
+            FrameVideo ember = BakedVideo("ember");
+            string libraryFolder = Path.Combine(folder, "Library");
+            Directory.CreateDirectory(libraryFolder);
+            string emberStream = Path.Combine(libraryFolder, "ember.fvstream");
+            File.WriteAllBytes(emberStream, new byte[] { 1 });
+
+            FrameVideoStreams.Sweep(new[] { ember }, libraryFolder, new[] { ember });
+
             CollectionAssert.IsEmpty(bakeRequests);
+            Assert.IsTrue(File.Exists(emberStream));
         }
 
         [Test]
@@ -169,14 +206,17 @@ namespace Brian.FrameVideo.Tests
                 if (video == ember)
                     throw new InvalidOperationException("The bake broke.");
 
+                WriteStream(video, video.bakeHash);
                 return FrameVideoBakeResult.Baked;
             };
-            UnityEngine.TestTools.LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("The bake broke"));
+            LogAssert.Expect(LogType.Exception, new Regex("The bake broke"));
 
             FrameVideoStreams.Sweep(new[] { ember, sunrise }, folder);
 
             CollectionAssert.AreEqual(new[] { ember, sunrise }, bakeRequests);
+            Assert.IsFalse(FrameVideoStreams.IsMissingHere(sunrise));
             StringAssert.Contains("ember|", FrameVideoStreams.sweepFailedStreamIds);
+            StringAssert.DoesNotContain("sunrise|", FrameVideoStreams.sweepFailedStreamIds);
             Assert.IsFalse(File.Exists(orphan));
         }
 
@@ -243,8 +283,13 @@ namespace Brian.FrameVideo.Tests
             created.Add(baked);
             FrameVideo video = CreateAsset("Ember");
             FrameVideoStreams.SyncStreamId(video);
+            video.width = baked.width;
+            video.height = baked.height;
+            video.contentWidth = baked.contentWidth;
+            video.contentHeight = baked.contentHeight;
             video.frameCount = baked.frameCount;
             video.framesPerSecond = baked.framesPerSecond;
+            video.textureFormat = baked.textureFormat;
             video.bakeHash = "versioned-bake";
             string besidePath = AssetFolder + "/Ember.fvstream";
             File.Copy(baked.streamPath, besidePath);

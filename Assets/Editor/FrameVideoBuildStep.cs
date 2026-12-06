@@ -58,11 +58,18 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoStreams.SyncStreamId(video);
                     FrameVideoStreams.MoveStreamFromBesideAsset(video);
-                    FrameVideoStreams.AdoptUnrecordedStream(video);
 
-                    bool canBake = FrameVideoStreams.IsMissingHere(video) && !FrameVideoStreams.BakesFromImageFolder(video);
-                    if (canBake)
-                        FrameVideoStreams.BakeMissing(video);
+                    if (FrameVideoStreams.BakesFromImageFolder(video))
+                    {
+                        FrameVideoStreams.AdoptUnrecordedStream(video);
+                        continue;
+                    }
+
+                    if (!FrameVideoStreams.IsMissingHere(video))
+                        continue;
+
+                    if (FrameVideoStreams.BakeMissing(video) == FrameVideoBakeResult.Failed)
+                        FrameVideoStreams.KeepOlderStreamOfFailedBake(video);
                 }
                 catch (Exception exception)
                 {

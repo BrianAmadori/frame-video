@@ -100,7 +100,7 @@ namespace Brian.FrameVideo
             SkippedVideos.Clear();
 
             List<FrameVideo> videos = FrameVideoSources.FindAll();
-            List<FrameVideo> swept = FrameVideoStreams.Sweep(videos, Path.GetFullPath(FrameVideo.LibraryStreamFolder));
+            List<FrameVideo> swept = FrameVideoStreams.Sweep(videos, Path.GetFullPath(FrameVideo.LibraryStreamFolder), skipped);
             List<FrameVideo> toBake = new List<FrameVideo>();
 
             try
