@@ -217,9 +217,12 @@ namespace Brian.FrameVideo.Tests
         List<byte[]> Decode(string videoFile, int width, int height, string decoder)
         {
             List<byte[]> frames = new List<byte[]>();
-            string arguments = FfmpegArguments.Decode(videoFile, "30", width, height, decoder, FfmpegArguments.HostRules);
+            string Arguments(string outputPath)
+            {
+                return FfmpegArguments.Decode(videoFile, "30", width, height, decoder, outputPath, FfmpegArguments.HostRules);
+            }
 
-            using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments))
+            using (FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, Arguments))
             {
                 while (true)
                 {

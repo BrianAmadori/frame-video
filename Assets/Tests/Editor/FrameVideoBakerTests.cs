@@ -235,15 +235,29 @@ namespace Brian.FrameVideo.Tests
             // as a canceled bake leaves it. Disposing kills ffmpeg and ends that wait, so Dispose returns.
             string ffmpegPath = FindFfmpegOrIgnore(out string _);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=64x32:rate=30 -t 10", "long.mkv");
-            string arguments = FfmpegArguments.Decode(videoPath, "30", 64, 32, null, FfmpegArguments.HostRules);
             byte[] frame = new byte[64 * 32 * 4];
 
-            FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments);
+            FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, output => FfmpegArguments.Decode(videoPath, "30", 64, 32, null, output, FfmpegArguments.HostRules));
             Assert.AreEqual(frame.Length, ffmpeg.ReadFrame(frame, () => false));
 
             Stopwatch timer = Stopwatch.StartNew();
             ffmpeg.Dispose();
             Assert.That(timer.Elapsed.TotalSeconds < 5, $"Dispose took {timer.Elapsed.TotalSeconds:0.0} s");
+        }
+
+        [Test]
+        public void FfmpegProcess_DecodingAMissingFile_EndsTheFramesAndReportsFfmpegsError()
+        {
+            // ffmpeg exits without opening its frame output when the source doesn't exist. The frames end at once, and the exit code says why.
+            string ffmpegPath = FindFfmpegOrIgnore(out string _);
+            string missingPath = Path.Combine(folder, "missing.mkv");
+            byte[] frame = new byte[64 * 32 * 4];
+
+            using (FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, output => FfmpegArguments.Decode(missingPath, "30", 64, 32, null, output, FfmpegArguments.HostRules)))
+            {
+                Assert.AreEqual(0, ffmpeg.ReadFrame(frame, () => false));
+                Assert.Throws<InvalidDataException>(() => ffmpeg.CheckExitCode());
+            }
         }
 
         static byte[] Slice(byte[] bytes, int start, int length)

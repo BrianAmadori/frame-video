@@ -11,7 +11,7 @@ namespace Brian.FrameVideo.Tests
         public void Decode_ScalesToTheFrameSizeAtTheRateAndFlipsRowsBottomUp()
         {
             // in.mp4 at 30 fps and 960x540 decodes its first video stream with fps, scale and vflip, to raw RGBA on standard output.
-            string arguments = FfmpegArguments.Decode("in.mp4", "30", 960, 540, null, Windows);
+            string arguments = FfmpegArguments.Decode("in.mp4", "30", 960, 540, null, null, Windows);
 
             Assert.AreEqual("-v error -nostdin -i in.mp4 -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -", arguments);
         }
@@ -19,7 +19,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_SourcePathWithSpaces_IsQuoted()
         {
-            string arguments = FfmpegArguments.Decode("My Clips/in 1.mp4", "30", 960, 540, null, Windows);
+            string arguments = FfmpegArguments.Decode("My Clips/in 1.mp4", "30", 960, 540, null, null, Windows);
 
             Assert.AreEqual("-v error -nostdin -i \"My Clips/in 1.mp4\" -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -", arguments);
         }
@@ -27,7 +27,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_WithDecoder_NamesItBeforeTheInputAndKeepsAFractionalRate()
         {
-            string arguments = FfmpegArguments.Decode("alpha.webm", "30000/1001", 64, 32, "libvpx-vp9", Windows);
+            string arguments = FfmpegArguments.Decode("alpha.webm", "30000/1001", 64, 32, "libvpx-vp9", null, Windows);
 
             Assert.AreEqual("-v error -nostdin -c:v libvpx-vp9 -i alpha.webm -map 0:v:0 -vf fps=30000/1001,scale=64:32,vflip -f rawvideo -pix_fmt rgba -", arguments);
         }
@@ -36,9 +36,17 @@ namespace Brian.FrameVideo.Tests
         public void Decode_OnUnix_AlwaysQuotesThePathAndEscapesShellCharacters()
         {
             // Bob's clips/in $1.mp4: the apostrophe is literal inside double quotes, and the dollar sign gets a backslash.
-            string arguments = FfmpegArguments.Decode("Bob's clips/in $1.mp4", "30", 960, 540, null, Unix);
+            string arguments = FfmpegArguments.Decode("Bob's clips/in $1.mp4", "30", 960, 540, null, null, Unix);
 
             Assert.AreEqual("-v error -nostdin -i \"Bob's clips/in \\$1.mp4\" -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -", arguments);
+        }
+
+        [Test]
+        public void Decode_ToANamedPipe_WritesStraightThroughAndOverwrites()
+        {
+            string arguments = FfmpegArguments.Decode("in.mp4", "30", 960, 540, null, @"\\.\pipe\FrameVideo-1", Windows);
+
+            Assert.AreEqual(@"-v error -nostdin -i in.mp4 -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -avioflags direct -y \\.\pipe\FrameVideo-1", arguments);
         }
 
         [Test]

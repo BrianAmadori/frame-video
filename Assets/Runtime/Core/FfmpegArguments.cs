@@ -45,7 +45,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the ffmpeg arguments that decode the first video stream of <paramref name="sourcePath"/>, the one
-        /// <see cref="Probe"/> describes, and write raw RGBA frames to standard output:
+        /// <see cref="Probe"/> describes, and write raw RGBA frames to standard output or to <paramref name="outputPath"/>:
         /// <paramref name="frameRate"/> frames per second, each <paramref name="width"/> x <paramref name="height"/> pixels,
         /// with the bottom row first, as Unity orders a texture's rows.
         /// </summary>
@@ -54,8 +54,11 @@ namespace Brian.FrameVideo
         /// <param name="width">The output frame width in pixels.</param>
         /// <param name="height">The output frame height in pixels.</param>
         /// <param name="decoder">The decoder to read the source with, such as libvpx-vp9 for a VP9 video with alpha, or null for ffmpeg's default.</param>
-        /// <param name="rules">The command-line rules to quote the source path by.</param>
-        public static string Decode(string sourcePath, string frameRate, int width, int height, string decoder, CommandLineRules rules)
+        /// <param name="outputPath">
+        /// Where the frames go, such as a named pipe, which ffmpeg writes to whole frames at a time and overwrites. Null for standard output.
+        /// </param>
+        /// <param name="rules">The command-line rules to quote the paths by.</param>
+        public static string Decode(string sourcePath, string frameRate, int width, int height, string decoder, string outputPath, CommandLineRules rules)
         {
             // ffmpeg writes rows top-down. vflip turns them bottom-up, as Unity's texture data expects.
             StringBuilder arguments = new StringBuilder("-v error -nostdin ");
@@ -66,7 +69,16 @@ namespace Brian.FrameVideo
             arguments.Append("-i ").Append(Quote(sourcePath, rules));
             arguments.Append(" -map 0:v:0");
             arguments.Append(" -vf fps=").Append(frameRate).Append(",scale=").Append(width).Append(':').Append(height).Append(",vflip");
-            arguments.Append(" -f rawvideo -pix_fmt rgba -");
+            arguments.Append(" -f rawvideo -pix_fmt rgba");
+
+            if (outputPath == null)
+            {
+                arguments.Append(" -");
+                return arguments.ToString();
+            }
+
+            // Writing straight through, without ffmpeg's own 32 KB output buffer, lets each frame reach the reader in large pieces.
+            arguments.Append(" -avioflags direct -y ").Append(Quote(outputPath, rules));
             return arguments.ToString();
         }
 

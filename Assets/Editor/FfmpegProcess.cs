@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -24,12 +25,17 @@ namespace Brian.FrameVideo
         /// <summary>The frames <see cref="ReadFrame"/> reads ahead of its caller.</summary>
         const int FramesReadAhead = 3;
 
+        /// <summary>The buffer of the named pipe frames go through on Windows. Larger buffers read no faster.</summary>
+        const int FramePipeBufferSize = 4 << 20;
+
         readonly Process process;
         readonly string executableName;
         readonly Queue<string> errorLines = new Queue<string>();
         readonly BlockingCollection<OutputFrame> readyFrames = new BlockingCollection<OutputFrame>();
         readonly BlockingCollection<byte[]> freeFrames = new BlockingCollection<byte[]>();
         readonly CancellationTokenSource stopReadingFrames = new CancellationTokenSource();
+        NamedPipeServerStream framePipe;
+        Task framePipeConnecting;
         Thread frameThread;
         int frameBytes;
         bool hasOutputEnded;
@@ -71,6 +77,42 @@ namespace Brian.FrameVideo
             }
 
             process.BeginErrorReadLine();
+        }
+
+        /// <summary>
+        /// Starts <paramref name="executablePath"/> decoding frames, with the arguments <paramref name="decodeArguments"/> gives for an output path,
+        /// as <see cref="FfmpegArguments.Decode"/> does: null for standard output. Read the frames with <see cref="ReadFrame"/>.
+        /// On Windows the frames go through a named pipe with a large buffer, which delivered a video's frames in about two thirds
+        /// of the time standard output took. Elsewhere they go through standard output.
+        /// Throws <see cref="IOException"/> when the process can't start.
+        /// </summary>
+        public static FfmpegProcess StartDecoding(string executablePath, Func<string, string> decodeArguments)
+        {
+            bool isWindows = Path.DirectorySeparatorChar == '\\';
+            if (!isWindows)
+                return new FfmpegProcess(executablePath, decodeArguments(null));
+
+            string pipeName = "FrameVideo-" + Guid.NewGuid().ToString("N");
+            NamedPipeServerStream pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, FramePipeBufferSize, FramePipeBufferSize);
+
+            // The wait starts before the process does, so a process that opens the pipe, writes and closes it at once still counts.
+            // It takes no cancellation token: a token disposed while the wait is pending makes its completion throw on an I/O thread,
+            // which ends the editor. Disposing the pipe ends the wait instead.
+            Task connecting = pipe.WaitForConnectionAsync();
+            connecting.ContinueWith(ended => ended.Exception, TaskContinuationOptions.OnlyOnFaulted);
+
+            try
+            {
+                FfmpegProcess decoding = new FfmpegProcess(executablePath, decodeArguments(@"\\.\pipe\" + pipeName));
+                decoding.framePipe = pipe;
+                decoding.framePipeConnecting = connecting;
+                return decoding;
+            }
+            catch
+            {
+                pipe.Dispose();
+                throw;
+            }
         }
 
         /// <summary>The process's standard output, as raw bytes.</summary>
@@ -149,7 +191,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads standard output into free frame buffers until it ends. It runs on a thread of its own, so the process keeps
+        /// Reads the frame output into free frame buffers until it ends. It runs on a thread of its own, so the process keeps
         /// writing while the caller works on earlier frames: a frame is far larger than the pipe, which would otherwise fill and stop the process.
         /// </summary>
         void ReadFrames()
@@ -158,6 +200,19 @@ namespace Brian.FrameVideo
 
             try
             {
+                if (framePipe != null)
+                {
+                    // A process that exits without opening the pipe, as when it can't read the source, ends the frames at once.
+                    // The caller then learns why from its exit code.
+                    if (!WaitForFramePipe())
+                    {
+                        readyFrames.Add(new OutputFrame { pixels = freeFrames.Take(stopReadingFrames.Token), length = 0 });
+                        return;
+                    }
+
+                    stream = framePipe;
+                }
+
                 while (true)
                 {
                     byte[] pixels = freeFrames.Take(stopReadingFrames.Token);
@@ -186,6 +241,30 @@ namespace Brian.FrameVideo
             {
                 readyFrames.Add(new OutputFrame { exception = exception });
             }
+        }
+
+        /// <summary>
+        /// Waits until the process opens the frame pipe. Returns false when the process exited without opening it.
+        /// Throws <see cref="OperationCanceledException"/> once Dispose stops the reading.
+        /// </summary>
+        bool WaitForFramePipe()
+        {
+            Task[] connecting = { framePipeConnecting };
+
+            while (Task.WaitAny(connecting, CancelCheckInterval) < 0)
+            {
+                stopReadingFrames.Token.ThrowIfCancellationRequested();
+
+                if (!process.HasExited)
+                    continue;
+
+                // A process that opened the pipe just before exiting may not have completed the wait yet, so it gets a moment.
+                if (Task.WaitAny(connecting, CancelCheckInterval) < 0)
+                    return false;
+            }
+
+            framePipeConnecting.GetAwaiter().GetResult();
+            return true;
         }
 
         /// <summary>
@@ -292,10 +371,11 @@ namespace Brian.FrameVideo
                 // The process is exiting and can't be killed any more.
             }
 
-            // A read blocked on the output ends with the process, and a wait for a free buffer ends with the cancel.
+            // A read blocked on the output ends with the process, and a wait for the pipe or a free buffer ends with the cancel.
             stopReadingFrames.Cancel();
             frameThread?.Join();
 
+            framePipe?.Dispose();
             stopReadingFrames.Dispose();
             process.Dispose();
         }

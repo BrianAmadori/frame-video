@@ -186,9 +186,12 @@ namespace Brian.FrameVideo
                 }
 
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
-                string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
+                string DecodeArguments(string outputPath)
+                {
+                    return FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, outputPath, rules);
+                }
 
-                using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
+                using (FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, DecodeArguments))
                 {
                     int ReadFrame(byte[] buffer, Func<bool> isCanceled)
                     {
