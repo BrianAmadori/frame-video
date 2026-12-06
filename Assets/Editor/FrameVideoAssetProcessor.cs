@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
@@ -5,56 +6,39 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Keeps a frame video's stream file beside its asset: moving or renaming the asset moves the stream with it,
-    /// and deleting the asset deletes the stream.
+    /// Deletes a frame video's stream file from Library/FrameVideos when the asset is deleted.
+    /// Moving or renaming the asset keeps its GUID, so its stream needs nothing.
     /// </summary>
     class FrameVideoAssetProcessor : AssetModificationProcessor
     {
-        static AssetMoveResult OnWillMoveAsset(string sourcePath, string destinationPath)
-        {
-            string sourceStream = StreamOf(sourcePath);
-            if (sourceStream == null)
-                return AssetMoveResult.DidNotMove;
-
-            string destinationStream = FrameVideo.StreamAssetPathOf(destinationPath);
-            string error = AssetDatabase.MoveAsset(sourceStream, destinationStream);
-
-            if (!string.IsNullOrEmpty(error))
-                Debug.LogWarning($"The stream file {sourceStream} didn't move with its frame video to {destinationStream}: {error}");
-
-            return AssetMoveResult.DidNotMove;
-        }
-
         static AssetDeleteResult OnWillDeleteAsset(string assetPath, RemoveAssetOptions options)
-        {
-            string stream = StreamOf(assetPath);
-            if (stream == null)
-                return AssetDeleteResult.DidNotDelete;
-
-            bool isPermanent = (options & RemoveAssetOptions.DeleteAssets) != 0;
-            if (isPermanent)
-                AssetDatabase.DeleteAsset(stream);
-            else
-                AssetDatabase.MoveAssetToTrash(stream);
-
-            return AssetDeleteResult.DidNotDelete;
-        }
-
-        /// <summary>
-        /// Returns the project path of the stream file beside the frame video at <paramref name="assetPath"/>,
-        /// or null when the asset isn't a frame video or has no stream file.
-        /// </summary>
-        static string StreamOf(string assetPath)
         {
             bool isFrameVideo = AssetDatabase.GetMainAssetTypeAtPath(assetPath) == typeof(FrameVideo);
             if (!isFrameVideo)
-                return null;
+                return AssetDeleteResult.DidNotDelete;
 
-            string stream = FrameVideo.StreamAssetPathOf(assetPath);
-            if (!File.Exists(FileUtil.GetPhysicalPath(stream)))
-                return null;
+            // A copy whose stream ID isn't synced yet still names the original's stream, which must stay.
+            FrameVideo video = AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath);
+            bool ownsItsStream = video != null && video.streamId == AssetDatabase.AssetPathToGUID(assetPath);
+            if (!ownsItsStream)
+                return AssetDeleteResult.DidNotDelete;
 
-            return stream;
+            string streamPath = video.streamPath;
+            bool hasStream = streamPath != null && File.Exists(streamPath);
+            if (!hasStream)
+                return AssetDeleteResult.DidNotDelete;
+
+            try
+            {
+                File.Delete(streamPath);
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                // The next sweep deletes it once no frame video names it.
+                Debug.LogWarning($"The stream file {streamPath} of {assetPath} wasn't deleted with it: {exception.Message}");
+            }
+
+            return AssetDeleteResult.DidNotDelete;
         }
     }
 }

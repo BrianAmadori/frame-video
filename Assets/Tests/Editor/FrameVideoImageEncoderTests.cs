@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+using Object = UnityEngine.Object;
+
+namespace Brian.FrameVideo.Tests
+{
+    public class FrameVideoImageEncoderTests
+    {
+        const string AssetFolder = "Assets/FrameVideoImageEncoderTests";
+
+        string folder;
+        string ffmpegPath;
+        string ffprobePath;
+
+        [SetUp]
+        public void SetUp()
+        {
+            if (!FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _))
+                Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video to run the encode tests.");
+
+            folder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+            Directory.CreateDirectory(folder);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (EditorWindow.HasOpenInstances<FrameVideoEncodeReviewWindow>())
+                EditorWindow.GetWindow<FrameVideoEncodeReviewWindow>().Close();
+
+            AssetDatabase.DeleteAsset(AssetFolder);
+
+            if (folder != null && Directory.Exists(folder))
+                Directory.Delete(folder, true);
+        }
+
+        [Test]
+        public void Encode_ImagesNamedOutOfOrder_PlayInNaturalOrder()
+        {
+            // f1, f2, f10, f3 and f4 hold gray 0, 64, 255, 128 and pure red. Natural order is f1, f2, f3, f4, f10.
+            Color32[] colors = { Gray(0), Gray(64), Gray(255), Gray(128), new Color32(255, 0, 0, 255) };
+            string[] names = { "f1", "f2", "f10", "f3", "f4" };
+            List<string> images = WriteImages(folder, names, colors, 16, 8);
+            string videoFile = Path.Combine(folder, "Images.mp4");
+
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+
+            List<byte[]> frames = Decode(videoFile, 16, 8, null);
+            Assert.AreEqual(5, frames.Count);
+            AssertMeanColor(frames[0], Gray(0), 3, "f1");
+            AssertMeanColor(frames[1], Gray(64), 3, "f2");
+            AssertMeanColor(frames[2], Gray(128), 3, "f3");
+            AssertMeanColor(frames[3], new Color32(255, 0, 0, 255), 8, "f4");
+            AssertMeanColor(frames[4], Gray(255), 3, "f10");
+        }
+
+        [Test]
+        public void Encode_ImagesWithAlpha_GiveAWebmThatKeepsTheAlpha()
+        {
+            // 16x8 images, transparent on the left half and opaque white on the right, encode to VP9 with alpha.
+            Color32 TransparentLeftHalf(int x, int y)
+            {
+                if (x < 8)
+                    return new Color32(0, 0, 0, 0);
+
+                return new Color32(255, 255, 255, 255);
+            }
+
+            List<string> images = new List<string>();
+            for (int i = 0; i < 3; i++)
+            {
+                images.Add(WriteImage(Path.Combine(folder, $"smoke_{i}.png"), 16, 8, TransparentLeftHalf));
+            }
+
+            bool? hasAlpha = FrameVideoImageEncoder.FindAlpha(images);
+            string videoFile = Path.Combine(folder, "Smoke" + FrameVideoImageEncoder.VideoExtension(hasAlpha == true));
+
+            Assert.AreEqual(true, hasAlpha);
+            StringAssert.EndsWith(".webm", videoFile);
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, true, videoFile));
+
+            FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoFile, FfmpegArguments.HostRules)));
+            Assert.IsTrue(probe.hasAlpha);
+
+            byte[] frame = Decode(videoFile, 16, 8, probe.decoder)[0];
+            for (int y = 0; y < 8; y++)
+            {
+                for (int x = 0; x < 4; x++)
+                {
+                    int alpha = frame[(y * 16 + x) * 4 + 3];
+                    Assert.That(alpha <= 3, $"pixel ({x},{y}) has alpha {alpha}, not transparent");
+                }
+            }
+        }
+
+        [Test]
+        public void EncodeThenBake_OddSize_PadsToEvenWithTheEdgeColorAndBakesTheEvenSize()
+        {
+            // 15x9 gray images grow to 16x10 for 4:2:0. The added column and row repeat the gray edge, so no black line shows,
+            // and the baked frame video's picture is 16x10.
+            List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
+            string videoFile = Path.Combine(folder, "Odd.mp4");
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+
+            List<byte[]> frames = Decode(videoFile, 16, 10, null);
+            for (int i = 0; i < frames.Count; i++)
+            {
+                AssertMeanColor(frames[i], Gray(200), 4, $"frame {i}");
+            }
+
+            FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
+            video.frameRate = 0;
+
+            try
+            {
+                FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoFile, Path.Combine(folder, "Odd.fvstream"));
+
+                Assert.AreEqual(FrameVideoBakeResult.Baked, result);
+                Assert.AreEqual(16, video.contentWidth);
+                Assert.AreEqual(10, video.contentHeight);
+            }
+            finally
+            {
+                Object.DestroyImmediate(video);
+            }
+        }
+
+        [Test]
+        public void Review_AfterEncodingAFolder_PairsEachImageWithItsBakedFrame()
+        {
+            // The folder holds f1, f2, f10, f3 in gray 0, 64, 255, 128. Frame 2 is f3 on both sides: gray 128, within H.264 and BC1 rounding.
+            string imageFolder = AssetFolder + "/Images";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            Assert.IsNotNull(video);
+            Assert.IsTrue(video.isBaked);
+            Assert.AreEqual(AssetDatabase.AssetPathToGUID(imageFolder), video.encodedFromGuid);
+            Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GUIDToAssetPath(video.sourceGuid));
+
+            FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
+
+            StringAssert.EndsWith("f3.png", review.ImagePathAt(2));
+            Texture2D frame = review.VideoFrameAt(2);
+            AssertMeanColor(TestFrameVideos.ToBytes(frame.GetPixels32()), Gray(128), 6, "baked frame 2");
+
+            review.Close();
+            Assert.AreEqual(4, FrameVideoSources.ListImages(imageFolder).Count, "closing the review keeps the images");
+        }
+
+        [Test]
+        public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
+        {
+            // 16x8 images encode to a video under 48x48 pixels, which Unity's Windows video importer refuses.
+            // ffmpeg still decodes the file, so the frame video bakes all 3 frames at 16x8.
+            string imageFolder = AssetFolder + "/Tiny";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
+            AssetDatabase.Refresh();
+
+            // The import error Unity logs on Windows isn't what this test checks.
+            LogAssert.ignoreFailingMessages = true;
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+
+            Assert.IsNotNull(video);
+            Assert.IsTrue(video.isBaked);
+            Assert.AreEqual(3, video.frameCount);
+            Assert.AreEqual(16, video.contentWidth);
+            Assert.AreEqual(8, video.contentHeight);
+        }
+
+        static Color32 Gray(byte value)
+        {
+            return new Color32(value, value, value, 255);
+        }
+
+        static List<string> WriteImages(string directory, string[] names, Color32[] colors, int width, int height)
+        {
+            List<string> paths = new List<string>();
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                Color32 color = colors[i];
+                paths.Add(WriteImage(Path.Combine(directory, names[i] + ".png"), width, height, (x, y) => color));
+            }
+
+            ImageSequenceOrder.Sort(paths);
+            return paths;
+        }
+
+        static string WriteImage(string path, int width, int height, Func<int, int, Color32> colorAt)
+        {
+            Color32[] pixels = new Color32[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    pixels[y * width + x] = colorAt(x, y);
+                }
+            }
+
+            Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false, false);
+            texture.SetPixels32(pixels);
+            texture.Apply();
+            File.WriteAllBytes(path, texture.EncodeToPNG());
+            Object.DestroyImmediate(texture);
+            return path;
+        }
+
+        List<byte[]> Decode(string videoFile, int width, int height, string decoder)
+        {
+            List<byte[]> frames = new List<byte[]>();
+            string Arguments(string outputPath)
+            {
+                return FfmpegArguments.Decode(videoFile, "30", width, height, decoder, outputPath, FfmpegArguments.HostRules);
+            }
+
+            using (FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, Arguments))
+            {
+                while (true)
+                {
+                    byte[] frame = new byte[width * height * 4];
+                    int read = ffmpeg.ReadFrame(frame, () => false);
+                    if (read < frame.Length)
+                        break;
+
+                    frames.Add(frame);
+                }
+
+                ffmpeg.CheckExitCode();
+            }
+
+            return frames;
+        }
+
+        static void AssertMeanColor(byte[] rgba, Color32 expected, int tolerance, string what)
+        {
+            long red = 0;
+            long green = 0;
+            long blue = 0;
+            int count = rgba.Length / 4;
+
+            for (int i = 0; i < count; i++)
+            {
+                red += rgba[i * 4];
+                green += rgba[i * 4 + 1];
+                blue += rgba[i * 4 + 2];
+            }
+
+            Color32 mean = new Color32((byte)(red / count), (byte)(green / count), (byte)(blue / count), 255);
+            bool isClose = Math.Abs(mean.r - expected.r) <= tolerance && Math.Abs(mean.g - expected.g) <= tolerance && Math.Abs(mean.b - expected.b) <= tolerance;
+            Assert.That(isClose, $"{what}: mean {mean} isn't within {tolerance} of {expected}");
+        }
+    }
+}

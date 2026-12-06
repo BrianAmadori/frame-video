@@ -39,7 +39,7 @@ namespace Brian.FrameVideo
 
     /// <summary>
     /// Adds a clip to the selected Frame Video tracks from a folder of images, at the playhead.
-    /// It reuses the frame video baked from that folder, or makes one beside it and bakes it.
+    /// It reuses the frame video encoded from that folder, or opens the encode wizard, which encodes the images into a video and bakes it.
     /// </summary>
     [MenuEntry("Add Frame Video From Image Folder...")]
     class AddFrameVideoFromImageFolder : TrackAction
@@ -115,16 +115,21 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static bool AddFromSource(IEnumerable<TrackAsset> tracks, string sourcePath)
         {
-            FrameVideo video = FrameVideoSources.FindOrCreate(sourcePath);
-            double start = PlayheadTime(tracks);
+            // The start is read now: an image folder's encode wizard finishes later, after the playhead may have moved.
+            List<TrackAsset> trackList = tracks.ToList();
+            double start = PlayheadTime(trackList);
 
-            foreach (TrackAsset track in tracks)
+            FrameVideoSources.FindOrCreate(sourcePath, video =>
             {
-                if (track is FrameVideoTrack frameVideoTrack)
-                    AddClip(frameVideoTrack, video, start);
-            }
+                foreach (TrackAsset track in trackList)
+                {
+                    if (track is FrameVideoTrack frameVideoTrack)
+                        AddClip(frameVideoTrack, video, start);
+                }
 
-            TimelineEditor.Refresh(RefreshReason.ContentsAddedOrRemoved);
+                TimelineEditor.Refresh(RefreshReason.ContentsAddedOrRemoved);
+            });
+
             return true;
         }
 

@@ -19,10 +19,30 @@ Frame Video sits between the two:
 ## How it will work
 
 1. Drop a video file or a folder of PNG frames into the project.
-2. Right-click it and pick *Create > Frame Video*. The bake reads the frames (through ffmpeg for video files), compresses them, and writes a frame video asset beside the source.
+2. Right-click it and pick *Create > Frame Video*. The bake decodes the video through ffmpeg, compresses the frames, and writes a frame video asset beside the source. A folder of images is first encoded into one video beside it (see below).
 3. Add a *Frame Video Surface* to a UI object or a renderer and assign the asset. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
 
 Changing the source or a bake setting bakes again automatically.
+
+## Image folders
+
+The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one row or column that repeats the edge next to it. The frame video then bakes from that video.
+
+The *Encode Review* window opens next. It plays the images on the left and the baked frame video, as the game shows it, on the right, with one scrub bar, Play button and frame steps for both. *A/B* shows one side at a time, larger, to flick between them on one frame. Its buttons:
+
+- *Keep PNGs* closes the window.
+- *Move PNGs to Trash* moves the folder to the trash, after a confirmation that shows its file count and size.
+- *Encode Again at Higher Quality* encodes one CRF step better, bakes again, and shows the new frames.
+
+Closing the window keeps the images. While the folder exists, the frame video's inspector reopens the window with *Review Against Source Images*. A frame video that an older version of the package baked straight from an image folder shows *Encode Images to Video...* in its inspector, which moves it onto an encoded video.
+
+## Where the frames live
+
+A frame video asset holds the bake settings and the bake result. The frames themselves go into a stream file, `Library/FrameVideos/<asset GUID>.fvstream`, which each machine bakes for itself, the way Unity imports textures into `Library`. Version control holds only the source video and the asset.
+
+- After the editor loads, and after each import, every baked frame video whose stream file isn't on this machine bakes, as on a fresh clone or after a pull. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button. A frame video whose bake fails isn't baked again on its own until the editor restarts, so an import never waits on a bake that can't succeed.
+- A copied frame video (Ctrl+D) gets its own stream, starting from a copy of the original's frames. Moving or renaming one keeps its stream. Deleting one deletes its stream, and stream files that no frame video names are deleted too.
+- A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own. A Git LFS pointer left there by a clone that never pulled is deleted instead, and the frame video bakes.
 
 ## Playing backward
 
@@ -82,7 +102,7 @@ public class OneShotEffect : MonoBehaviour
 
 A *Frame Video* track binds to a *Frame Video Surface*. Drop a frame video asset on the track, or on empty space in the Timeline window, and Timeline makes a clip as long as the video. The clip's speed multiplier and clip-in offset pick which frame shows at each time, and scrubbing shows the exact frame.
 
-Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video baked from that source, or a new one made and baked beside it.
+Timeline doesn't take a dropped video file or image folder. Right-click the track and pick *Add Frame Video From Video File...* or *Add Frame Video From Image Folder...* instead: the clip goes at the playhead, using the frame video that comes from that source, or a new one made and baked beside it. An image folder goes through *Encode Images to Video* first.
 
 - A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
 - When clips overlap, the later one shows, with no crossfade.
@@ -95,19 +115,23 @@ On an object with a renderer, the surface sets the frame on the material's *Text
 
 ## Builds
 
-A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. The build step copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
+A player build ships every frame video's stream file at `StreamingAssets/FrameVideos/<streamId>.fvstream`, where the surface reads it in a build. First, the build step bakes every frame video whose stream file isn't on this machine yet, so a fresh build machine needs ffmpeg. It then copies the streams into `Library/FrameVideoBuild` and adds that folder to the build's StreamingAssets, so nothing is written into `Assets`.
 
 The build stops, with a list, when a frame video can't ship:
 
 - it isn't baked;
-- it has no stream ID, or shares one with another frame video;
-- its stream file is missing, can't be read, or doesn't match the asset's bake result. A Git LFS file that wasn't pulled looks like this.
+- it has no stream ID;
+- its stream file is missing because its bake failed, can't be read, or doesn't match the asset's bake result.
 
-The check reads only the stream files, so a build machine needs no ffmpeg. Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
+Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
+
+## How the bake runs
+
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step.
 
 ## How the format works
 
-The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake compresses each whole frame, then keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
+The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
 
 Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty. From those block counts, the frames should take about 5 MB on disk instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
 
@@ -120,7 +144,7 @@ Effects that are mostly black or transparent shrink a lot. In one 231-frame spar
 
 ## ffmpeg
 
-This repository doesn't include ffmpeg. The editor tool runs `ffmpeg` and `ffprobe` only to read source videos during a bake, and they never ship in a game build.
+This repository doesn't include ffmpeg. The editor tool runs `ffmpeg` and `ffprobe` only to encode image folders and to read source videos during a bake, and they never ship in a game build.
 
 The bake looks for them in this order:
 
@@ -138,7 +162,7 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 
 - [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
-- [FFmpeg](https://ffmpeg.org/), which the bake uses to read video files.
+- [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
 
 ## License
 

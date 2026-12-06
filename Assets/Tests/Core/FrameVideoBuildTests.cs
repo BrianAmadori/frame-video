@@ -45,15 +45,13 @@ namespace Brian.FrameVideo.Tests
                 Entry("Ember", "a1"),
                 unbaked,
                 Entry("NoId", ""),
-                Entry("Ember copy", "a1"),
                 missingStream,
             });
 
-            Assert.AreEqual(4, problems.Count);
+            Assert.AreEqual(3, problems.Count);
             StringAssert.StartsWith("Unbaked isn't baked", problems[0]);
             StringAssert.StartsWith("NoId has no stream ID", problems[1]);
-            StringAssert.StartsWith("Ember copy and Ember share the stream ID a1", problems[2]);
-            Assert.AreEqual("Missing: its stream file is missing.", problems[3]);
+            Assert.AreEqual("Missing: its stream file is missing.", problems[2]);
         }
 
         static FrameVideoBuildEntry Entry(string name, string streamId)

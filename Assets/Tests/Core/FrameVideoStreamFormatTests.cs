@@ -38,7 +38,7 @@ namespace Brian.FrameVideo.Tests
 
                 for (int frame = 0; frame < 3; frame++)
                 {
-                    writer.WriteFrame(storedBlocks[frame], CompressedFrame(frame));
+                    writer.WriteFrame(storedBlocks[frame], StoredBlockData(frame, storedBlocks[frame]), 0);
                 }
 
                 writer.Finish();
@@ -96,8 +96,8 @@ namespace Brian.FrameVideo.Tests
 
                         for (int frame = 0; frame < 3; frame++)
                         {
-                            knownWriter.WriteFrame(storedBlocks[frame], CompressedFrame(frame));
-                            unknownWriter.WriteFrame(storedBlocks[frame], CompressedFrame(frame));
+                            knownWriter.WriteFrame(storedBlocks[frame], StoredBlockData(frame, storedBlocks[frame]), 0);
+                            unknownWriter.WriteFrame(storedBlocks[frame], StoredBlockData(frame, storedBlocks[frame]), 0);
                         }
 
                         knownWriter.Finish();
@@ -126,13 +126,21 @@ namespace Brian.FrameVideo.Tests
             };
         }
 
-        static byte[] CompressedFrame(int frame)
+        static byte[] StoredBlockData(int frame, bool[] storedBlocks)
         {
+            // Each stored block of 8 bytes holds frame * 16 + block + 1, back to back.
             byte[] bytes = new byte[32];
+            int cursor = 0;
 
-            for (int i = 0; i < bytes.Length; i++)
+            for (int block = 0; block < storedBlocks.Length; block++)
             {
-                bytes[i] = (byte)(frame * 16 + i / 8 + 1);
+                if (!storedBlocks[block])
+                    continue;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    bytes[cursor++] = (byte)(frame * 16 + block + 1);
+                }
             }
 
             return bytes;

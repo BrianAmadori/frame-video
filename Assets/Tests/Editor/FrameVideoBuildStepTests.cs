@@ -54,15 +54,15 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Check_AGitLfsPointerInsteadOfTheStream_StopsTheBuild()
+        public void Check_AnUnreadableStream_StopsTheBuildAndAsksForABake()
         {
-            File.WriteAllText(sunrise.streamPath, "version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 1234\n");
+            File.WriteAllText(sunrise.streamPath, "not a stream file");
 
             List<string> problems = FrameVideoBuildStep.Check(new[] { ember, sunrise }, BuildTarget.StandaloneWindows64);
 
             Assert.AreEqual(1, problems.Count);
             StringAssert.StartsWith("Sunrise: its stream file", problems[0]);
-            StringAssert.Contains("git lfs pull", problems[0]);
+            StringAssert.EndsWith("Bake it again.", problems[0]);
         }
 
         [Test]
@@ -73,7 +73,32 @@ namespace Brian.FrameVideo.Tests
             List<string> problems = FrameVideoBuildStep.Check(new[] { ember }, BuildTarget.StandaloneWindows64);
 
             Assert.AreEqual(1, problems.Count);
-            StringAssert.Contains("is missing", problems[0]);
+            StringAssert.Contains("isn't on this machine", problems[0]);
+        }
+
+        [Test]
+        public void BakeMissingStreams_BakesOnlyTheVideoWhoseStreamIsMissing()
+        {
+            // Of two baked frame videos, only Sunrise has lost its stream, so the build asks for exactly one bake.
+            File.Delete(sunrise.streamPath);
+            List<FrameVideo> baked = new List<FrameVideo>();
+            Func<FrameVideo, FrameVideoBakeResult> realBake = FrameVideoStreams.BakeMissing;
+            FrameVideoStreams.BakeMissing = video =>
+            {
+                baked.Add(video);
+                return FrameVideoBakeResult.Baked;
+            };
+
+            try
+            {
+                FrameVideoBuildStep.BakeMissingStreams(new[] { ember, sunrise });
+            }
+            finally
+            {
+                FrameVideoStreams.BakeMissing = realBake;
+            }
+
+            CollectionAssert.AreEqual(new[] { sunrise }, baked);
         }
 
         [Test]

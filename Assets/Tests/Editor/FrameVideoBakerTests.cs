@@ -34,15 +34,15 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
+        public void BakeFrames_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
         {
             // A 16x8 black frame (4x2 blocks) with white only in block 1 (x 4..7, bottom row) bakes to BC1 with that one block stored.
-            string image = WriteImage("frame_0.png", 16, 8, Black, 4, 0, 4, White);
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             string streamPath = Path.Combine(folder, "Opaque.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.DXT1, video.textureFormat);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
@@ -52,15 +52,15 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
+        public void BakeFrames_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
         {
             // An 8x8 transparent frame with one opaque red block at the top right bakes to BC7 with only that block stored.
-            string image = WriteImage("frame_0.png", 8, 8, Transparent, 4, 4, 4, Red);
+            byte[] frame = Frame(8, 8, Transparent, 4, 4, 4, Red);
             string streamPath = Path.Combine(folder, "Alpha.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 8, 8, true, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(TextureFormat.BC7, video.textureFormat);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader _, out bool[] storedBlocks);
@@ -83,16 +83,16 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeImages_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
+        public void BakeFrames_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
         {
             // A 6x6 black frame with a white 2x2 square at its top-right corner pads to 8x8, crops with UV 6/8 x 6/8,
             // and reads back with the square where it was. The repeated edges fill block 3 with white, so only block 3 is stored.
-            string image = WriteImage("frame_0.png", 6, 6, Black, 4, 4, 2, White);
+            byte[] frame = Frame(6, 6, Black, 4, 4, 2, White);
             string streamPath = Path.Combine(folder, "Padded.fvstream");
 
-            bool isBaked = FrameVideoBaker.BakeImages(video, new[] { image }, streamPath);
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame }, 6, 6, false, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
 
@@ -105,6 +105,58 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void BakeFrames_OldStreamLockedForAMoment_ReplacesItOnceFreed()
+        {
+            // A 1-frame bake leaves a stream that another process holds for 300 ms, without sharing delete, as an antivirus scan does.
+            // A 2-frame bake of the same stream waits the lock out and replaces it.
+            string streamPath = Path.Combine(folder, "Locked.fvstream");
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
+
+            FileStream holder = new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            System.Threading.Thread release = new System.Threading.Thread(() =>
+            {
+                System.Threading.Thread.Sleep(300);
+                holder.Dispose();
+            });
+            release.Start();
+
+            FrameVideoBakeResult result = TestFrameVideos.Bake(video, new[] { frame, frame }, 16, 8, false, streamPath);
+            release.Join();
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
+            Assert.AreEqual(2, video.frameCount);
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                Assert.AreEqual(2, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
+            }
+        }
+
+        [Test]
+        public void BakeFrames_OldStreamStaysLocked_FailsAndKeepsTheOldStream()
+        {
+            // When the lock outlasts every retry, the bake fails cleanly, leaves the 1-frame stream in place, and leaves no temp files.
+            string streamPath = Path.Combine(folder, "StaysLocked.fvstream");
+            byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
+
+            FrameVideoBakeResult result;
+            using (new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("failed to bake"));
+                result = TestFrameVideos.Bake(video, new[] { frame, frame }, 16, 8, false, streamPath);
+            }
+
+            Assert.AreEqual(FrameVideoBakeResult.Failed, result);
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                Assert.AreEqual(1, FrameVideoStreamFormat.ReadHeader(stream).frameCount);
+            }
+
+            CollectionAssert.AreEqual(new[] { streamPath }, Directory.GetFiles(folder, "StaysLocked*"));
+        }
+
+        [Test]
         public void BakeVideoFile_TestPattern_BakesEveryFrameAtTheVideosOwnRateAndSize()
         {
             // A 2-second 32x16 test pattern at 10 fps, with frame rate 0, bakes to 20 opaque BC1 frames of 32x16 at 10 fps.
@@ -112,9 +164,9 @@ namespace Brian.FrameVideo.Tests
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern.mkv");
             video.frameRate = 0;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern.fvstream"));
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern.fvstream"));
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(20, video.frameCount);
             Assert.AreEqual(32, video.width);
             Assert.AreEqual(16, video.height);
@@ -130,9 +182,9 @@ namespace Brian.FrameVideo.Tests
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=25 -t 2", "pattern25.mkv");
             video.frameRate = 10;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, Path.Combine(folder, "Pattern25.fvstream"));
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(20, video.frameCount);
             Assert.AreEqual(10f, video.framesPerSecond);
         }
@@ -147,9 +199,9 @@ namespace Brian.FrameVideo.Tests
             string streamPath = Path.Combine(folder, "Quarter.fvstream");
             video.frameRate = 0;
 
-            bool isBaked = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
 
-            Assert.IsTrue(isBaked);
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
             Assert.AreEqual(10, video.frameCount);
 
             Color32[] pixels = ReadBackFirstFrame(streamPath, out FrameVideoStreamHeader header, out bool[] storedBlocks);
@@ -169,6 +221,118 @@ namespace Brian.FrameVideo.Tests
                     else
                         Assert.That(pixel.r <= 5 && pixel.g <= 5 && pixel.b <= 5, $"pixel ({x},{y}) is {pixel}, not black");
                 }
+            }
+        }
+
+        [Test]
+        public void BakeFrames_PackedBlocks_CompressAsTheyWouldInTheirWholeFrame()
+        {
+            // An 8x8 frame stores blocks 0 and 3, each a different gradient. Packed into a chunk and compressed there,
+            // they come out byte for byte as Unity compresses them in the whole frame.
+            byte[] frame = new byte[8 * 8 * 4];
+            for (int y = 0; y < 8; y++)
+            {
+                for (int x = 0; x < 8; x++)
+                {
+                    bool isStored = (x < 4 && y < 4) || (x >= 4 && y >= 4);
+                    int pixel = (y * 8 + x) * 4;
+                    frame[pixel + 3] = 255;
+
+                    if (isStored)
+                    {
+                        frame[pixel] = (byte)(40 + x * 25);
+                        frame[pixel + 1] = (byte)(200 - y * 20);
+                        frame[pixel + 2] = (byte)(90 + x * y * 3);
+                    }
+                }
+            }
+
+            string streamPath = Path.Combine(folder, "Packed.fvstream");
+            Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 8, 8, false, streamPath));
+
+            Texture2D whole = new Texture2D(8, 8, TextureFormat.RGBA32, false, false);
+            whole.LoadRawTextureData(frame);
+            EditorUtility.CompressTexture(whole, TextureFormat.DXT1, TextureCompressionQuality.Normal);
+            byte[] wholeBlocks = whole.GetRawTextureData();
+            Object.DestroyImmediate(whole);
+
+            byte[] baked = ReadExpandedFrame(streamPath, 0, out FrameVideoStreamHeader header, out bool[] storedBlocks);
+
+            CollectionAssert.AreEqual(new[] { true, false, false, true }, storedBlocks);
+            CollectionAssert.AreEqual(Slice(wholeBlocks, 0, 8), Slice(baked, 0, 8), "block 0");
+            CollectionAssert.AreEqual(Slice(wholeBlocks, 24, 8), Slice(baked, 24, 8), "block 3");
+            CollectionAssert.AreEqual(FrameVideoBlockMap.EmptyBlock(false), header.emptyBlock);
+        }
+
+        [Test]
+        public void BakeVideoFile_DecodingInTheBackground_WritesTheSameStreamAsDecodingInline()
+        {
+            // The 2-second 32x16 test pattern at 10 fps bakes to the same 20 frames, byte for byte, either way.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pipelined.mkv");
+            string backgroundStream = Path.Combine(folder, "Background.fvstream");
+            string inlineStream = Path.Combine(folder, "Inline.fvstream");
+            video.frameRate = 0;
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, backgroundStream, true));
+            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, inlineStream, false));
+
+            CollectionAssert.AreEqual(File.ReadAllBytes(inlineStream), File.ReadAllBytes(backgroundStream));
+        }
+
+        [Test]
+        public void FfmpegProcess_DisposedWithFramesUnread_StopsReadingAhead()
+        {
+            // A 10-second 64x32 pattern holds 300 frames. After one is read, the read-ahead fills its free buffers and waits for one,
+            // as a canceled bake leaves it. Disposing kills ffmpeg and ends that wait, so Dispose returns.
+            string ffmpegPath = FindFfmpegOrIgnore(out string _);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=64x32:rate=30 -t 10", "long.mkv");
+            byte[] frame = new byte[64 * 32 * 4];
+
+            FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, output => FfmpegArguments.Decode(videoPath, "30", 64, 32, null, output, FfmpegArguments.HostRules));
+            Assert.AreEqual(frame.Length, ffmpeg.ReadFrame(frame, () => false));
+
+            Stopwatch timer = Stopwatch.StartNew();
+            ffmpeg.Dispose();
+            Assert.That(timer.Elapsed.TotalSeconds < 5, $"Dispose took {timer.Elapsed.TotalSeconds:0.0} s");
+        }
+
+        [Test]
+        public void FfmpegProcess_DecodingAMissingFile_EndsTheFramesAndReportsFfmpegsError()
+        {
+            // ffmpeg exits without opening its frame output when the source doesn't exist. The frames end at once, and the exit code says why.
+            string ffmpegPath = FindFfmpegOrIgnore(out string _);
+            string missingPath = Path.Combine(folder, "missing.mkv");
+            byte[] frame = new byte[64 * 32 * 4];
+
+            using (FfmpegProcess ffmpeg = FfmpegProcess.StartDecoding(ffmpegPath, output => FfmpegArguments.Decode(missingPath, "30", 64, 32, null, output, FfmpegArguments.HostRules)))
+            {
+                Assert.AreEqual(0, ffmpeg.ReadFrame(frame, () => false));
+                Assert.Throws<InvalidDataException>(() => ffmpeg.CheckExitCode());
+            }
+        }
+
+        static byte[] Slice(byte[] bytes, int start, int length)
+        {
+            byte[] slice = new byte[length];
+            System.Buffer.BlockCopy(bytes, start, slice, 0, length);
+            return slice;
+        }
+
+        static byte[] ReadExpandedFrame(string streamPath, int frame, out FrameVideoStreamHeader header, out bool[] storedBlocks)
+        {
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                header = FrameVideoStreamFormat.ReadHeader(stream);
+                byte[] frameData = new byte[header.largestFrameSize];
+                int size = FrameVideoStreamFormat.ReadFrame(stream, header, frame, frameData);
+
+                storedBlocks = new bool[header.blockCount];
+                FrameVideoBlockMap.Read(frameData, size, header.blockCount, storedBlocks);
+
+                byte[] expanded = new byte[header.expandedFrameSize];
+                FrameVideoBlockMap.Expand(frameData, size, header.blockCount, header.emptyBlock, expanded);
+                return expanded;
             }
         }
 
@@ -201,7 +365,12 @@ namespace Brian.FrameVideo.Tests
             return videoPath;
         }
 
-        string WriteImage(string fileName, int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
+        static byte[] Frame(int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
+        {
+            return TestFrameVideos.ToBytes(Pixels(width, height, fill, squareX, squareY, squareSize, squareColor));
+        }
+
+        static Color32[] Pixels(int width, int height, Color32 fill, int squareX, int squareY, int squareSize, Color32 squareColor)
         {
             Color32[] pixels = new Color32[width * height];
 
@@ -218,14 +387,7 @@ namespace Brian.FrameVideo.Tests
                 }
             }
 
-            Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false, false);
-            texture.SetPixels32(pixels);
-            texture.Apply();
-
-            string path = Path.Combine(folder, fileName);
-            File.WriteAllBytes(path, texture.EncodeToPNG());
-            Object.DestroyImmediate(texture);
-            return path;
+            return pixels;
         }
 
         static void AssertWhiteSquareOnBlack(Color32[] pixels, int rowLength, int width, int height, int squareX, int squareY, int squareSize)

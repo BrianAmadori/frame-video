@@ -19,6 +19,29 @@ namespace Brian.FrameVideo
         /// <summary>The width and height in pixels of one compressed block.</summary>
         public const int BlockPixels = 4;
 
+        /// <summary>The bytes of one pixel row of a block: 4 RGBA32 pixels.</summary>
+        const int BlockRowBytes = BlockPixels * 4;
+
+        /// <summary>The highest black threshold the 8-bytes-at-a-time scan handles. A higher one scans one byte at a time.</summary>
+        const int MaxEightByteThreshold = 127;
+
+        /// <summary>
+        /// Returns the compressed block that fills a frame's unstored blocks: opaque black in BC1, or transparent black in BC7.
+        /// The bake writes these constants instead of compressing an empty block, so every compressor gives the same empty block.
+        /// </summary>
+        /// <param name="hasAlpha">True for a BC7 video with alpha, false for an opaque BC1 video.</param>
+        public static byte[] EmptyBlock(bool hasAlpha)
+        {
+            // BC1: both endpoints 0 and every index 0 decode to opaque black.
+            if (!hasAlpha)
+                return new byte[8];
+
+            // BC7 mode 6, the 1 bit after six 0 bits, with every endpoint, p-bit and index 0, decodes to (0, 0, 0, 0).
+            byte[] block = new byte[16];
+            block[0] = 0x40;
+            return block;
+        }
+
         /// <summary>
         /// Returns the number of 4x4 blocks in a frame of <paramref name="width"/> by <paramref name="height"/> pixels.
         /// Both must be multiples of 4.
@@ -30,7 +53,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Marks which 4x4 blocks of an RGBA32 frame hold content and must be stored.
+        /// Marks which 4x4 blocks of some block rows of an RGBA32 frame hold content and must be stored.
+        /// Calls for different block rows touch different pixels and flags, so they may run at the same time.
         /// </summary>
         /// <param name="pixels">
         /// The frame's pixels in Unity's texture data order: row 0 is the bottom row, and each pixel is 4 bytes, r, g, b, a.
@@ -42,8 +66,12 @@ namespace Brian.FrameVideo
         /// False for an opaque video, where a block is empty when every pixel's r, g and b are at or below <paramref name="blackThreshold"/>.
         /// </param>
         /// <param name="blackThreshold">The brightest channel value an opaque video still treats as black.</param>
-        /// <param name="storedBlocks">Receives one flag per block, true for a stored block. Must hold <see cref="BlockCount"/> flags.</param>
-        public static void FindStoredBlocks(byte[] pixels, int width, int height, bool hasAlpha, int blackThreshold, bool[] storedBlocks)
+        /// <param name="storedBlocks">
+        /// Receives one flag per block of the given block rows, true for a stored block. Must hold <see cref="BlockCount"/> flags.
+        /// </param>
+        /// <param name="firstBlockRow">The first block row to mark. Block row 0 covers pixel rows 0 to 3, the bottom of the frame.</param>
+        /// <param name="blockRowCount">How many block rows to mark.</param>
+        public static void FindStoredBlocks(byte[] pixels, int width, int height, bool hasAlpha, int blackThreshold, bool[] storedBlocks, int firstBlockRow, int blockRowCount)
         {
             int blockCount = BlockCount(width, height);
             int blocksWide = width / BlockPixels;
@@ -54,34 +82,109 @@ namespace Brian.FrameVideo
             if (storedBlocks.Length != blockCount)
                 throw new ArgumentException($"A {width}x{height} frame has {blockCount} blocks, but got {storedBlocks.Length} flags.", nameof(storedBlocks));
 
-            Array.Clear(storedBlocks, 0, storedBlocks.Length);
+            bool isInFrame = firstBlockRow >= 0 && blockRowCount >= 0 && firstBlockRow + blockRowCount <= height / BlockPixels;
+            if (!isInFrame)
+                throw new ArgumentOutOfRangeException(nameof(firstBlockRow), $"Block rows {firstBlockRow} to {firstBlockRow + blockRowCount - 1} aren't all in a frame of {height / BlockPixels} block rows.");
 
-            for (int y = 0; y < height; y++)
+            int rowBytes = width * 4;
+            bool canReadEightBytes = BitConverter.IsLittleEndian && (hasAlpha || blackThreshold <= MaxEightByteThreshold);
+
+            if (canReadEightBytes)
             {
-                int blockRowStart = (y / BlockPixels) * blocksWide;
-
-                for (int x = 0; x < width; x++)
+                for (int blockY = firstBlockRow; blockY < firstBlockRow + blockRowCount; blockY++)
                 {
-                    int block = blockRowStart + x / BlockPixels;
-                    if (storedBlocks[block])
-                        continue;
+                    MarkBlockRowEightBytes(pixels, rowBytes, blockY * BlockPixels * rowBytes, blocksWide, hasAlpha, blackThreshold, storedBlocks, blockY * blocksWide);
+                }
 
-                    int pixel = (y * width + x) * 4;
-                    bool isContent;
+                return;
+            }
 
-                    if (hasAlpha)
+            // Returns true at the block's first pixel with content, so a block with content usually costs one pixel.
+            bool HasContent(int blockStart)
+            {
+                for (int row = 0; row < BlockPixels; row++)
+                {
+                    int rowStart = blockStart + row * rowBytes;
+                    int rowEnd = rowStart + BlockRowBytes;
+
+                    for (int pixel = rowStart; pixel < rowEnd; pixel += 4)
                     {
-                        isContent = pixels[pixel + 3] != 0;
+                        if (hasAlpha)
+                        {
+                            if (pixels[pixel + 3] != 0)
+                                return true;
+
+                            continue;
+                        }
+
+                        bool isColored = pixels[pixel] > blackThreshold || pixels[pixel + 1] > blackThreshold || pixels[pixel + 2] > blackThreshold;
+                        if (isColored)
+                            return true;
                     }
-                    else
+                }
+
+                return false;
+            }
+
+            for (int blockY = firstBlockRow; blockY < firstBlockRow + blockRowCount; blockY++)
+            {
+                int rowStart = blockY * BlockPixels * rowBytes;
+                int firstBlock = blockY * blocksWide;
+
+                for (int blockX = 0; blockX < blocksWide; blockX++)
+                {
+                    storedBlocks[firstBlock + blockX] = HasContent(rowStart + blockX * BlockRowBytes);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Marks one block row's blocks, as <see cref="FindStoredBlocks"/> does, reading 8 bytes, two pixels, at a time.
+        /// Needs a little-endian machine, and a black threshold of at most <see cref="MaxEightByteThreshold"/> for an opaque video.
+        /// </summary>
+        static unsafe void MarkBlockRowEightBytes(byte[] pixels, int rowBytes, int rowStart, int blocksWide, bool hasAlpha, int blackThreshold, bool[] storedBlocks, int firstBlock)
+        {
+            // Two pixels, r g b a r g b a, as a little-endian 8-byte number: byte 0 is the first pixel's r.
+            const ulong AlphaBytes = 0xFF000000FF000000;
+            const ulong ColorBytes = 0x00FFFFFF00FFFFFF;
+            const ulong ColorHighBits = 0x0080808000808080;
+
+            // Adding 127 - threshold to a color byte up to 127 sets its high bit exactly when the byte is above the threshold.
+            // A byte of 128 or more has its high bit set already, and or-ing the bytes back in counts it. Its carry may set the next
+            // byte's high bit too, which changes nothing, since the block holds content either way. Alpha is cleared first, so it
+            // never carries into a color byte.
+            ulong addToEachByte = 0x0101010101010101UL * (ulong)(MaxEightByteThreshold - blackThreshold);
+
+            fixed (byte* frame = pixels)
+            {
+                for (int blockX = 0; blockX < blocksWide; blockX++)
+                {
+                    byte* block = frame + rowStart + blockX * BlockRowBytes;
+                    bool hasContent = false;
+
+                    for (int row = 0; row < BlockPixels; row++)
                     {
-                        isContent = pixels[pixel] > blackThreshold
-                                    || pixels[pixel + 1] > blackThreshold
-                                    || pixels[pixel + 2] > blackThreshold;
+                        ulong* pairs = (ulong*)(block + row * rowBytes);
+                        ulong first = pairs[0];
+                        ulong second = pairs[1];
+
+                        if (hasAlpha)
+                        {
+                            hasContent = ((first | second) & AlphaBytes) != 0;
+                        }
+                        else
+                        {
+                            ulong firstColor = first & ColorBytes;
+                            ulong secondColor = second & ColorBytes;
+                            ulong highBits = ((firstColor + addToEachByte) | firstColor | (secondColor + addToEachByte) | secondColor) & ColorHighBits;
+                            hasContent = highBits != 0;
+                        }
+
+                        if (hasContent)
+                            break;
                     }
 
-                    if (isContent)
-                        storedBlocks[block] = true;
+                    storedBlocks[firstBlock + blockX] = hasContent;
                 }
             }
         }
@@ -89,14 +192,14 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Turns per-block stored flags into the block map's run lengths, starting with an empty run.
         /// </summary>
-        public static void GetRuns(IReadOnlyList<bool> storedBlocks, List<int> runs)
+        public static void GetRuns(bool[] storedBlocks, List<int> runs)
         {
             runs.Clear();
 
             bool runIsStored = false;
             int runLength = 0;
 
-            for (int i = 0; i < storedBlocks.Count; i++)
+            for (int i = 0; i < storedBlocks.Length; i++)
             {
                 if (storedBlocks[i] == runIsStored)
                 {
@@ -115,9 +218,14 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Writes the block map for <paramref name="storedBlocks"/> to <paramref name="output"/> and returns its size in bytes.
         /// </summary>
-        public static int Write(IReadOnlyList<bool> storedBlocks, Stream output)
+        /// <param name="storedBlocks">One flag per block, true for a stored block.</param>
+        /// <param name="output">The stream the block map goes to.</param>
+        /// <param name="runs">A list to build the runs in, so a caller that writes many frames can reuse one. Null makes a new one.</param>
+        public static int Write(bool[] storedBlocks, Stream output, List<int> runs = null)
         {
-            List<int> runs = new List<int>();
+            if (runs == null)
+                runs = new List<int>();
+
             GetRuns(storedBlocks, runs);
 
             int byteCount = 0;

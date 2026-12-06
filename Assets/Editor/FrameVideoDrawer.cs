@@ -7,8 +7,8 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Draws a <see cref="FrameVideo"/> field, such as <see cref="FrameVideoSurface.video"/>, as an object field that also takes
-    /// a dropped video file or image folder. A drop reuses the frame video baked from that source,
-    /// or makes &lt;Source&gt;_FrameVideo.asset beside the source and bakes it, then assigns it.
+    /// a dropped video file or image folder. A drop reuses the frame video that comes from that source,
+    /// or makes one beside the source and bakes it, then assigns it. An image folder is encoded into a video first, through the encode wizard.
     /// </summary>
     [CustomPropertyDrawer(typeof(FrameVideo))]
     class FrameVideoDrawer : PropertyDrawer
@@ -49,8 +49,11 @@ namespace Brian.FrameVideo
 
         static void AssignFromSource(Object[] targets, string propertyPath, string sourcePath)
         {
-            FrameVideo video = FrameVideoSources.FindOrCreate(sourcePath);
+            FrameVideoSources.FindOrCreate(sourcePath, video => Assign(targets, propertyPath, video));
+        }
 
+        static void Assign(Object[] targets, string propertyPath, FrameVideo video)
+        {
             Object[] liveTargets = Array.FindAll(targets, target => target != null);
             if (liveTargets.Length == 0)
                 return;

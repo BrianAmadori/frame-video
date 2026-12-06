@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -36,8 +35,6 @@ namespace Brian.FrameVideo
 
         /// <summary>The hash of the source files, or null when the source is missing.</summary>
         string sourceHash;
-
-        bool isImageFolder;
 
         /// <summary>
         /// A hidden copy of a frame video that holds bake settings edited in an inspector and not applied yet.
@@ -148,10 +145,31 @@ namespace Brian.FrameVideo
 
                 string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
                 EditorGUILayout.ObjectField("Source", AssetDatabase.LoadMainAssetAtPath(sourcePath), typeof(Object), false);
+
+                if (!string.IsNullOrEmpty(video.encodedFromGuid))
+                {
+                    string imageFolder = AssetDatabase.GUIDToAssetPath(video.encodedFromGuid);
+                    EditorGUILayout.ObjectField("Encoded From", AssetDatabase.LoadMainAssetAtPath(imageFolder), typeof(Object), false);
+                    EditorGUILayout.IntField("Encode Quality (CRF)", video.encodeQuality);
+                }
             }
 
             EditorGUILayout.Space();
+
+            if (FrameVideoStreams.BakesFromImageFolder(video))
+            {
+                DrawImageFolderSource(video);
+                return;
+            }
+
             DrawBakeStatus(video, hasChanges);
+
+            bool canReview = video.isBaked && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.encodedFromGuid));
+            if (canReview)
+            {
+                if (GUILayout.Button("Review Against Source Images"))
+                    FrameVideoEncodeReviewWindow.Open(video);
+            }
 
             // Apply bakes with the edited settings. Bake re-bakes with the applied ones, so it waits until the edits are applied or reverted.
             using (new EditorGUI.DisabledScope(hasChanges))
@@ -319,20 +337,28 @@ namespace Brian.FrameVideo
             to.ApplyModifiedPropertiesWithoutUndo();
         }
 
+        /// <summary>
+        /// Explains that a frame video made from an image folder by an older version of the package must be encoded to a video,
+        /// and offers the encode.
+        /// </summary>
+        static void DrawImageFolderSource(FrameVideo video)
+        {
+            string folderPath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
+            EditorGUILayout.HelpBox($"Its source is the image folder {folderPath}, and the bake reads only video files. "
+                                    + "Encode the images into a video beside the folder: the frame video then bakes from it, "
+                                    + "and you can compare the result with the images before moving them to the trash.", MessageType.Warning);
+
+            if (GUILayout.Button("Encode Images to Video..."))
+                FrameVideoEncodeWizard.Open(folderPath, video, null);
+        }
+
         void DrawBakeStatus(FrameVideo video, bool hasChanges)
         {
             FrameVideo settings = pending.copy;
 
             if (sourceHash == null)
             {
-                EditorGUILayout.HelpBox("The source, a video file or a folder of images, is missing.", MessageType.Warning);
-                return;
-            }
-
-            bool needsFrameRate = isImageFolder && settings.frameRate <= 0;
-            if (needsFrameRate)
-            {
-                EditorGUILayout.HelpBox("Set a frame rate above 0: an image folder has no frame rate of its own.", MessageType.Error);
+                EditorGUILayout.HelpBox("The source video file is missing.", MessageType.Warning);
                 return;
             }
 
@@ -342,9 +368,9 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            if (!File.Exists(video.streamPath))
+            if (FrameVideoStreams.IsMissingHere(video))
             {
-                EditorGUILayout.HelpBox("Stale: the stream file beside the asset is missing.", MessageType.Warning);
+                EditorGUILayout.HelpBox("Not baked on this machine: its stream file isn't in Library/FrameVideos yet. Bake to make it.", MessageType.Warning);
                 return;
             }
 
@@ -362,8 +388,6 @@ namespace Brian.FrameVideo
             FrameVideo video = (FrameVideo)target;
             string sourcePath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
             List<string> sourceFiles = FrameVideoBaker.ListSourceFiles(sourcePath);
-
-            isImageFolder = AssetDatabase.IsValidFolder(sourcePath);
             sourceHash = null;
 
             if (sourceFiles != null)

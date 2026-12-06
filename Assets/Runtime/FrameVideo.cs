@@ -9,8 +9,8 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
-    /// The frames live in a stream file beside the asset, with the asset's name and the .fvstream extension.
-    /// Make one with Assets > Create > Frame Video on a video file or a folder of images,
+    /// The frames live in a stream file each machine bakes into its Library folder, so only the source video goes into version control.
+    /// Make one with Assets > Create > Frame Video on a video file, or on a folder of images, which is first encoded into a video beside it,
     /// or by dropping either on a frame video field.
     /// </summary>
     public class FrameVideo : ScriptableObject
@@ -59,10 +59,16 @@ namespace Brian.FrameVideo
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
 
-        [Tooltip("The GUID of the source the frames were baked from: a video file or a folder of images.")]
+        [Tooltip("The GUID of the video file the frames were baked from.")]
         public string sourceGuid;
 
-        [Tooltip("A GUID string that names the stream file in a build. The first bake writes it.")]
+        [Tooltip("The GUID of the image folder the source video was encoded from, or empty when the source was a video from the start.")]
+        public string encodedFromGuid;
+
+        [Tooltip("The H.264 CRF the source video was encoded at from its image folder: lower is better quality and a larger file.")]
+        public int encodeQuality;
+
+        [Tooltip("The name of the stream file, in the Library folder and in a build. The editor keeps it equal to the asset's GUID.")]
         public string streamId;
 
         [Tooltip("A hash of the source's contents and the bake settings, which tells when the bake is stale.")]
@@ -97,9 +103,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The full path of the stream file that holds the frames, or null when the video has none to read.
-        /// In the editor, it is the file beside the asset. In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream,
-        /// which the build step copies there.
+        /// The full path of the stream file that holds the frames, or null when the video has no stream ID yet.
+        /// In the editor, it is Library/FrameVideos/&lt;streamId&gt;.fvstream, a file each machine bakes for itself and git never holds.
+        /// In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream, which the build step copies there.
         /// </summary>
         public string streamPath
         {
@@ -109,11 +115,7 @@ namespace Brian.FrameVideo
                     return streamPathOverride;
 
 #if UNITY_EDITOR
-                string assetPath = streamAssetPath;
-                if (assetPath == null)
-                    return null;
-
-                return Path.GetFullPath(FileUtil.GetPhysicalPath(assetPath));
+                return LibraryStreamPathOf(streamId);
 #else
                 string buildPath = FrameVideoBuildPath.Of(streamId);
                 if (buildPath == null)
@@ -125,11 +127,27 @@ namespace Brian.FrameVideo
         }
 
 #if UNITY_EDITOR
+        /// <summary>The folder, relative to the project folder, that holds the editor's baked stream files.</summary>
+        public const string LibraryStreamFolder = "Library/FrameVideos";
+
         /// <summary>
-        /// The project path of the stream file beside the asset, such as Assets/Ember_FrameVideo.fvstream,
-        /// or null when the video isn't saved as an asset.
+        /// Returns the full path of the editor's stream file named <paramref name="streamId"/>,
+        /// &lt;project&gt;/Library/FrameVideos/&lt;streamId&gt;.fvstream, or null when the stream ID is empty.
         /// </summary>
-        public string streamAssetPath
+        public static string LibraryStreamPathOf(string streamId)
+        {
+            string fileName = FrameVideoBuildPath.FileName(streamId);
+            if (fileName == null)
+                return null;
+
+            return Path.GetFullPath(Path.Combine(LibraryStreamFolder, fileName));
+        }
+
+        /// <summary>
+        /// The stream ID this frame video's asset calls for: its asset GUID, so every asset, a copy included, has a stream of its own.
+        /// Null when the video isn't saved as an asset.
+        /// </summary>
+        public string assetStreamId
         {
             get
             {
@@ -137,16 +155,8 @@ namespace Brian.FrameVideo
                 if (string.IsNullOrEmpty(assetPath))
                     return null;
 
-                return StreamAssetPathOf(assetPath);
+                return AssetDatabase.AssetPathToGUID(assetPath);
             }
-        }
-
-        /// <summary>
-        /// Returns the project path of the stream file that belongs beside the frame video asset at <paramref name="assetPath"/>.
-        /// </summary>
-        public static string StreamAssetPathOf(string assetPath)
-        {
-            return Path.ChangeExtension(assetPath, FrameVideoStreamFormat.FileExtension);
         }
 #endif
     }
