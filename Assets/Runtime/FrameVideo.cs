@@ -68,11 +68,21 @@ namespace Brian.FrameVideo
         [Tooltip("The H.264 CRF the source video was encoded at from its image folder: lower is better quality and a larger file.")]
         public int encodeQuality;
 
+        [Tooltip("The frames per second the source video was encoded at from its image folder: the rate the images play at.")]
+        public float encodeFrameRate;
+
         [Tooltip("The name of the stream file, in the Library folder and in a build. The editor keeps it equal to the asset's GUID.")]
         public string streamId;
 
         [Tooltip("A hash of the source's contents and the bake settings, which tells when the bake is stale.")]
         public string bakeHash;
+
+        /// <summary>
+        /// Counts the bakes that replaced the stream file since the editor loaded. A reader reopens the file when it changes,
+        /// as after a bake that keeps <see cref="bakeHash"/> but writes new frames.
+        /// </summary>
+        [NonSerialized]
+        public int streamRevision;
 
         /// <summary>The video's length in seconds.</summary>
         public float length

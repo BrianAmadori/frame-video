@@ -166,7 +166,10 @@ namespace Brian.FrameVideo
                 EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
                 FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
 
-                string sourceHash = ComputeSourceHash(new[] { videoPath }, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
+                // The signature is read before the hash, so a source written during the bake counts as changed afterwards.
+                string[] sourceFiles = { videoPath };
+                string sourceSignature = SourceSignature(sourceFiles);
+                string sourceHash = ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar(ProgressTitle, $"Hashing {videoName}", progress));
                 if (sourceHash == null)
                     return FrameVideoBakeResult.Canceled;
 
@@ -219,7 +222,7 @@ namespace Brian.FrameVideo
                         decodesInBackground = decodesInBackground,
                     };
 
-                    return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
+                    return BakeFrames(video, settings, ReadFrame, sourceHash, sourceSignature, streamPath, videoName, expectedFrameCount);
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -267,17 +270,18 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Bakes every frame <paramref name="readFrame"/> gives into a stream file at <paramref name="streamPath"/>,
         /// and writes the bake result, with <paramref name="sourceHash"/>, into <paramref name="video"/>.
-        /// Writes temp files first and replaces the stream only when every frame is baked.
+        /// Writes temp files first and replaces the stream only when every frame is baked, then records which bake the stream holds.
         /// Shows a progress bar the user can cancel. Doesn't save the asset. Logs how long each step took, or why the bake failed.
         /// </summary>
         /// <param name="video">The frame video that receives the bake result.</param>
         /// <param name="settings">The frames' size, rate and format, and how to compress them.</param>
         /// <param name="readFrame">Gives the frames in order. With <see cref="FrameSettings.decodesInBackground"/>, it runs on a background thread.</param>
         /// <param name="sourceHash">The hash of the source the frames come from, for <see cref="CombineBakeHash"/>.</param>
+        /// <param name="sourceSignature">The source files' <see cref="SourceSignature"/> when they were hashed, or empty when unknown.</param>
         /// <param name="streamPath">The stream file to write.</param>
         /// <param name="sourceName">The source's name, for the progress bar.</param>
         /// <param name="expectedFrameCount">About how many frames there are, for the progress bar, or 0 when unknown.</param>
-        internal static FrameVideoBakeResult BakeFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string sourceHash, string streamPath, string sourceName, int expectedFrameCount)
+        internal static FrameVideoBakeResult BakeFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string sourceHash, string sourceSignature, string streamPath, string sourceName, int expectedFrameCount)
         {
             string tempPath = streamPath + "~";
             string frameDataPath = streamPath + ".frames~";
@@ -310,13 +314,13 @@ namespace Brian.FrameVideo
                 {
                     using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(textureFormat, blockSize))
                     {
-                        using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        using (FileStream file = CreateTempFile(tempPath, FileAccess.Write))
                         {
-                            using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                            using (FileStream frameData = CreateTempFile(frameDataPath, FileAccess.ReadWrite))
                             {
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header);
 
-                                using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleFlags, sourceName))
+                                using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName))
                                 {
                                     if (settings.decodesInBackground)
                                     {
@@ -341,7 +345,7 @@ namespace Brian.FrameVideo
                                         switch (item.kind)
                                         {
                                             case FrameProducer.ItemKind.Frame:
-                                                writer.AddFrame(item.storedBlocks, item.blockCount);
+                                                writer.AddFrame(item.blockRuns, item.blockCount);
                                                 break;
 
                                             case FrameProducer.ItemKind.Chunk:
@@ -390,8 +394,25 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                ReplaceStream(tempPath, streamPath);
+                // The old record goes before the stream changes, and comes back with the old stream when the replace fails.
+                string oldBakeHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string oldSourceSignature);
+                FrameVideoStreams.DeleteBakeRecord(streamPath);
+
+                try
+                {
+                    ReplaceStream(tempPath, streamPath);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    if (oldBakeHash != null)
+                        FrameVideoStreams.WriteBakeRecord(streamPath, oldBakeHash, oldSourceSignature);
+
+                    throw;
+                }
+
+                video.streamRevision++;
                 ApplyResult(video, header, textureFormat, sourceHash);
+                FrameVideoStreams.WriteBakeRecord(streamPath, video.bakeHash, sourceSignature);
                 return FrameVideoBakeResult.Baked;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -408,7 +429,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the hash of the source files' names and contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
+        /// Returns the hash of the source files' contents, in the given order. Pass it to <see cref="CombineBakeHash"/>.
         /// Reads every file, unless the same files, with the same sizes and last write times, were hashed or baked before.
         /// </summary>
         public static string ComputeSourceHash(IReadOnlyList<string> sourceFiles)
@@ -448,7 +469,8 @@ namespace Brian.FrameVideo
             {
                 using (FileStream file = new FileStream(sourceFiles[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    hasher.Append($"{Path.GetFileName(sourceFiles[i])} {file.Length}");
+                    // Only the contents count, so renaming or moving the source leaves its bake current.
+                    hasher.Append($"file of {file.Length} bytes");
 
                     if (!hasher.Append(file, IsCanceledAfter))
                         return null;
@@ -481,7 +503,7 @@ namespace Brian.FrameVideo
         /// Returns a key that changes whenever a source file is added, removed, renamed, resized or written:
         /// each file's path, size and last write time.
         /// </summary>
-        static string SourceSignature(IReadOnlyList<string> sourceFiles)
+        internal static string SourceSignature(IReadOnlyList<string> sourceFiles)
         {
             StringBuilder signature = new StringBuilder();
 
@@ -580,17 +602,45 @@ namespace Brian.FrameVideo
             video.bakeHash = CombineBakeHash(video, sourceHash);
         }
 
+        /// <summary>
+        /// Creates the temp file at <paramref name="path"/>, replacing an earlier bake's leftover, which an antivirus scan can still hold for a moment.
+        /// </summary>
+        static FileStream CreateTempFile(string path, FileAccess access)
+        {
+            FileStream file = null;
+            FrameVideoFileRetry.WhileLocked(() => file = new FileStream(path, FileMode.Create, access, FileShare.None));
+            return file;
+        }
+
         static void ReplaceStream(string tempPath, string streamPath)
         {
             // Replacing works while a reader has the stream open, because readers open it with FileShare.Delete.
             // An antivirus scan of the old stream can still lock it for a moment after a bake wrote it.
-            FrameVideoFileRetry.WhileLocked(() =>
+            // A replace can fail after it removed the old stream and before it moved the new one in, so the old stream moves to a backup first,
+            // which comes back when the replace fails.
+            string backupPath = streamPath + ".old~";
+            FrameVideoFileRetry.DeleteLeftover(backupPath);
+
+            try
             {
-                if (File.Exists(streamPath))
-                    File.Replace(tempPath, streamPath, null);
-                else
-                    File.Move(tempPath, streamPath);
-            });
+                FrameVideoFileRetry.WhileLocked(() =>
+                {
+                    if (File.Exists(streamPath))
+                        File.Replace(tempPath, streamPath, backupPath);
+                    else
+                        File.Move(tempPath, streamPath);
+                });
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                bool hasLostStream = !File.Exists(streamPath) && File.Exists(backupPath);
+                if (hasLostStream)
+                    File.Move(backupPath, streamPath);
+
+                throw;
+            }
+
+            FrameVideoFileRetry.DeleteLeftover(backupPath);
         }
 
         /// <summary>
@@ -603,7 +653,7 @@ namespace Brian.FrameVideo
             /// <summary>What an <see cref="Item"/> carries.</summary>
             public enum ItemKind
             {
-                /// <summary>A frame's block flags and its stored block count.</summary>
+                /// <summary>A frame's block runs and its stored block count.</summary>
                 Frame,
 
                 /// <summary>A chunk of packed blocks to compress.</summary>
@@ -623,7 +673,7 @@ namespace Brian.FrameVideo
             public sealed class Item
             {
                 public ItemKind kind;
-                public bool[] storedBlocks;
+                public List<int> blockRuns;
                 public int blockCount;
                 public FrameVideoChunk chunk;
                 public Exception exception;
@@ -647,7 +697,8 @@ namespace Brian.FrameVideo
             readonly bool forcesOpaque;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBuffers = new BlockingCollection<byte[]>();
-            readonly BlockingCollection<bool[]> freeFlags = new BlockingCollection<bool[]>();
+            readonly bool[] storedBlocks;
+            readonly BlockingCollection<List<int>> freeRuns = new BlockingCollection<List<int>>();
             readonly CancellationTokenSource cancel = new CancellationTokenSource();
             Thread thread;
             int createdBuffers;
@@ -662,6 +713,7 @@ namespace Brian.FrameVideo
                 packer = new FrameVideoBlockPacker(ChunkBlocks, ChunkBlocks, TakeBuffer);
                 contentPixels = new byte[settings.contentWidth * settings.contentHeight * 4];
                 paddedPixels = new byte[header.width * header.height * 4];
+                storedBlocks = new bool[header.blockCount];
                 forcesOpaque = !settings.hasAlpha && !settings.isSourceOpaque;
             }
 
@@ -707,10 +759,10 @@ namespace Brian.FrameVideo
                 freeBuffers.Add(buffer);
             }
 
-            /// <summary>Gives back a frame's block flags once the frame is written, for a later frame to reuse. Safe from any thread.</summary>
-            public void RecycleFlags(bool[] storedBlocks)
+            /// <summary>Gives back a frame's block runs once the frame is written, for a later frame to reuse. Safe from any thread.</summary>
+            public void RecycleRuns(List<int> blockRuns)
             {
-                freeFlags.Add(storedBlocks);
+                freeRuns.Add(blockRuns);
             }
 
             public void Dispose()
@@ -768,10 +820,6 @@ namespace Brian.FrameVideo
                     return false;
                 }
 
-                // Each frame gets its own flags, which the writer keeps until the frame is written, then gives back.
-                if (!freeFlags.TryTake(out bool[] storedBlocks))
-                    storedBlocks = new bool[header.blockCount];
-
                 // Each block row is padded and scanned while its pixels are still in the core's cache.
                 Parallel.For(0, header.height / FrameVideoBlockMap.BlockPixels, PackingOptions, blockRow =>
                 {
@@ -780,7 +828,14 @@ namespace Brian.FrameVideo
                 });
 
                 FrameVideoPackedFrame packed = packer.AddFrame(paddedPixels, header.width, header.height, storedBlocks, AddChunk);
-                items.Add(new Item { kind = ItemKind.Frame, storedBlocks = storedBlocks, blockCount = packed.blockCount });
+
+                // The writer keeps a frame until the chunk its last blocks went into fills, so it gets the frame's runs,
+                // which are few for a mostly empty frame, and gives them back once the frame is written.
+                if (!freeRuns.TryTake(out List<int> blockRuns))
+                    blockRuns = new List<int>();
+
+                FrameVideoBlockMap.GetRuns(storedBlocks, blockRuns);
+                items.Add(new Item { kind = ItemKind.Frame, blockRuns = blockRuns, blockCount = packed.blockCount });
 
                 packTime.Stop();
                 Interlocked.Increment(ref framesProducedValue);
@@ -841,7 +896,7 @@ namespace Brian.FrameVideo
             struct Item
             {
                 public ItemKind kind;
-                public bool[] storedBlocks;
+                public List<int> blockRuns;
                 public int blockCount;
                 public byte[] blocks;
             }
@@ -851,7 +906,7 @@ namespace Brian.FrameVideo
 
             readonly FrameVideoStreamWriter streamWriter;
             readonly FrameVideoBlockSlicer slicer;
-            readonly Action<bool[]> recycleFlags;
+            readonly Action<List<int>> recycleRuns;
             readonly string sourceName;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBlockBuffers = new BlockingCollection<byte[]>();
@@ -862,12 +917,12 @@ namespace Brian.FrameVideo
             /// <param name="streamWriter">The stream the frames go to.</param>
             /// <param name="blockSize">The size of one compressed block: 8 for BC1, 16 for BC7.</param>
             /// <param name="chunkBlockBytes">The size of one chunk's compressed blocks, for <see cref="TakeBlockBuffer"/>.</param>
-            /// <param name="recycleFlags">Receives each frame's block flags once the frame is written.</param>
+            /// <param name="recycleRuns">Receives each frame's block runs once the frame is written.</param>
             /// <param name="sourceName">The source's name, for errors.</param>
-            public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<bool[]> recycleFlags, string sourceName)
+            public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<List<int>> recycleRuns, string sourceName)
             {
                 this.streamWriter = streamWriter;
-                this.recycleFlags = recycleFlags;
+                this.recycleRuns = recycleRuns;
                 this.sourceName = sourceName;
                 slicer = new FrameVideoBlockSlicer(blockSize);
 
@@ -921,10 +976,10 @@ namespace Brian.FrameVideo
                 return freeBlockBuffers.Take();
             }
 
-            /// <summary>Adds the next frame's block flags, and how many of its blocks are stored.</summary>
-            public void AddFrame(bool[] storedBlocks, int blockCount)
+            /// <summary>Adds the next frame's block runs, and how many of its blocks are stored.</summary>
+            public void AddFrame(List<int> blockRuns, int blockCount)
             {
-                Add(new Item { kind = ItemKind.Frame, storedBlocks = storedBlocks, blockCount = blockCount });
+                Add(new Item { kind = ItemKind.Frame, blockRuns = blockRuns, blockCount = blockCount });
             }
 
             /// <summary>Adds the next chunk's compressed blocks, in a buffer from <see cref="TakeBlockBuffer"/>, which goes back once cut.</summary>
@@ -986,7 +1041,7 @@ namespace Brian.FrameVideo
                     switch (item.kind)
                     {
                         case ItemKind.Frame:
-                            slicer.AddFrame(item.storedBlocks, item.blockCount);
+                            slicer.AddFrame(item.blockRuns, item.blockCount);
                             break;
 
                         case ItemKind.Chunk:
@@ -1024,10 +1079,10 @@ namespace Brian.FrameVideo
 
             void WriteReadyFrames()
             {
-                while (slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset))
+                while (slicer.TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset))
                 {
-                    streamWriter.WriteFrame(storedBlocks, blockData, offset);
-                    recycleFlags(storedBlocks);
+                    streamWriter.WriteFrame(blockRuns, blockData, offset);
+                    recycleRuns(blockRuns);
                 }
             }
         }

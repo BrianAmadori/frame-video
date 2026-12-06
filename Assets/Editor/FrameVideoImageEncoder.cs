@@ -31,6 +31,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Encodes the image folder at <paramref name="folderPath"/> into a video and bakes a frame video from it.
         /// With <paramref name="video"/>, that frame video moves onto the new video file, which replaces its earlier encode when there is one.
+        /// An earlier encode in the other container, as after the images gained or lost alpha, moves to the trash once the new one bakes.
         /// Without it, the video goes beside the folder as &lt;Folder&gt;.mp4 (or .webm), with a number added when the name is taken,
         /// and a new frame video is made for it.
         /// Shows progress bars the user can cancel. Returns the frame video, baked or not, or null when the encode was canceled or failed.
@@ -64,8 +65,13 @@ namespace Brian.FrameVideo
             if (hasAlpha == null)
                 return null;
 
-            string videoPath = EncodedVideoPathOf(video, hasAlpha.Value);
-            if (videoPath == null)
+            bool wasEncoded = video != null && !string.IsNullOrEmpty(video.encodedFromGuid);
+            string previousVideoPath = EncodedVideoPathOf(video);
+            bool keepsContainer = previousVideoPath != null
+                                  && string.Equals(Path.GetExtension(previousVideoPath), VideoExtension(hasAlpha.Value), StringComparison.OrdinalIgnoreCase);
+
+            string videoPath = previousVideoPath;
+            if (!keepsContainer)
                 videoPath = AssetDatabase.GenerateUniqueAssetPath(folderPath + VideoExtension(hasAlpha.Value));
 
             bool isEncoded = Encode(ffmpegPath, images, frameRate, quality, hasAlpha.Value, FrameVideoSources.PhysicalPath(videoPath));
@@ -83,12 +89,50 @@ namespace Brian.FrameVideo
             video.sourceGuid = AssetDatabase.AssetPathToGUID(videoPath);
             video.encodedFromGuid = AssetDatabase.AssetPathToGUID(folderPath);
             video.encodeQuality = quality;
-            video.frameRate = 0;
+            video.encodeFrameRate = frameRate;
+
+            // A first encode bakes at the encoded video's own rate. A later one keeps the bake rate the user set.
+            if (!wasEncoded)
+                video.frameRate = 0;
+
             EditorUtility.SetDirty(video);
             AssetDatabase.SaveAssetIfDirty(video);
 
-            FrameVideoBaker.Bake(video);
+            // The bake below is the only one this frame video needs, so the source watcher doesn't bake it again later,
+            // as it would once the user canceled this bake. The watcher still checks other frame videos of the same file.
+            FrameVideoSourceWatcher.SkipNextCheck(video);
+            FrameVideoBakeResult result = FrameVideoBaker.Bake(video);
+
+            // The older encode stays until the new one baked, so a canceled or failed bake leaves it to go back to.
+            bool canTrashOldEncode = result == FrameVideoBakeResult.Baked && !keepsContainer && previousVideoPath != null;
+            if (canTrashOldEncode)
+                TrashReplacedEncode(previousVideoPath, video);
+
             return video;
+        }
+
+        /// <summary>
+        /// Moves <paramref name="replacedVideoPath"/>, an earlier encode of <paramref name="video"/>'s image folder in another container,
+        /// to the trash, since the new encode replaced it. Keeps it when another frame video still bakes from it.
+        /// </summary>
+        static void TrashReplacedEncode(string replacedVideoPath, FrameVideo video)
+        {
+            string replacedGuid = AssetDatabase.AssetPathToGUID(replacedVideoPath);
+            List<FrameVideo> videos = FrameVideoSources.FindAll();
+
+            for (int i = 0; i < videos.Count; i++)
+            {
+                bool isStillUsed = videos[i] != video && videos[i].sourceGuid == replacedGuid;
+                if (!isStillUsed)
+                    continue;
+
+                Debug.Log($"Frame video '{video.name}' now bakes from {AssetDatabase.GUIDToAssetPath(video.sourceGuid)}. "
+                          + $"Its earlier encode {replacedVideoPath} stays, because frame video '{videos[i].name}' bakes from it.", video);
+                return;
+            }
+
+            if (AssetDatabase.MoveAssetToTrash(replacedVideoPath))
+                Debug.Log($"Frame video '{video.name}' now bakes from {AssetDatabase.GUIDToAssetPath(video.sourceGuid)}, so its earlier encode {replacedVideoPath} moved to the trash.", video);
         }
 
         /// <summary>
@@ -119,7 +163,8 @@ namespace Brian.FrameVideo
                 }
 
                 ReadImageSize(images[0], out int width, out int height);
-                string pattern = Path.Combine(tempFolder, "%06d" + extension);
+                // ffmpeg reads every % in the pattern as part of the number format, so a % in the project's path is doubled.
+                string pattern = Path.Combine(tempFolder.Replace("%", "%%"), "%06d" + extension);
                 string arguments = FfmpegArguments.EncodeImages(pattern, width, height, FfmpegArguments.FormatFrameRate(frameRate), quality, hasAlpha, tempVideo, FfmpegArguments.HostRules);
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments))
@@ -217,19 +262,16 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the asset path of the video <paramref name="video"/> was encoded into before, when an encode with
-        /// <paramref name="hasAlpha"/> can replace it in place. Returns null when there is none, or when the container must change.
+        /// Returns the asset path of the video <paramref name="video"/> was encoded into before, or null when there is none.
         /// </summary>
-        static string EncodedVideoPathOf(FrameVideo video, bool hasAlpha)
+        static string EncodedVideoPathOf(FrameVideo video)
         {
             bool wasEncoded = video != null && !string.IsNullOrEmpty(video.encodedFromGuid);
             if (!wasEncoded)
                 return null;
 
             string videoPath = AssetDatabase.GUIDToAssetPath(video.sourceGuid);
-            bool canReplace = FrameVideoSources.IsVideoFile(videoPath)
-                              && string.Equals(Path.GetExtension(videoPath), VideoExtension(hasAlpha), StringComparison.OrdinalIgnoreCase);
-            if (!canReplace)
+            if (!FrameVideoSources.IsVideoFile(videoPath))
                 return null;
 
             return videoPath;

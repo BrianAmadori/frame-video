@@ -18,6 +18,9 @@ namespace Brian.FrameVideo
         /// <summary>The GUIDs of the video files that reimported or moved since the last check.</summary>
         static readonly HashSet<string> ChangedGuids = new HashSet<string>();
 
+        /// <summary>The frame videos the next check leaves out, because a caller baked them itself.</summary>
+        static readonly HashSet<FrameVideo> SkippedVideos = new HashSet<FrameVideo>();
+
         static bool IsCheckQueued;
 
         static FrameVideoSourceWatcher()
@@ -60,6 +63,15 @@ namespace Brian.FrameVideo
             EditorApplication.delayCall += CheckFrameVideos;
         }
 
+        /// <summary>
+        /// Leaves <paramref name="video"/> out of the next check, for a caller that just changed its source and bakes it itself.
+        /// Other frame videos of the same source are still checked.
+        /// </summary>
+        internal static void SkipNextCheck(FrameVideo video)
+        {
+            SkippedVideos.Add(video);
+        }
+
         static void AddChange(string assetPath)
         {
             // Only a video file can be a source, so other imports never load the frame videos.
@@ -84,9 +96,11 @@ namespace Brian.FrameVideo
 
             HashSet<string> changedGuids = new HashSet<string>(ChangedGuids);
             ChangedGuids.Clear();
+            HashSet<FrameVideo> skipped = new HashSet<FrameVideo>(SkippedVideos);
+            SkippedVideos.Clear();
 
             List<FrameVideo> videos = FrameVideoSources.FindAll();
-            List<FrameVideo> swept = FrameVideoStreams.Sweep(videos, Path.GetFullPath(FrameVideo.LibraryStreamFolder));
+            List<FrameVideo> swept = FrameVideoStreams.Sweep(videos, Path.GetFullPath(FrameVideo.LibraryStreamFolder), skipped);
             List<FrameVideo> toBake = new List<FrameVideo>();
 
             try
@@ -94,7 +108,7 @@ namespace Brian.FrameVideo
                 for (int i = 0; i < videos.Count; i++)
                 {
                     FrameVideo video = videos[i];
-                    bool isCandidate = changedGuids.Contains(video.sourceGuid) && !swept.Contains(video);
+                    bool isCandidate = changedGuids.Contains(video.sourceGuid) && !swept.Contains(video) && !skipped.Contains(video);
                     if (!isCandidate)
                         continue;
 
@@ -134,7 +148,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// True when <paramref name="video"/>'s bake no longer matches its source and settings, or its stream file is missing.
         /// False when its source is gone, since there is nothing to bake from.
-        /// A stream written after every source file counts as up to date without reading the source,
+        /// A source whose files kept the paths, sizes and write times they had at this machine's bake counts as unchanged without reading it,
         /// so reimporting a whole project reads no video in full.
         /// </summary>
         static bool IsStale(FrameVideo video)
@@ -144,22 +158,14 @@ namespace Brian.FrameVideo
             if (sourceFiles == null)
                 return false;
 
-            FileInfo stream = new FileInfo(video.streamPath);
-            if (!stream.Exists)
+            string streamPath = video.streamPath;
+            if (!File.Exists(streamPath))
                 return true;
 
-            DateTime newestSource = DateTime.MinValue;
-
-            for (int i = 0; i < sourceFiles.Count; i++)
-            {
-                DateTime written = File.GetLastWriteTimeUtc(sourceFiles[i]);
-                if (written > newestSource)
-                    newestSource = written;
-            }
-
-            bool isStreamNewest = stream.LastWriteTimeUtc > newestSource;
-
-            if (isStreamNewest)
+            string signature = FrameVideoBaker.SourceSignature(sourceFiles);
+            string recordedHash = FrameVideoStreams.ReadBakeRecord(streamPath, out string recordedSignature);
+            bool isRecordCurrent = recordedHash == video.bakeHash;
+            if (isRecordCurrent && recordedSignature == signature)
                 return false;
 
             string sourceHash = FrameVideoBaker.ComputeSourceHash(sourceFiles, progress => EditorUtility.DisplayCancelableProgressBar("Checking frame video sources", video.name, progress));
@@ -168,7 +174,14 @@ namespace Brian.FrameVideo
             if (sourceHash == null)
                 return false;
 
-            return FrameVideoBaker.CombineBakeHash(video, sourceHash) != video.bakeHash;
+            bool isStale = FrameVideoBaker.CombineBakeHash(video, sourceHash) != video.bakeHash;
+
+            // A source with the same contents under a new signature, as after a project move or a checkout that rewrote it,
+            // gets the new signature recorded, so the next check reads nothing.
+            if (!isStale && isRecordCurrent)
+                FrameVideoStreams.WriteBakeRecord(streamPath, recordedHash, signature);
+
+            return isStale;
         }
     }
 }

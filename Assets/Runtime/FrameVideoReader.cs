@@ -53,6 +53,7 @@ namespace Brian.FrameVideo
         byte[] frameData;
         string openPath;
         string openBakeHash;
+        int openStreamRevision;
         string failedPath;
         string failedBakeHash;
         DateTime failedWriteTime;
@@ -228,7 +229,7 @@ namespace Brian.FrameVideo
             string path = video.streamPath;
             string bakeHash = video.bakeHash;
 
-            bool isOpen = stream != null && path == openPath && bakeHash == openBakeHash;
+            bool isOpen = stream != null && path == openPath && bakeHash == openBakeHash && video.streamRevision == openStreamRevision;
             if (isOpen)
                 return true;
 
@@ -282,6 +283,7 @@ namespace Brian.FrameVideo
 
             openPath = path;
             openBakeHash = bakeHash;
+            openStreamRevision = video.streamRevision;
             failedPath = null;
             failedBakeHash = null;
             return true;

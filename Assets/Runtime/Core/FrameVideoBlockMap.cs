@@ -227,7 +227,15 @@ namespace Brian.FrameVideo
                 runs = new List<int>();
 
             GetRuns(storedBlocks, runs);
+            return WriteRuns(runs, output);
+        }
 
+        /// <summary>
+        /// Writes the block map of <paramref name="runs"/>, as <see cref="GetRuns"/> makes them, to <paramref name="output"/>
+        /// and returns its size in bytes.
+        /// </summary>
+        public static int WriteRuns(List<int> runs, Stream output)
+        {
             int byteCount = 0;
 
             for (int i = 0; i < runs.Count; i++)

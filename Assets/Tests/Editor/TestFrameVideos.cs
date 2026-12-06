@@ -68,7 +68,7 @@ namespace Brian.FrameVideo.Tests
                 return buffer.Length;
             }
 
-            return FrameVideoBaker.BakeFrames(video, settings, ReadFrame, "test-source-hash", streamPath, video.name, frames.Count);
+            return FrameVideoBaker.BakeFrames(video, settings, ReadFrame, "test-source-hash", "", streamPath, video.name, frames.Count);
         }
 
         /// <summary>Returns <paramref name="pixels"/> as RGBA32 bytes, in the same order.</summary>

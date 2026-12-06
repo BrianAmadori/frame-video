@@ -13,11 +13,12 @@ namespace Brian.FrameVideo
     /// where <see cref="FrameVideo.streamPath"/> looks in a build.
     /// </summary>
     /// <remarks>
-    /// First, the step bakes every frame video whose stream file isn't on this machine yet, as on a fresh build machine.
+    /// First, the step bakes every frame video whose latest bake has no stream file on this machine yet, as on a fresh build machine.
     /// The streams are then copied, named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
     /// Nothing is written into the project's Assets folder, so a failed build leaves nothing to clean up there.
-    /// A frame video that can't ship, such as an unbaked one or one whose bake failed, stops the build
+    /// A frame video that can't ship, such as an unbaked one or one whose bake failed with no stream to fall back on, stops the build
     /// through <see cref="FrameVideoBuildStepCheck"/>, which runs at the build's start, after this step.
+    /// A stream an older version of the package baked, with no bake record, still ships with a warning when its bake fails here.
     /// </remarks>
     class FrameVideoBuildStep : BuildPlayerProcessor
     {
@@ -47,8 +48,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> whose stream file isn't on this machine.
-        /// A bake that fails leaves the stream missing, which <see cref="Check"/> then reports.
+        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> that has no stream file of its latest bake on this machine.
+        /// A bake that fails or is canceled leaves the stream missing, which <see cref="Check"/> then judges.
         /// </summary>
         internal static void BakeMissingStreams(IReadOnlyList<FrameVideo> videos)
         {
@@ -59,12 +60,20 @@ namespace Brian.FrameVideo
                     FrameVideoStreams.SyncStreamId(video);
                     FrameVideoStreams.MoveStreamFromBesideAsset(video);
 
-                    bool canBake = FrameVideoStreams.IsMissingHere(video) && !FrameVideoStreams.BakesFromImageFolder(video);
-                    if (canBake)
-                        FrameVideoStreams.BakeMissing(video);
+                    if (FrameVideoStreams.BakesFromImageFolder(video))
+                    {
+                        FrameVideoStreams.AdoptUnrecordedStream(video);
+                        continue;
+                    }
+
+                    if (!FrameVideoStreams.IsMissingHere(video))
+                        continue;
+
+                    FrameVideoStreams.BakeMissing(video);
                 }
-                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                catch (Exception exception)
                 {
+                    // One frame video that can't bake leaves its stream missing, which Check reports. The others still bake.
                     UnityEngine.Debug.LogException(exception, video);
                 }
             }
@@ -182,20 +191,28 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static string StreamProblemOf(FrameVideo video)
         {
+            if (FrameVideoStreams.IsMissingHere(video))
+            {
+                if (FrameVideoStreams.BakesFromImageFolder(video))
+                    return "this machine has no stream file of its latest bake, and its source is an image folder, which can't bake. Encode Images to Video in its inspector.";
+
+                // A stream an older version of the package baked ships, as it did then, when this machine can't bake it again.
+                // Nothing records it, so the next bake that succeeds replaces it.
+                if (!FrameVideoStreams.IsOlderStreamOfSameSize(video))
+                    return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
+
+                UnityEngine.Debug.LogWarning($"Frame video '{video.name}' ships the stream an older version of the package baked, because this machine couldn't bake it again. "
+                                             + "It may hold an older bake of the same size. Bake it once this machine can.", video);
+                return null;
+            }
+
             string path = video.streamPath;
-            if (path == null || !File.Exists(path))
-                return "its stream file isn't on this machine, and baking it failed. The console says why.";
 
             try
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
-                    bool matchesAsset = header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
-                        && header.contentWidth == video.contentWidth && header.contentHeight == video.contentHeight
-                        && header.framesPerSecond == video.framesPerSecond && header.textureFormat == (int)video.textureFormat;
-
-                    if (!matchesAsset)
+                    if (!FrameVideoStreams.MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
                         return "its stream file doesn't match the bake result on the asset. Bake it again.";
                 }
             }

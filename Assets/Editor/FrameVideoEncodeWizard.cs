@@ -36,8 +36,12 @@ namespace Brian.FrameVideo
             wizard.onReady = onReady;
             wizard.quality = FrameVideoImageEncoder.preferredQuality;
 
+            // An earlier encode's rate is the images' rate. A frame video that bakes from the folder itself plays the images at its bake rate.
+            bool hasEncodeRate = existing != null && existing.encodeFrameRate > 0;
             bool hasFrameRate = existing != null && existing.frameRate > 0;
-            if (hasFrameRate)
+            if (hasEncodeRate)
+                wizard.frameRate = existing.encodeFrameRate;
+            else if (hasFrameRate)
                 wizard.frameRate = existing.frameRate;
 
             int imageCount = FrameVideoSources.ListImages(folderPath).Count;

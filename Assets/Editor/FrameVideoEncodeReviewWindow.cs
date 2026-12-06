@@ -309,24 +309,82 @@ namespace Brian.FrameVideo
             GUILayout.EndArea();
         }
 
+        /// <summary>
+        /// Moves the reviewed images to the trash, after the user confirms: the whole folder when it holds nothing else,
+        /// otherwise only the images, so the folder's other assets stay.
+        /// </summary>
         void MoveImagesToTrash()
         {
             string folder = folderPath;
-            string message = $"Move {folder} to the trash? It holds {images.Count} images, {Megabytes(imageBytes)} MB. "
-                             + "The frame video keeps baking from its encoded video.";
+            int otherEntryCount = CountOtherEntries(folder);
+
+            string message = $"Move {folder} to the trash? It holds {images.Count} images, {Megabytes(imageBytes)} MB. ";
+            if (otherEntryCount > 0)
+                message = $"Move the {images.Count} images of {folder}, {Megabytes(imageBytes)} MB, to the trash? "
+                          + $"The folder stays, with the {otherEntryCount} other files and folders it holds. ";
+
+            message += "The frame video keeps baking from its encoded video.";
             if (!EditorUtility.DisplayDialog("Move images to trash", message, "Move to Trash", "Cancel"))
                 return;
 
             StopPlaying();
-            AssetDatabase.MoveAssetToTrash(folder);
+
+            if (otherEntryCount == 0)
+            {
+                AssetDatabase.MoveAssetToTrash(folder);
+            }
+            else
+            {
+                string[] imageAssets = new string[images.Count];
+
+                for (int i = 0; i < images.Count; i++)
+                {
+                    imageAssets[i] = $"{folder}/{Path.GetFileName(images[i])}";
+                }
+
+                List<string> failed = new List<string>();
+                if (!AssetDatabase.MoveAssetsToTrash(imageAssets, failed))
+                    Debug.LogWarning($"{failed.Count} images of {folder} couldn't move to the trash: {string.Join(", ", failed)}", video);
+            }
+
             Close();
+        }
+
+        /// <summary>
+        /// Counts the assets in the folder at <paramref name="folder"/> that aren't its images: files and folders Unity imports,
+        /// so hidden files, names that start with a dot or end with ~, and .meta files don't count.
+        /// </summary>
+        static int CountOtherEntries(string folder)
+        {
+            string[] entries = Directory.GetFileSystemEntries(FrameVideoSources.PhysicalPath(folder));
+            int count = 0;
+
+            for (int i = 0; i < entries.Length; i++)
+            {
+                string name = Path.GetFileName(entries[i]);
+                bool isHidden = name.StartsWith(".") || name.EndsWith("~") || (File.GetAttributes(entries[i]) & FileAttributes.Hidden) != 0;
+                bool isImage = File.Exists(entries[i]) && FrameVideoSources.IsImageFile(entries[i]);
+                bool isMeta = name.EndsWith(".meta", System.StringComparison.OrdinalIgnoreCase);
+
+                bool isOther = !isHidden && !isImage && !isMeta;
+                if (isOther)
+                    count++;
+            }
+
+            return count;
         }
 
         /// <summary>Encodes the images again one CRF step better, re-bakes, and shows the new frames.</summary>
         void EncodeAgain()
         {
             StopPlaying();
-            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.framesPerSecond, video.encodeQuality - 1, video);
+
+            // A frame video encoded before the encode rate was recorded plays at its baked rate, which a first encode keeps.
+            float imageRate = video.encodeFrameRate;
+            if (imageRate <= 0)
+                imageRate = video.framesPerSecond;
+
+            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, imageRate, video.encodeQuality - 1, video);
             if (encoded != null)
                 video = encoded;
 

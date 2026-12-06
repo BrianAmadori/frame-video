@@ -128,10 +128,14 @@ namespace Brian.FrameVideo.Tests
                 slicer.AddCompressedChunk(compressed, 0, chunk.blockCount);
             }
 
+            List<List<int>> runs = new List<List<int>>();
+
             for (int frame = 0; frame < flags.Length; frame++)
             {
                 FrameVideoPackedFrame frameBlocks = packer.AddFrame(new byte[8 * 8 * 4], 8, 8, flags[frame], Compress);
-                slicer.AddFrame(flags[frame], frameBlocks.blockCount);
+                runs.Add(new List<int>());
+                FrameVideoBlockMap.GetRuns(flags[frame], runs[frame]);
+                slicer.AddFrame(runs[frame], frameBlocks.blockCount);
                 packed.Add(frameBlocks);
             }
 
@@ -139,8 +143,8 @@ namespace Brian.FrameVideo.Tests
 
             for (int frame = 0; frame < flags.Length; frame++)
             {
-                Assert.IsTrue(slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset), $"frame {frame} is ready");
-                Assert.AreSame(flags[frame], storedBlocks);
+                Assert.IsTrue(slicer.TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset), $"frame {frame} is ready");
+                Assert.AreSame(runs[frame], blockRuns);
 
                 for (int i = 0; i < packed[frame].blockCount * 8; i++)
                 {
@@ -156,7 +160,7 @@ namespace Brian.FrameVideo.Tests
         {
             // Frame 0 stores 6 blocks, which a 5-block chunk can't hold, so only the second chunk makes it ready.
             FrameVideoBlockSlicer slicer = new FrameVideoBlockSlicer(8);
-            slicer.AddFrame(new bool[6], 6);
+            slicer.AddFrame(new List<int> { 0, 6 }, 6);
 
             slicer.AddCompressedChunk(new byte[40], 0, 5);
             Assert.IsFalse(slicer.TryTakeFrame(out _, out _, out _));

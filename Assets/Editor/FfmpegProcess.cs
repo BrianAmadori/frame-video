@@ -237,8 +237,9 @@ namespace Brian.FrameVideo
             {
                 // Dispose stopped the reading.
             }
-            catch (Exception exception) when (exception is IOException || exception is ObjectDisposedException)
+            catch (Exception exception) when (exception is IOException || exception is ObjectDisposedException || exception is UnauthorizedAccessException)
             {
+                // The pipe throws UnauthorizedAccessException for a Windows access-denied error. Any exception left uncaught on this thread ends the editor.
                 readyFrames.Add(new OutputFrame { exception = exception });
             }
         }

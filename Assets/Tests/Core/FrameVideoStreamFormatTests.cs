@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 
@@ -107,6 +108,22 @@ namespace Brian.FrameVideo.Tests
                         CollectionAssert.AreEqual(new long[] { 0, 34, 35 }, unknown.frameOffsets);
                         CollectionAssert.AreEqual(knownStream.ToArray(), unknownStream.ToArray());
                     }
+                }
+            }
+        }
+
+        [Test]
+        public void WriteFrame_RunsThatDontCoverTheFrame_Throws()
+        {
+            // An 8x8 frame has 4 blocks, but these runs, 1 empty and 2 stored, cover only 3.
+            FrameVideoStreamHeader header = EightByEightHeader();
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                using (MemoryStream frameData = new MemoryStream())
+                {
+                    FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, frameData, header);
+                    Assert.Throws<System.ArgumentException>(() => writer.WriteFrame(new List<int> { 1, 2 }, new byte[16], 0));
                 }
             }
         }

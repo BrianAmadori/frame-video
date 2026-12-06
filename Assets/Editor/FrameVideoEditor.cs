@@ -370,7 +370,7 @@ namespace Brian.FrameVideo
 
             if (FrameVideoStreams.IsMissingHere(video))
             {
-                EditorGUILayout.HelpBox("Not baked on this machine: its stream file isn't in Library/FrameVideos yet. Bake to make it.", MessageType.Warning);
+                EditorGUILayout.HelpBox("Not baked on this machine: Library/FrameVideos has no stream file of its latest bake yet. Bake to make it.", MessageType.Warning);
                 return;
             }
 
