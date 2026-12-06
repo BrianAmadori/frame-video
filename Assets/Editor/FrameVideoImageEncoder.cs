@@ -67,83 +67,151 @@ namespace Brian.FrameVideo
 
             string extension = VideoExtension(hasAlpha.Value);
             string previousVideoPath = EncodedVideoPathOf(video);
+            string folderGuid = AssetDatabase.AssetPathToGUID(folderPath);
 
-            // The encode goes to a scratch file first, so a canceled or failed encode leaves the earlier video file as it was.
-            string scratchFile = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject()) + extension;
+            // The video's asset path is chosen first, so the encode's progress bar and errors name the file the user will see.
+            string videoPath;
+            if (previousVideoPath == null)
+                videoPath = AssetDatabase.GenerateUniqueAssetPath(folderPath + extension);
+            else if (string.Equals(Path.GetExtension(previousVideoPath), extension, StringComparison.OrdinalIgnoreCase))
+                videoPath = previousVideoPath;
+            else
+                videoPath = AssetDatabase.GenerateUniqueAssetPath(Path.ChangeExtension(previousVideoPath, extension).Replace('\\', '/'));
+
+            // The encode goes to a scratch folder first, so a canceled or failed encode leaves the earlier video file as it was.
+            string scratchFolder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+            string scratchFile = Path.Combine(scratchFolder, Path.GetFileName(videoPath));
 
             try
             {
+                Directory.CreateDirectory(scratchFolder);
+
                 if (!Encode(ffmpegPath, images, frameRate, quality, hasAlpha.Value, scratchFile))
                     return null;
 
-                string videoPath = previousVideoPath;
-                if (videoPath == null)
-                {
-                    videoPath = AssetDatabase.GenerateUniqueAssetPath(folderPath + extension);
-                    string videoFile = FrameVideoSources.PhysicalPath(videoPath);
-                    File.Copy(scratchFile, videoFile);
+                if (previousVideoPath == null)
+                    return ImportNewEncode(scratchFile, videoPath, folderGuid, quality, frameRate);
 
-                    // A .meta written before the first import makes that import a frame video's, never a VideoClip's,
-                    // and its bake waits for the encode settings below, so the video bakes once.
-                    FrameVideoImports.deferredBakeGuid = FrameVideoImporter.WriteMeta(videoFile);
-
-                    try
-                    {
-                        AssetDatabase.ImportAsset(videoPath);
-                    }
-                    finally
-                    {
-                        FrameVideoImports.deferredBakeGuid = null;
-                    }
-                }
-                else
-                {
-                    videoPath = RenameToExtension(previousVideoPath, extension);
-                    if (videoPath == null)
-                        return null;
-
-                    FrameVideoFileRetry.WhileLocked(() => File.Copy(scratchFile, FrameVideoSources.PhysicalPath(videoPath), true));
-                }
-
-                return ImportWithEncodeSettings(videoPath, AssetDatabase.AssetPathToGUID(folderPath), quality, frameRate);
+                return ReplaceEncode(scratchFile, previousVideoPath, videoPath, folderGuid, quality, frameRate);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
-                Debug.LogError($"The encode of {folderPath} couldn't be stored as a video file: {exception.Message}");
+                Debug.LogError($"The encode of {folderPath} couldn't be stored as {videoPath}: {exception.Message}");
                 return null;
             }
             finally
             {
-                FrameVideoFileRetry.DeleteLeftover(scratchFile);
+                FrameVideoFileRetry.DeleteLeftover(scratchFolder);
             }
         }
 
         /// <summary>
-        /// Renames the video file at <paramref name="videoPath"/> to <paramref name="extension"/> when its extension differs, keeping its GUID and .meta,
-        /// and returns its new asset path. Returns null, and logs why, when the rename fails.
+        /// Moves the new encode at <paramref name="scratchFile"/> into the project as <paramref name="videoPath"/>, a video file set to import as a frame video,
+        /// and bakes it once, with the encode settings. Returns its frame video, baked or not.
         /// </summary>
-        static string RenameToExtension(string videoPath, string extension)
+        static FrameVideo ImportNewEncode(string scratchFile, string videoPath, string folderGuid, int quality, float frameRate)
         {
-            bool hasExtension = string.Equals(Path.GetExtension(videoPath), extension, StringComparison.OrdinalIgnoreCase);
-            if (hasExtension)
-                return videoPath;
+            string videoFile = FrameVideoSources.PhysicalPath(videoPath);
 
-            string renamedPath = AssetDatabase.GenerateUniqueAssetPath(Path.ChangeExtension(videoPath, extension).Replace('\\', '/'));
-            string error = AssetDatabase.MoveAsset(videoPath, renamedPath);
-            if (!string.IsNullOrEmpty(error))
+            // The .meta goes first, since a video file in Assets without one would import as a VideoClip.
+            string guid = FrameVideoImporter.WriteMeta(videoFile);
+
+            try
             {
-                Debug.LogError($"{videoPath} couldn't be renamed to {renamedPath} for its new encode: {error}");
-                return null;
+                FrameVideoFileRetry.WhileLocked(() => File.Copy(scratchFile, videoFile));
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                FrameVideoFileRetry.DeleteLeftover(videoFile);
+                FrameVideoFileRetry.DeleteLeftover(videoFile + ".meta");
+                throw;
             }
 
-            return renamedPath;
+            // The first import doesn't bake: the encode settings come next, and their import bakes the video once, with them.
+            FrameVideoImports.deferredBakeGuid = guid;
+
+            try
+            {
+                AssetDatabase.ImportAsset(videoPath);
+            }
+            finally
+            {
+                FrameVideoImports.deferredBakeGuid = null;
+            }
+
+            return ImportWithEncodeSettings(videoPath, folderGuid, quality, frameRate, true);
         }
 
         /// <summary>
-        /// Records the encode settings in the importer settings of the video file at <paramref name="videoPath"/>, then imports it, which bakes it,
-        /// even while baking is paused. Returns its frame video, baked or not.
+        /// Replaces the earlier encode at <paramref name="previousVideoPath"/> with the new one at <paramref name="scratchFile"/>, renaming the file to
+        /// <paramref name="videoPath"/> when the container changes, so its GUID and every reference to its frame video stay. Bakes it with the encode settings.
+        /// When that bake doesn't finish, the earlier encode, its name and its settings come back. Returns the frame video, baked or not.
         /// </summary>
-        static FrameVideo ImportWithEncodeSettings(string videoPath, string folderGuid, int quality, float frameRate)
+        static FrameVideo ReplaceEncode(string scratchFile, string previousVideoPath, string videoPath, string folderGuid, int quality, float frameRate)
+        {
+            FrameVideoImporter previousSettings = (FrameVideoImporter)AssetImporter.GetAtPath(previousVideoPath);
+            int previousQuality = previousSettings.encodeQuality;
+            float previousFrameRate = previousSettings.encodeFrameRate;
+
+            // The earlier encode stays in a backup until the new one bakes.
+            string backupFile = scratchFile + ".previous";
+            FrameVideoFileRetry.WhileLocked(() => File.Copy(FrameVideoSources.PhysicalPath(previousVideoPath), backupFile, true));
+
+            if (!MoveVideoFile(previousVideoPath, videoPath))
+                return null;
+
+            FrameVideoFileRetry.WhileLocked(() => File.Copy(scratchFile, FrameVideoSources.PhysicalPath(videoPath), true));
+
+            FrameVideo encoded = ImportWithEncodeSettings(videoPath, folderGuid, quality, frameRate, true);
+            if (encoded != null && encoded.isBaked)
+                return encoded;
+
+            Debug.LogWarning($"The new encode of {videoPath} didn't bake, so the video file goes back to its earlier encode.");
+
+            if (!MoveVideoFile(videoPath, previousVideoPath))
+                return encoded;
+
+            FrameVideoFileRetry.WhileLocked(() => File.Copy(backupFile, FrameVideoSources.PhysicalPath(previousVideoPath), true));
+
+            // A bake the user just canceled isn't started again: after a cancel, the earlier encode waits for Bake.
+            return ImportWithEncodeSettings(previousVideoPath, folderGuid, previousQuality, previousFrameRate, false);
+        }
+
+        /// <summary>
+        /// Renames the video file at <paramref name="fromPath"/> to <paramref name="toPath"/>, keeping its GUID and .meta, without baking its content.
+        /// Returns true when the paths are the same or the rename worked, and logs why it failed otherwise.
+        /// </summary>
+        static bool MoveVideoFile(string fromPath, string toPath)
+        {
+            if (fromPath == toPath)
+                return true;
+
+            // A rename can import the file again, which would bake the content it holds before its new encode is copied in.
+            FrameVideoImports.deferredBakeGuid = AssetDatabase.AssetPathToGUID(fromPath);
+            string error;
+
+            try
+            {
+                error = AssetDatabase.MoveAsset(fromPath, toPath);
+            }
+            finally
+            {
+                FrameVideoImports.deferredBakeGuid = null;
+            }
+
+            if (string.IsNullOrEmpty(error))
+                return true;
+
+            Debug.LogError($"{fromPath} couldn't be renamed to {toPath} for its new encode: {error}");
+            return false;
+        }
+
+        /// <summary>
+        /// Records the encode settings in the importer settings of the video file at <paramref name="videoPath"/>, then imports it, which bakes it.
+        /// With <paramref name="forcesBake"/>, it bakes even while baking is paused, for an encode the user asked for.
+        /// Returns its frame video, baked or not.
+        /// </summary>
+        static FrameVideo ImportWithEncodeSettings(string videoPath, string folderGuid, int quality, float frameRate, bool forcesBake)
         {
             // Set through SerializedObject, since a field set directly never reaches the .meta.
             FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(videoPath);
@@ -152,19 +220,13 @@ namespace Brian.FrameVideo
             settings.FindProperty(nameof(FrameVideoImporter.encodeQuality)).intValue = quality;
             settings.FindProperty(nameof(FrameVideoImporter.encodeFrameRate)).floatValue = frameRate;
             settings.ApplyModifiedPropertiesWithoutUndo();
+            settings.Dispose();
             AssetDatabase.WriteImportSettingsIfDirty(videoPath);
 
-            FrameVideoImports.forcedBakeGuid = AssetDatabase.AssetPathToGUID(videoPath);
+            if (forcesBake)
+                FrameVideoImports.ForceNextBake(AssetDatabase.AssetPathToGUID(videoPath));
 
-            try
-            {
-                AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
-            }
-            finally
-            {
-                FrameVideoImports.forcedBakeGuid = null;
-            }
-
+            AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
             return AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
         }
 

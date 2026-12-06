@@ -17,7 +17,11 @@ namespace Brian.FrameVideo
         const float LabelHeight = 18;
         const float FooterHeight = 56;
 
-        [SerializeField] FrameVideo video;
+        [SerializeField] FrameVideo videoValue;
+
+        /// <summary>The GUID of the video file under review, which loads its frame video again after an import replaced it.</summary>
+        [SerializeField] string videoGuid;
+
         [SerializeField] int frame;
         [SerializeField] bool showsOneSide;
         [SerializeField] bool showsImages = true;
@@ -38,6 +42,24 @@ namespace Brian.FrameVideo
 
         /// <summary>The frame video under review.</summary>
         public FrameVideo reviewedVideo => video;
+
+        /// <summary>The frame video under review, loaded again from its video file when an import of that file replaced it.</summary>
+        FrameVideo video
+        {
+            get
+            {
+                bool isReplaced = videoValue == null && !string.IsNullOrEmpty(videoGuid);
+                if (isReplaced)
+                    videoValue = AssetDatabase.LoadAssetAtPath<FrameVideo>(AssetDatabase.GUIDToAssetPath(videoGuid));
+
+                return videoValue;
+            }
+            set
+            {
+                videoValue = value;
+                videoGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(value));
+            }
+        }
 
         /// <summary>The asset path of the image folder the frame video was encoded from, or null when that folder is gone.</summary>
         public string folderPath

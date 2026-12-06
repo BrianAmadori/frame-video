@@ -13,11 +13,17 @@ namespace Brian.FrameVideo.Tests
 
         string ffmpegPath;
 
+        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        bool wasBakingPaused;
+
         [SetUp]
         public void SetUp()
         {
             if (!FrameVideoFfmpeg.TryFind(out ffmpegPath, out string _, out FrameVideoFfmpeg.Location _))
                 Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video to run the importer tests.");
+
+            wasBakingPaused = FrameVideoImports.isBakingPaused;
+            FrameVideoImports.isBakingPaused = false;
 
             if (!AssetDatabase.IsValidFolder(AssetFolder))
                 AssetDatabase.CreateFolder("Assets", "FrameVideoImporterTests");
@@ -28,8 +34,41 @@ namespace Brian.FrameVideo.Tests
         {
             FrameVideoBaker.CancelsForTests = () => false;
             FrameVideoFfmpeg.isHiddenForTests = false;
-            FrameVideoImports.isBakingPaused = false;
+            FrameVideoImports.isBakingPaused = wasBakingPaused;
             AssetDatabase.DeleteAsset(AssetFolder);
+        }
+
+        [Test]
+        public void ChangingASettingWhileBakingIsPaused_BakesWhenTheUserAskedForIt()
+        {
+            // After a cancel, a settings change the user applies still bakes: Apply asks for that video's next import to bake.
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            FrameVideoImports.isBakingPaused = true;
+
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(assetPath);
+            SerializedObject settings = new SerializedObject(importer);
+            settings.FindProperty(nameof(FrameVideoImporter.frameRate)).floatValue = 5;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            FrameVideoImports.ForceNextBake(AssetDatabase.AssetPathToGUID(assetPath));
+            importer.SaveAndReimport();
+
+            Assert.AreEqual(5, AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).frameCount);
+            Assert.IsTrue(FrameVideoImports.isBakingPaused);
+        }
+
+        [Test]
+        public void BakeThatThrows_StillImportsAnUnbakedFrameVideo()
+        {
+            // An unexpected exception in the bake logs an import error, and the video file keeps a frame video, so references to it stay.
+            UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
+            FrameVideoBaker.CancelsForTests = () => throw new System.InvalidOperationException("a bake bug");
+
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+
+            Assert.IsNotNull(video);
+            Assert.IsFalse(video.isBaked);
+            Assert.IsNull(FrameVideoArtifacts.StreamPathOf(video.streamId));
         }
 
         [Test]
@@ -250,7 +289,8 @@ namespace Brian.FrameVideo.Tests
         public void CanceledImport_LeavesNoStream()
         {
             // A bake canceled after it started writing leaves the frame video unbaked, and no stream among the import results.
-            FrameVideoBaker.CancelsForTests = () => true;
+            int progressChecks = 0;
+            FrameVideoBaker.CancelsForTests = () => ++progressChecks > 4;
 
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
 

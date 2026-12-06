@@ -15,8 +15,11 @@ namespace Brian.FrameVideo
     [ScriptedImporter(ImporterVersion, (string[])null, new[] { "asf", "avi", "dv", "m4v", "mov", "mp4", "mpg", "mpeg", "ogv", "vp8", "webm", "wmv" })]
     public sealed class FrameVideoImporter : ScriptedImporter
     {
-        /// <summary>Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.</summary>
-        const int ImporterVersion = 1;
+        /// <summary>
+        /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
+        /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
+        /// </summary>
+        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 1;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
         const string VideoIdentifier = "video";
@@ -120,7 +123,10 @@ namespace Brian.FrameVideo
                 {
                     FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
                     if (result == FrameVideoBakeResult.Canceled)
+                    {
                         FrameVideoImports.isBakingPaused = true;
+                        ctx.LogImportWarning($"{ctx.assetPath} isn't baked: its bake was canceled, so imports in this editor session don't bake. Click Bake in the video's inspector.");
+                    }
 
                     if (result == FrameVideoBakeResult.Baked)
                     {
@@ -128,9 +134,11 @@ namespace Brian.FrameVideo
                         FrameVideoFileRetry.WhileLocked(() => File.Copy(tempPath, outputPath, true));
                     }
                 }
-                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                catch (Exception exception)
                 {
-                    ctx.LogImportError($"{ctx.assetPath} isn't baked: its stream file couldn't be stored. {exception.Message}");
+                    // An exception that left the import would leave the video file with no main object, so every reference to its frame video
+                    // would read Missing. The import keeps an unbaked frame video instead.
+                    ctx.LogImportError($"{ctx.assetPath} isn't baked: {exception.GetType().Name}: {exception.Message}");
                     DestroyImmediate(video);
                     video = MakeUnbaked();
                 }

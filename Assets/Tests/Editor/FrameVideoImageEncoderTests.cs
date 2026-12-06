@@ -16,11 +16,17 @@ namespace Brian.FrameVideo.Tests
         string ffmpegPath;
         string ffprobePath;
 
+        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        bool wasBakingPaused;
+
         [SetUp]
         public void SetUp()
         {
             if (!FrameVideoFfmpeg.TryFind(out ffmpegPath, out ffprobePath, out FrameVideoFfmpeg.Location _))
                 Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video to run the encode tests.");
+
+            wasBakingPaused = FrameVideoImports.isBakingPaused;
+            FrameVideoImports.isBakingPaused = false;
 
             folder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Directory.CreateDirectory(folder);
@@ -32,6 +38,8 @@ namespace Brian.FrameVideo.Tests
             if (EditorWindow.HasOpenInstances<FrameVideoEncodeReviewWindow>())
                 EditorWindow.GetWindow<FrameVideoEncodeReviewWindow>().Close();
 
+            FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideoImports.isBakingPaused = wasBakingPaused;
             AssetDatabase.DeleteAsset(AssetFolder);
 
             if (folder != null && Directory.Exists(folder))
@@ -229,6 +237,51 @@ namespace Brian.FrameVideo.Tests
             Assert.IsFalse(File.Exists(FrameVideoSources.PhysicalPath(AssetFolder + "/Images.mp4")));
             Assert.IsTrue(encodedAgain.isBaked);
             Assert.AreEqual(TextureFormat.BC7, encodedAgain.textureFormat);
+        }
+
+        [Test]
+        public void EncodeAndBake_AgainButTheBakeIsCanceled_KeepsTheEarlierEncodeAndItsSettings()
+        {
+            // The first encode at CRF 12 bakes. Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
+            string imageFolder = AssetFolder + "/Images";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            string videoPath = AssetDatabase.GetAssetPath(video);
+            byte[] firstEncode = File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath));
+
+            FrameVideoBaker.CancelsForTests = () => true;
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, video);
+
+            CollectionAssert.AreEqual(firstEncode, File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath)));
+            Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
+            Assert.AreEqual(12, encodedAgain.encodeQuality);
+        }
+
+        [Test]
+        public void Review_AfterTheVideoImportsAgain_ShowsTheNewImport()
+        {
+            // Changing the bake rate imports the video again, which replaces its frame video. The open review follows it to the new one.
+            string imageFolder = AssetFolder + "/Images";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f0", "f1", "f2", "f3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            string videoPath = AssetDatabase.GetAssetPath(video);
+            FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
+
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(videoPath);
+            SerializedObject settings = new SerializedObject(importer);
+            settings.FindProperty(nameof(FrameVideoImporter.frameRate)).floatValue = 15;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            importer.SaveAndReimport();
+
+            Assert.IsNotNull(review.reviewedVideo);
+            Assert.AreEqual(15f, review.reviewedVideo.framesPerSecond);
+            Assert.IsNotNull(review.VideoFrameAt(0));
         }
 
         static Color32 Gray(byte value)

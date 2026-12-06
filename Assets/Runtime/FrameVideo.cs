@@ -113,13 +113,30 @@ namespace Brian.FrameVideo
 #if UNITY_EDITOR
                 return FrameVideoArtifacts.StreamPathOf(streamId);
 #else
+                // Surfaces read the path every frame, so it is built once per stream ID.
+                bool isBuilt = buildStreamPathValue != null && buildStreamPathId == streamId;
+                if (isBuilt)
+                    return buildStreamPathValue;
+
                 string buildPath = FrameVideoBuildPath.Of(streamId);
                 if (buildPath == null)
                     return null;
 
-                return Path.Combine(Application.streamingAssetsPath, buildPath);
+                buildStreamPathValue = Path.Combine(Application.streamingAssetsPath, buildPath);
+                buildStreamPathId = streamId;
+                return buildStreamPathValue;
 #endif
             }
         }
+
+#if !UNITY_EDITOR
+        /// <summary>The stream file's path in a build, built from <see cref="buildStreamPathId"/>.</summary>
+        [NonSerialized]
+        string buildStreamPathValue;
+
+        /// <summary>The stream ID <see cref="buildStreamPathValue"/> was built from.</summary>
+        [NonSerialized]
+        string buildStreamPathId;
+#endif
     }
 }

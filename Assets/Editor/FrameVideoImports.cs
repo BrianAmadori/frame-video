@@ -20,8 +20,8 @@ namespace Brian.FrameVideo
         /// <summary>The most frame video names the bake offer lists before it counts the rest.</summary>
         const int MaxListedNames = 5;
 
-        /// <summary>The GUID of the one video file whose import bakes while baking is paused, as the Bake button asks.</summary>
-        internal static string forcedBakeGuid;
+        /// <summary>The GUIDs of the video files whose next import bakes even while baking is paused, as the user asked for those bakes.</summary>
+        static readonly HashSet<string> ForcedBakeGuids = new HashSet<string>();
 
         /// <summary>The GUID of the one new video file whose first import doesn't bake, since its settings come next and their import bakes it.</summary>
         internal static string deferredBakeGuid;
@@ -41,36 +41,51 @@ namespace Brian.FrameVideo
             set => SessionState.SetBool(PausedKey, value);
         }
 
-        /// <summary>True when an import of the video file <paramref name="guid"/> bakes: baking isn't paused, or the user asked for this one.</summary>
+        /// <summary>
+        /// Makes the next import of the video file <paramref name="guid"/> bake even while baking is paused, for a bake the user asked for,
+        /// as with Bake, Apply or an encode.
+        /// </summary>
+        internal static void ForceNextBake(string guid)
+        {
+            if (!string.IsNullOrEmpty(guid))
+                ForcedBakeGuids.Add(guid);
+        }
+
+        /// <summary>
+        /// True when the import of the video file <paramref name="guid"/> that calls it bakes: baking isn't paused, or the user asked for this bake.
+        /// Uses up the request <see cref="ForceNextBake"/> made.
+        /// </summary>
         internal static bool CanBake(string guid)
         {
-            return !isBakingPaused || guid == forcedBakeGuid;
+            bool isForced = ForcedBakeGuids.Remove(guid);
+            return isForced || !isBakingPaused;
         }
 
         /// <summary>
         /// Imports the video file at <paramref name="videoPath"/> as a frame video, setting its importer to <see cref="FrameVideoImporter"/> when needed,
         /// and bakes it even while baking is paused. Returns its frame video, baked or not, or null when the import made none.
+        /// Without ffmpeg, a video already imported as a frame video isn't imported again, since that import couldn't bake.
         /// </summary>
         /// <param name="videoPath">The video file's asset path.</param>
         /// <param name="offersFfmpegInstall">True to ask the user to install ffmpeg first when none is found.</param>
         public static FrameVideo ImportAndBake(string videoPath, bool offersFfmpegInstall)
         {
+            bool hasFfmpeg;
             if (offersFfmpegInstall)
-                FrameVideoFfmpeg.FindOrOfferInstall(out string _, out string _);
+                hasFfmpeg = FrameVideoFfmpeg.FindOrOfferInstall(out string _, out string _);
+            else
+                hasFfmpeg = FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _);
 
-            forcedBakeGuid = AssetDatabase.AssetPathToGUID(videoPath);
+            bool isImported = FrameVideoImporter.IsImportedBy(videoPath);
+            if (isImported && !hasFfmpeg)
+                return AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
 
-            try
-            {
-                if (FrameVideoImporter.IsImportedBy(videoPath))
-                    AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
-                else
-                    AssetDatabase.SetImporterOverride<FrameVideoImporter>(videoPath);
-            }
-            finally
-            {
-                forcedBakeGuid = null;
-            }
+            ForceNextBake(AssetDatabase.AssetPathToGUID(videoPath));
+
+            if (isImported)
+                AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
+            else
+                AssetDatabase.SetImporterOverride<FrameVideoImporter>(videoPath);
 
             return AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
         }
@@ -138,21 +153,42 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>
+        /// Calls <see cref="OfferToBakeUnbaked"/> on the first editor update that isn't importing, compiling or in play mode,
+        /// since any of those would interrupt the bakes. Call it once ffmpeg is installed or its path changes.
+        /// </summary>
+        public static void OfferWhenIdle()
+        {
+            if (IsBusy())
+            {
+                EditorApplication.delayCall += OfferWhenIdle;
+                return;
+            }
+
+            OfferToBakeUnbaked();
+        }
+
+        static bool IsBusy()
+        {
+            return EditorApplication.isUpdating || EditorApplication.isCompiling || EditorApplication.isPlayingOrWillChangePlaymode;
+        }
+
         static void OfferOncePerSession()
         {
             if (SessionState.GetBool(OfferedKey, false))
                 return;
 
-            // An import still running, or a play mode change, would interrupt a bake. The offer waits for the next idle update.
-            bool isBusy = EditorApplication.isUpdating || EditorApplication.isCompiling || EditorApplication.isPlayingOrWillChangePlaymode;
-            if (isBusy)
+            if (IsBusy())
             {
                 EditorApplication.delayCall += OfferOncePerSession;
                 return;
             }
 
             SessionState.SetBool(OfferedKey, true);
-            OfferToBakeUnbaked();
+
+            // A bake the user canceled as the editor loaded counts as their answer for this session.
+            if (!isBakingPaused)
+                OfferToBakeUnbaked();
         }
     }
 }

@@ -29,6 +29,25 @@ namespace Brian.FrameVideo
 
         public override bool showImportedObject => false;
 
+        public override void OnDisable()
+        {
+            result?.Dispose();
+            result = null;
+            base.OnDisable();
+        }
+
+        protected override void Apply()
+        {
+            base.Apply();
+
+            // Apply imports the videos again with the new settings, a bake the user asked for, so it bakes even after a cancel paused baking.
+            for (int i = 0; i < targets.Length; i++)
+            {
+                AssetImporter importer = (AssetImporter)targets[i];
+                FrameVideoImports.ForceNextBake(AssetDatabase.AssetPathToGUID(importer.assetPath));
+            }
+        }
+
         public override void OnInspectorGUI()
         {
             serializedObject.Update();
@@ -69,7 +88,10 @@ namespace Brian.FrameVideo
         void DrawResult(FrameVideo video)
         {
             if (result == null || result.targetObject != video)
+            {
+                result?.Dispose();
                 result = new SerializedObject(video);
+            }
 
             result.Update();
             EditorGUILayout.LabelField("Bake Result", EditorStyles.boldLabel);
@@ -104,15 +126,20 @@ namespace Brian.FrameVideo
                                         + "Once ffmpeg is found, the editor offers to bake every frame video that isn't baked.", MessageType.Warning);
 
                 if (GUILayout.Button("Install ffmpeg..."))
-                    EditorApplication.delayCall += () => FrameVideoFfmpeg.FindOrOfferInstall(out string _, out string _);
+                    EditorApplication.delayCall += () => FrameVideoFfmpeg.FindOrAskToInstall(out string _, out string _);
 
                 return;
             }
 
             if (FrameVideoImports.isBakingPaused)
+            {
                 EditorGUILayout.HelpBox("Not baked: a bake was canceled in this editor session, so imports don't bake until you ask. Click Bake.", MessageType.Warning);
+            }
             else
-                EditorGUILayout.HelpBox("Not baked: its last bake failed, and the console says why. Click Bake to try again.", MessageType.Warning);
+            {
+                EditorGUILayout.HelpBox("Not baked: its last import didn't bake it, as when ffmpeg was missing then, or the bake failed and the console said why. "
+                                        + "Click Bake.", MessageType.Warning);
+            }
 
             // Bake imports the video with the applied settings, so it waits until the edits are applied or reverted.
             using (new EditorGUI.DisabledScope(HasModified()))

@@ -55,8 +55,13 @@ namespace Brian.FrameVideo
                 // A path names a virtual file, such as VirtualArtifacts/Primary/<guid>.fvstream. GetFullPath maps it to its file under
                 // Library/Artifacts, relative to the project folder, and a second GetFullPath makes that absolute.
                 bool isStream = paths[i].EndsWith(FrameVideoStreamFormat.FileExtension, StringComparison.OrdinalIgnoreCase);
-                if (isStream)
-                    return Path.GetFullPath(Path.GetFullPath(paths[i]));
+                if (!isStream)
+                    continue;
+
+                // An import that declared its stream and then failed to write it still lists it, mapped to a file that doesn't exist.
+                string file = Path.GetFullPath(Path.GetFullPath(paths[i]));
+                if (File.Exists(file))
+                    return file;
             }
 
             return null;

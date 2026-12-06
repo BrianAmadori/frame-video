@@ -54,6 +54,16 @@ namespace Brian.FrameVideo
         static bool IsInstallDeclined;
 
         /// <summary>
+        /// Finds ffmpeg, or asks the user to install it, as <see cref="FindOrOfferInstall"/> does, even after the user turned the install down
+        /// earlier in the session. Call it for an install the user just asked for, as with an Install button.
+        /// </summary>
+        public static bool FindOrAskToInstall(out string ffmpegPath, out string ffprobePath)
+        {
+            IsInstallDeclined = false;
+            return FindOrOfferInstall(out ffmpegPath, out ffprobePath);
+        }
+
+        /// <summary>
         /// The ffmpeg executable, or the folder holding it, set in Preferences > Frame Video. Empty when none is set.
         /// Surrounding spaces and quotes are dropped, so a path pasted from Explorer's Copy as path works.
         /// </summary>
@@ -231,7 +241,7 @@ namespace Brian.FrameVideo
                 Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
 
                 // The frame videos imported while ffmpeg was missing can bake now, once the user agrees.
-                EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
+                EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -454,7 +464,7 @@ namespace Brian.FrameVideo
                 if (EditorGUI.EndChangeCheck())
                 {
                     PreferencePath = path;
-                    EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
+                    EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
                 }
 
                 if (GUILayout.Button("Browse...", GUILayout.Width(80)))
@@ -463,7 +473,7 @@ namespace Brian.FrameVideo
                     if (!string.IsNullOrEmpty(chosen))
                     {
                         PreferencePath = chosen;
-                        EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
+                        EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
                     }
                 }
             }
