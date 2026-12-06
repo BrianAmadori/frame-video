@@ -224,7 +224,7 @@ namespace Brian.FrameVideo.Tests
                 while (true)
                 {
                     byte[] frame = new byte[width * height * 4];
-                    int read = ffmpeg.ReadFully(frame, () => false);
+                    int read = ffmpeg.ReadFrame(frame, () => false);
                     if (read < frame.Length)
                         break;
 

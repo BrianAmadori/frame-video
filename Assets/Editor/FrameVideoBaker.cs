@@ -184,7 +184,7 @@ namespace Brian.FrameVideo
                 {
                     int ReadFrame(byte[] buffer, Func<bool> isCanceled)
                     {
-                        int read = ffmpeg.ReadFully(buffer, isCanceled);
+                        int read = ffmpeg.ReadFrame(buffer, isCanceled);
                         bool hasEnded = read >= 0 && read < buffer.Length;
                         if (!hasEnded)
                             return read;
@@ -372,6 +372,7 @@ namespace Brian.FrameVideo
                             double seconds = total.Elapsed.TotalSeconds;
                             Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
                                       + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{readThread}, "
+                                      + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
                                       + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s, write {writeTime.Elapsed.TotalSeconds:0.0} s.", video);
                         }
                     }
@@ -621,6 +622,9 @@ namespace Brian.FrameVideo
             /// <summary>Time spent padding, finding stored blocks and packing.</summary>
             public readonly Stopwatch packTime = new Stopwatch();
 
+            /// <summary>Time spent waiting for the main thread to give back a chunk buffer.</summary>
+            public readonly Stopwatch bufferWaitTime = new Stopwatch();
+
             readonly FrameSettings settings;
             readonly FrameVideoStreamHeader header;
             readonly FrameReader readFrame;
@@ -777,7 +781,18 @@ namespace Brian.FrameVideo
                     return new byte[packer.bufferSize];
                 }
 
-                return freeBuffers.Take(cancel.Token);
+                packTime.Stop();
+                bufferWaitTime.Start();
+
+                try
+                {
+                    return freeBuffers.Take(cancel.Token);
+                }
+                finally
+                {
+                    bufferWaitTime.Stop();
+                    packTime.Start();
+                }
             }
         }
 
