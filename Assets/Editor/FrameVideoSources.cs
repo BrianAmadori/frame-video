@@ -3,13 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.Video;
 
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds and makes the frame videos baked from a source. A frame video bakes from a video file, which is any file Unity imports
-    /// as a <see cref="VideoClip"/>. A folder of PNG or JPG images counts as a source too: it is first encoded into a video beside it.
+    /// Finds and makes the frame videos baked from a source. A frame video bakes from a video file, which is any file with an extension
+    /// Unity's video importer takes. A folder of PNG or JPG images counts as a source too: it is first encoded into a video beside it.
     /// </summary>
     public static class FrameVideoSources
     {
@@ -18,13 +17,24 @@ namespace Brian.FrameVideo
 
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
-        /// <summary>True when the asset at <paramref name="assetPath"/> is a file Unity imports as a video clip.</summary>
+        /// <summary>The file extensions Unity's video importer takes.</summary>
+        static readonly string[] VideoExtensions = { ".asf", ".avi", ".dv", ".m4v", ".mov", ".mp4", ".mpg", ".mpeg", ".ogv", ".vp8", ".webm", ".wmv" };
+
+        /// <summary>
+        /// True when the asset at <paramref name="assetPath"/> is a video file: a file whose extension Unity's video importer takes.
+        /// A video Unity fails to import counts too, such as one under 48x48 pixels on Windows, since ffmpeg decodes it for the bake.
+        /// </summary>
         public static bool IsVideoFile(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath))
                 return false;
 
-            return AssetDatabase.GetMainAssetTypeAtPath(assetPath) == typeof(VideoClip);
+            string extension = Path.GetExtension(assetPath).ToLowerInvariant();
+            bool hasVideoExtension = Array.IndexOf(VideoExtensions, extension) >= 0;
+            if (!hasVideoExtension)
+                return false;
+
+            return File.Exists(PhysicalPath(assetPath));
         }
 
         /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one PNG or JPG image.</summary>

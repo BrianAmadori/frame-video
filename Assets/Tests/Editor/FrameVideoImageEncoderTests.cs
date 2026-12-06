@@ -4,6 +4,7 @@ using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
@@ -135,7 +136,7 @@ namespace Brian.FrameVideo.Tests
             // The folder holds f1, f2, f10, f3 in gray 0, 64, 255, 128. Frame 2 is f3 on both sides: gray 128, within H.264 and BC1 rounding.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
-            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 16, 8);
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
             AssetDatabase.Refresh();
 
             FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
@@ -152,6 +153,27 @@ namespace Brian.FrameVideo.Tests
 
             review.Close();
             Assert.AreEqual(4, FrameVideoSources.ListImages(imageFolder).Count, "closing the review keeps the images");
+        }
+
+        [Test]
+        public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
+        {
+            // 16x8 images encode to a video under 48x48 pixels, which Unity's Windows video importer refuses.
+            // ffmpeg still decodes the file, so the frame video bakes all 3 frames at 16x8.
+            string imageFolder = AssetFolder + "/Tiny";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
+            AssetDatabase.Refresh();
+
+            // The import error Unity logs on Windows isn't what this test checks.
+            LogAssert.ignoreFailingMessages = true;
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+
+            Assert.IsNotNull(video);
+            Assert.IsTrue(video.isBaked);
+            Assert.AreEqual(3, video.frameCount);
+            Assert.AreEqual(16, video.contentWidth);
+            Assert.AreEqual(8, video.contentHeight);
         }
 
         static Color32 Gray(byte value)
