@@ -26,10 +26,10 @@ namespace Brian.FrameVideo
         /// <summary>The pinned build for each platform: its zip name, SHA-256 and size, as the build-bc7enc workflow published them.</summary>
         static readonly PinnedBuild[] PinnedBuilds =
         {
-            new PinnedBuild { platform = "windows-x64", sha256 = "", size = 0 },
-            new PinnedBuild { platform = "macos-arm64", sha256 = "", size = 0 },
-            new PinnedBuild { platform = "macos-x64", sha256 = "", size = 0 },
-            new PinnedBuild { platform = "linux-x64", sha256 = "", size = 0 },
+            new PinnedBuild { platform = "windows-x64", sha256 = "27e529bc5a2d3e9be7b3b8a62faf4a268e021b1647051453cada5716f5c1b899", size = 362286 },
+            new PinnedBuild { platform = "macos-arm64", sha256 = "6f8c30c94687de3f9e34bfa913c96aa885df23e9e3ccc1a4b37499329bffc560", size = 555401 },
+            new PinnedBuild { platform = "macos-x64", sha256 = "83bffc17ed1fb2a0b183bb05e62982d46a75312ebff5dcabf122d53b5e3e7613", size = 593619 },
+            new PinnedBuild { platform = "linux-x64", sha256 = "99b2dea90624aa6dd0532f1883f6545f4aa5b2607d119b097ba442dec5a600dc", size = 534398 },
         };
 
         struct PinnedBuild
@@ -165,8 +165,7 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < PinnedBuilds.Length; i++)
             {
-                bool isPinned = PinnedBuilds[i].platform == platform && !string.IsNullOrEmpty(PinnedBuilds[i].sha256);
-                if (isPinned)
+                if (PinnedBuilds[i].platform == platform)
                     return PinnedBuilds[i];
             }
 
