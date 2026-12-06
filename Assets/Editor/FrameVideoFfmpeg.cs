@@ -230,8 +230,8 @@ namespace Brian.FrameVideo
                 Directory.Move(extractFolder, InstallFolder);
                 Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
 
-                // Every video file imported as a frame video while ffmpeg was missing bakes now.
-                FrameVideoImports.UpdateFfmpegDependency();
+                // The frame videos imported while ffmpeg was missing can bake now, once the user agrees.
+                EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -454,7 +454,7 @@ namespace Brian.FrameVideo
                 if (EditorGUI.EndChangeCheck())
                 {
                     PreferencePath = path;
-                    FrameVideoImports.UpdateFfmpegDependency();
+                    EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
                 }
 
                 if (GUILayout.Button("Browse...", GUILayout.Width(80)))
@@ -463,7 +463,7 @@ namespace Brian.FrameVideo
                     if (!string.IsNullOrEmpty(chosen))
                     {
                         PreferencePath = chosen;
-                        FrameVideoImports.UpdateFfmpegDependency();
+                        EditorApplication.delayCall += FrameVideoImports.OfferToBakeUnbaked;
                     }
                 }
             }

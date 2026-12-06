@@ -5,31 +5,27 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Keeps the frame videos of video files that <see cref="FrameVideoImporter"/> imports baked across editor sessions:
-    /// re-imports them when the ffmpeg the bakes use changes, pauses their bakes for the session after a cancel,
-    /// and once per session re-imports the ones a canceled or failed bake left unbaked.
+    /// Keeps the frame videos of video files that <see cref="FrameVideoImporter"/> imports baked: pauses their bakes for the session after a cancel,
+    /// and offers to bake the ones left unbaked, as by a missing ffmpeg, a cancel or a failed bake.
+    /// It offers once per editor session, after ffmpeg is installed, and after its path changes in Preferences.
+    /// Video files that Unity's own video importer imports are left alone.
     /// </summary>
     [InitializeOnLoad]
     public static class FrameVideoImports
     {
-        /// <summary>
-        /// The custom dependency every import depends on. Its value names the ffmpeg found, so a new install or a new path in Preferences
-        /// imports every frame video again, and the ones that found no ffmpeg bake.
-        /// </summary>
-        public const string FfmpegDependency = "FrameVideo/ffmpeg";
-
+        const string DialogTitle = "Frame Video";
         const string PausedKey = "Brian.FrameVideo.ImportBakingPaused";
-        const string CheckedKey = "Brian.FrameVideo.ImportsChecked";
+        const string OfferedKey = "Brian.FrameVideo.UnbakedOffered";
+
+        /// <summary>The most frame video names the bake offer lists before it counts the rest.</summary>
+        const int MaxListedNames = 5;
 
         /// <summary>The GUID of the one video file whose import bakes while baking is paused, as the Bake button asks.</summary>
         internal static string forcedBakeGuid;
 
         static FrameVideoImports()
         {
-            // The dependency is registered as the scripts load, before Unity imports the project's other files, so a first import already
-            // depends on the right value and isn't imported again for it.
-            RegisterFfmpegDependency();
-            EditorApplication.delayCall += BakeUnbakedOncePerSession;
+            EditorApplication.delayCall += OfferOncePerSession;
         }
 
         /// <summary>
@@ -46,22 +42,6 @@ namespace Brian.FrameVideo
         internal static bool CanBake(string guid)
         {
             return !isBakingPaused || guid == forcedBakeGuid;
-        }
-
-        /// <summary>
-        /// Records the ffmpeg the bakes use at once, then, on the next editor update, imports every frame video whose import depended on another one.
-        /// Call it after ffmpeg is installed or its path changes. An import that runs before that update already bakes with the new ffmpeg.
-        /// </summary>
-        public static void UpdateFfmpegDependency()
-        {
-            RegisterFfmpegDependency();
-            EditorApplication.delayCall += AssetDatabase.Refresh;
-        }
-
-        static void RegisterFfmpegDependency()
-        {
-            FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string _, out FrameVideoFfmpeg.Location _);
-            AssetDatabase.RegisterCustomDependency(FfmpegDependency, Hash128.Compute(ffmpegPath ?? ""));
         }
 
         /// <summary>
@@ -119,8 +99,43 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Imports again every frame video that a canceled or failed bake left unbaked, since Unity keeps an import's result
-        /// until its file or settings change. Does nothing while baking is paused or ffmpeg is missing.
+        /// Asks the user whether to bake every frame video that isn't baked, naming them, and bakes them on yes.
+        /// Asks nothing when every frame video is baked, when ffmpeg is missing, or in batch mode. Call it once ffmpeg is installed or its path changes.
+        /// </summary>
+        public static void OfferToBakeUnbaked()
+        {
+            if (Application.isBatchMode)
+                return;
+
+            if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
+                return;
+
+            List<FrameVideo> unbaked = FindAll().FindAll(video => !video.isBaked);
+            if (unbaked.Count == 0)
+                return;
+
+            List<string> names = new List<string>();
+
+            for (int i = 0; i < unbaked.Count && i < MaxListedNames; i++)
+            {
+                names.Add(AssetDatabase.GetAssetPath(unbaked[i]));
+            }
+
+            if (unbaked.Count > MaxListedNames)
+                names.Add($"and {unbaked.Count - MaxListedNames} more");
+
+            string message = $"{unbaked.Count} video files set to import as frame videos aren't baked:\n\n{string.Join("\n", names)}\n\nBake them now?";
+            if (!EditorUtility.DisplayDialog(DialogTitle, message, "Bake", "Not Now"))
+                return;
+
+            // The user asked for these bakes, so an earlier cancel doesn't hold them back.
+            isBakingPaused = false;
+            BakeUnbaked();
+        }
+
+        /// <summary>
+        /// Imports again, without asking, every frame video that isn't baked, since Unity keeps an import's result until its file or settings change.
+        /// Stops when the user cancels a bake. Does nothing while baking is paused or ffmpeg is missing.
         /// </summary>
         public static void BakeUnbaked()
         {
@@ -146,21 +161,21 @@ namespace Brian.FrameVideo
             }
         }
 
-        static void BakeUnbakedOncePerSession()
+        static void OfferOncePerSession()
         {
-            if (SessionState.GetBool(CheckedKey, false))
+            if (SessionState.GetBool(OfferedKey, false))
                 return;
 
-            // An import still running, or a play mode change, would interrupt a bake. The check waits for the next idle update.
+            // An import still running, or a play mode change, would interrupt a bake. The offer waits for the next idle update.
             bool isBusy = EditorApplication.isUpdating || EditorApplication.isCompiling || EditorApplication.isPlayingOrWillChangePlaymode;
             if (isBusy)
             {
-                EditorApplication.delayCall += BakeUnbakedOncePerSession;
+                EditorApplication.delayCall += OfferOncePerSession;
                 return;
             }
 
-            SessionState.SetBool(CheckedKey, true);
-            BakeUnbaked();
+            SessionState.SetBool(OfferedKey, true);
+            OfferToBakeUnbaked();
         }
     }
 }

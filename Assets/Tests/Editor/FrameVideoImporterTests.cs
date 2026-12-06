@@ -27,32 +27,25 @@ namespace Brian.FrameVideo.Tests
         public void TearDown()
         {
             FrameVideoBaker.CancelsForTests = () => false;
+            FrameVideoFfmpeg.isHiddenForTests = false;
             FrameVideoImports.isBakingPaused = false;
-
-            if (FrameVideoFfmpeg.isHiddenForTests)
-            {
-                FrameVideoFfmpeg.isHiddenForTests = false;
-                FrameVideoImports.UpdateFfmpegDependency();
-            }
-
             AssetDatabase.DeleteAsset(AssetFolder);
         }
 
         [Test]
-        public void ImportWithoutFfmpeg_BakesOnceFfmpegIsFound()
+        public void ImportWithoutFfmpeg_BakesOnceFfmpegIsFoundAndTheUserAgrees()
         {
-            // Imported while ffmpeg is missing, the video stays unbaked. Finding ffmpeg again changes the import's dependency, so the next refresh bakes it.
+            // Imported while ffmpeg is missing, the video stays unbaked, even after ffmpeg is found. The bake the offer runs on yes then bakes it.
             FrameVideoFfmpeg.isHiddenForTests = true;
-            FrameVideoImports.UpdateFfmpegDependency();
-
-            // Only this video imports while no ffmpeg is registered, so no other frame video in the project loses its bake.
-            string assetPath = WriteVideo("White64x48", 64, 48, true);
-            AssetDatabase.ImportAsset(assetPath);
-            Assert.IsFalse(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).isBaked);
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            Assert.IsFalse(video.isBaked);
 
             FrameVideoFfmpeg.isHiddenForTests = false;
-            FrameVideoImports.UpdateFfmpegDependency();
             AssetDatabase.Refresh();
+            Assert.IsFalse(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).isBaked);
+
+            FrameVideoImports.BakeUnbaked();
 
             Assert.AreEqual(10, AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).frameCount);
         }

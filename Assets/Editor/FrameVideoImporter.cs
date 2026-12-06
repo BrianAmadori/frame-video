@@ -70,8 +70,6 @@ namespace Brian.FrameVideo
                 return made;
             }
 
-            // A new ffmpeg imports the video again, so one imported before ffmpeg was installed bakes then.
-            ctx.DependsOnCustomDependency(FrameVideoImports.FfmpegDependency);
             FrameVideo video = MakeUnbaked();
 
             bool hasFfmpeg = FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _);

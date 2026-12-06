@@ -89,7 +89,7 @@ namespace Brian.FrameVideo
             if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
             {
                 EditorGUILayout.HelpBox("Not baked: ffmpeg wasn't found. Install it, or set its path in Preferences > Frame Video. "
-                                        + "Every video imported as a frame video bakes once ffmpeg is found.", MessageType.Warning);
+                                        + "Once ffmpeg is found, the editor offers to bake every frame video that isn't baked.", MessageType.Warning);
 
                 if (GUILayout.Button("Install ffmpeg..."))
                     EditorApplication.delayCall += () => FrameVideoFfmpeg.FindOrOfferInstall(out string _, out string _);
