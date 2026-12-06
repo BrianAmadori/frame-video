@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
@@ -57,6 +58,61 @@ namespace Brian.FrameVideo.Tests
             FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, true, 0, stored, 0, 2);
 
             CollectionAssert.AreEqual(new[] { false, false, true, false }, stored);
+        }
+
+        [TestCase(0)]
+        [TestCase(127)]
+        [TestCase(128)]
+        [TestCase(254)]
+        public void FindStoredBlocks_Opaque_StoresOnlyAChannelAboveTheThreshold(int blackThreshold)
+        {
+            // Block 0 holds a pixel whose blue is at the threshold, so it stays black. Block 3 holds one whose blue is one above, so it's stored.
+            // Thresholds up to 127 scan 8 bytes at a time, and higher ones one byte at a time: both give the same flags.
+            byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
+            SetPixel(pixels, 8, 3, 3, 0, 0, (byte)blackThreshold, 255);
+            SetPixel(pixels, 8, 7, 7, 0, 0, (byte)(blackThreshold + 1), 255);
+            bool[] stored = new bool[4];
+
+            FrameVideoBlockMap.FindStoredBlocks(pixels, 8, 8, false, blackThreshold, stored, 0, 2);
+
+            CollectionAssert.AreEqual(new[] { false, false, false, true }, stored);
+        }
+
+        [Test]
+        public void FindStoredBlocks_RandomFrames_MatchAPixelByPixelScan()
+        {
+            // 200 random 32x32 frames, mostly black with a few random bytes anywhere, alpha included, at random thresholds and both modes.
+            // Each block is stored exactly when one of its pixels has a channel above the threshold, or, with alpha, a nonzero alpha.
+            Random random = new Random(7);
+
+            for (int trial = 0; trial < 200; trial++)
+            {
+                bool hasAlpha = trial % 2 == 0;
+                int blackThreshold = random.Next(0, 256);
+                byte[] pixels = new byte[32 * 32 * 4];
+
+                for (int i = 0; i < 40; i++)
+                {
+                    pixels[random.Next(pixels.Length)] = (byte)random.Next(256);
+                }
+
+                bool[] expected = new bool[64];
+                for (int pixel = 0; pixel < 32 * 32; pixel++)
+                {
+                    int block = (pixel / 32 / 4) * 8 + (pixel % 32) / 4;
+                    int start = pixel * 4;
+                    bool isContent = pixels[start] > blackThreshold || pixels[start + 1] > blackThreshold || pixels[start + 2] > blackThreshold;
+                    if (hasAlpha)
+                        isContent = pixels[start + 3] != 0;
+
+                    expected[block] |= isContent;
+                }
+
+                bool[] stored = new bool[64];
+                FrameVideoBlockMap.FindStoredBlocks(pixels, 32, 32, hasAlpha, blackThreshold, stored, 0, 8);
+
+                CollectionAssert.AreEqual(expected, stored, $"trial {trial}, threshold {blackThreshold}, alpha {hasAlpha}");
+            }
         }
 
         [Test]

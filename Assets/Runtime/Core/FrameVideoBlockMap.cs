@@ -19,6 +19,12 @@ namespace Brian.FrameVideo
         /// <summary>The width and height in pixels of one compressed block.</summary>
         public const int BlockPixels = 4;
 
+        /// <summary>The bytes of one pixel row of a block: 4 RGBA32 pixels.</summary>
+        const int BlockRowBytes = BlockPixels * 4;
+
+        /// <summary>The highest black threshold the 8-bytes-at-a-time scan handles. A higher one scans one byte at a time.</summary>
+        const int MaxEightByteThreshold = 127;
+
         /// <summary>
         /// Returns the compressed block that fills a frame's unstored blocks: opaque black in BC1, or transparent black in BC7.
         /// The bake writes these constants instead of compressing an empty block, so every compressor gives the same empty block.
@@ -81,7 +87,17 @@ namespace Brian.FrameVideo
                 throw new ArgumentOutOfRangeException(nameof(firstBlockRow), $"Block rows {firstBlockRow} to {firstBlockRow + blockRowCount - 1} aren't all in a frame of {height / BlockPixels} block rows.");
 
             int rowBytes = width * 4;
-            const int BlockRowBytes = BlockPixels * 4;
+            bool canReadEightBytes = BitConverter.IsLittleEndian && (hasAlpha || blackThreshold <= MaxEightByteThreshold);
+
+            if (canReadEightBytes)
+            {
+                for (int blockY = firstBlockRow; blockY < firstBlockRow + blockRowCount; blockY++)
+                {
+                    MarkBlockRowEightBytes(pixels, rowBytes, blockY * BlockPixels * rowBytes, blocksWide, hasAlpha, blackThreshold, storedBlocks, blockY * blocksWide);
+                }
+
+                return;
+            }
 
             // Returns true at the block's first pixel with content, so a block with content usually costs one pixel.
             bool HasContent(int blockStart)
@@ -118,6 +134,57 @@ namespace Brian.FrameVideo
                 for (int blockX = 0; blockX < blocksWide; blockX++)
                 {
                     storedBlocks[firstBlock + blockX] = HasContent(rowStart + blockX * BlockRowBytes);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Marks one block row's blocks, as <see cref="FindStoredBlocks"/> does, reading 8 bytes, two pixels, at a time.
+        /// Needs a little-endian machine, and a black threshold of at most <see cref="MaxEightByteThreshold"/> for an opaque video.
+        /// </summary>
+        static unsafe void MarkBlockRowEightBytes(byte[] pixels, int rowBytes, int rowStart, int blocksWide, bool hasAlpha, int blackThreshold, bool[] storedBlocks, int firstBlock)
+        {
+            // Two pixels, r g b a r g b a, as a little-endian 8-byte number: byte 0 is the first pixel's r.
+            const ulong AlphaBytes = 0xFF000000FF000000;
+            const ulong ColorBytes = 0x00FFFFFF00FFFFFF;
+            const ulong ColorHighBits = 0x0080808000808080;
+
+            // Adding 127 - threshold to a color byte up to 127 sets its high bit exactly when the byte is above the threshold.
+            // A byte of 128 or more has its high bit set already, and or-ing the bytes back in counts it. Its carry may set the next
+            // byte's high bit too, which changes nothing, since the block holds content either way. Alpha is cleared first, so it
+            // never carries into a color byte.
+            ulong addToEachByte = 0x0101010101010101UL * (ulong)(MaxEightByteThreshold - blackThreshold);
+
+            fixed (byte* frame = pixels)
+            {
+                for (int blockX = 0; blockX < blocksWide; blockX++)
+                {
+                    byte* block = frame + rowStart + blockX * BlockRowBytes;
+                    bool hasContent = false;
+
+                    for (int row = 0; row < BlockPixels; row++)
+                    {
+                        ulong* pairs = (ulong*)(block + row * rowBytes);
+                        ulong first = pairs[0];
+                        ulong second = pairs[1];
+
+                        if (hasAlpha)
+                        {
+                            hasContent = ((first | second) & AlphaBytes) != 0;
+                        }
+                        else
+                        {
+                            ulong firstColor = first & ColorBytes;
+                            ulong secondColor = second & ColorBytes;
+                            ulong highBits = ((firstColor + addToEachByte) | firstColor | (secondColor + addToEachByte) | secondColor) & ColorHighBits;
+                            hasContent = highBits != 0;
+                        }
+
+                        if (hasContent)
+                            break;
+                    }
+
+                    storedBlocks[firstBlock + blockX] = hasContent;
                 }
             }
         }

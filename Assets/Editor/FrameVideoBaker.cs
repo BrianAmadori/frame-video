@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.ExceptionServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -444,23 +443,22 @@ namespace Brian.FrameVideo
                 return isCanceled((float)readBytes / Math.Max(1, totalBytes));
             }
 
-            using (BakeHasher hasher = new BakeHasher())
+            BakeHasher hasher = new BakeHasher();
+
+            for (int i = 0; i < sourceFiles.Count; i++)
             {
-                for (int i = 0; i < sourceFiles.Count; i++)
+                using (FileStream file = new FileStream(sourceFiles[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    using (FileStream file = new FileStream(sourceFiles[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    {
-                        hasher.Append($"{Path.GetFileName(sourceFiles[i])} {file.Length}");
+                    hasher.Append($"{Path.GetFileName(sourceFiles[i])} {file.Length}");
 
-                        if (!hasher.Append(file, IsCanceledAfter))
-                            return null;
-                    }
+                    if (!hasher.Append(file, IsCanceledAfter))
+                        return null;
                 }
-
-                string hash = hasher.Finish();
-                CacheSourceHash(signature, hash);
-                return hash;
             }
+
+            string hash = hasher.Finish();
+            CacheSourceHash(signature, hash);
+            return hash;
         }
 
         /// <summary>
@@ -469,17 +467,15 @@ namespace Brian.FrameVideo
         /// </summary>
         public static string CombineBakeHash(FrameVideo video, string sourceHash)
         {
-            using (BakeHasher hasher = new BakeHasher())
-            {
-                hasher.Append($"stream format {FrameVideoStreamFormat.Version}");
-                hasher.Append($"bake {BakeVersion}");
-                hasher.Append($"max size {video.maxSize}");
-                hasher.Append($"frame rate {video.frameRate.ToString("R", CultureInfo.InvariantCulture)}");
-                hasher.Append($"format {video.format}");
-                hasher.Append($"black threshold {video.blackThreshold}");
-                hasher.Append($"source {sourceHash}");
-                return hasher.Finish();
-            }
+            BakeHasher hasher = new BakeHasher();
+            hasher.Append($"stream format {FrameVideoStreamFormat.Version}");
+            hasher.Append($"bake {BakeVersion}");
+            hasher.Append($"max size {video.maxSize}");
+            hasher.Append($"frame rate {video.frameRate.ToString("R", CultureInfo.InvariantCulture)}");
+            hasher.Append($"format {video.format}");
+            hasher.Append($"black threshold {video.blackThreshold}");
+            hasher.Append($"source {sourceHash}");
+            return hasher.Finish();
         }
 
         /// <summary>
@@ -1033,9 +1029,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        sealed class BakeHasher : IDisposable
+        /// <summary>
+        /// Hashes bake inputs with Unity's native 128-bit hash, which reads gigabytes per second, where managed SHA-256 reads about 11 MB per second
+        /// in the editor. The hash only detects changes, so it needs no cryptographic strength.
+        /// </summary>
+        sealed class BakeHasher
         {
-            readonly SHA256 sha = SHA256.Create();
+            Hash128 hash;
 
             public void Append(string text)
             {
@@ -1044,7 +1044,7 @@ namespace Brian.FrameVideo
 
             public void Append(byte[] bytes)
             {
-                sha.TransformBlock(bytes, 0, bytes.Length, null, 0);
+                hash.Append(bytes, 0, bytes.Length);
             }
 
             /// <summary>
@@ -1059,7 +1059,7 @@ namespace Brian.FrameVideo
 
                 while ((count = stream.Read(buffer, 0, buffer.Length)) > 0)
                 {
-                    sha.TransformBlock(buffer, 0, count, null, 0);
+                    hash.Append(buffer, 0, count);
 
                     if (isCanceledAfter(count))
                         return false;
@@ -1070,13 +1070,7 @@ namespace Brian.FrameVideo
 
             public string Finish()
             {
-                sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
-            }
-
-            public void Dispose()
-            {
-                sha.Dispose();
+                return hash.ToString();
             }
         }
     }
