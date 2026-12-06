@@ -26,7 +26,7 @@ Changing the source or a bake setting bakes again automatically.
 
 ## Image folders
 
-The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one transparent row or column. The frame video then bakes from that video.
+The bake reads only video files, because a video takes far less space in version control than its frames as PNGs: one 231-frame effect at 1136x768 is 16.5 MB of PNGs and 2.2 MB as an H.264 video. *Create > Frame Video* on a folder of PNG or JPG images opens *Encode Images to Video*, which asks for the frame rate and the quality (an H.264 CRF, 12 by default, set in *Preferences > Frame Video*). It encodes the images, in natural order (`f2` before `f10`), into `<Folder>.mp4` beside the folder, or `<Folder>.webm` with VP9 when the images have alpha. An odd width or height grows by one row or column that repeats the edge next to it. The frame video then bakes from that video.
 
 The *Encode Review* window opens next. It plays the images on the left and the baked frame video, as the game shows it, on the right, with one scrub bar, Play button and frame steps for both. *A/B* shows one side at a time, larger, to flick between them on one frame. Its buttons:
 
@@ -40,9 +40,9 @@ Closing the window keeps the images. While the folder exists, the frame video's 
 
 A frame video asset holds the bake settings and the bake result. The frames themselves go into a stream file, `Library/FrameVideos/<asset GUID>.fvstream`, which each machine bakes for itself, the way Unity imports textures into `Library`. Version control holds only the source video and the asset.
 
-- After the editor loads, and after each import, every baked frame video whose stream file isn't on this machine bakes, as on a fresh clone or after a pull. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button.
+- After the editor loads, and after each import, every baked frame video whose stream file isn't on this machine bakes, as on a fresh clone or after a pull. Canceling one of these bakes stops them until the editor restarts, and each frame video left unbaked says *Not baked on this machine* in its inspector, beside its *Bake* button. A frame video whose bake fails isn't baked again on its own until the editor restarts, so an import never waits on a bake that can't succeed.
 - A copied frame video (Ctrl+D) gets its own stream, starting from a copy of the original's frames. Moving or renaming one keeps its stream. Deleting one deletes its stream, and stream files that no frame video names are deleted too.
-- A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own.
+- A stream file that an older version of the package baked beside its asset moves into `Library/FrameVideos` on its own. A Git LFS pointer left there by a clone that never pulled is deleted instead, and the frame video bakes.
 
 ## Playing backward
 
@@ -131,7 +131,7 @@ A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 bloc
 
 The chunks compress with [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) on every CPU core when it is installed, otherwise with Unity's compressor. The console logs each bake's time per step and the compressor it used.
 
-bc7enc_rdo is found like ffmpeg: the path in *Preferences > Frame Video*, then the install folder (`%LOCALAPPDATA%/FrameVideo/bc7enc/<commit>/` on Windows), then the `PATH`. When it is missing, a bake you start offers to install the build for your machine. This repository's `build-bc7enc` workflow builds it for Windows x64, macOS arm64 and x64, and Linux x64 from a pinned upstream commit, and publishes the builds as a release whose SHA-256s the code pins. The download checks the zip against its pin. Declining keeps baking with Unity's compressor.
+bc7enc_rdo is found like ffmpeg: the path in *Preferences > Frame Video*, then the install folder (`%LOCALAPPDATA%/FrameVideo/bc7enc/<release>/` on Windows), then the `PATH`. When it is missing, a bake you start offers to install the build for your machine. This repository's `build-bc7enc` workflow builds it for Windows x64, macOS arm64 (11 and later) and x64 (10.13 and later), and Linux x64 (glibc 2.31 and later) from a pinned upstream commit, and publishes the builds as a release whose SHA-256s the code pins. The download checks the zip against its pin. Declining keeps baking with Unity's compressor. A bc7enc_rdo that fails a bake, such as a build for another system or a different tool of the same name, sends that bake and the rest of the editor session to Unity's compressor, with a warning that says why.
 
 ## How the format works
 

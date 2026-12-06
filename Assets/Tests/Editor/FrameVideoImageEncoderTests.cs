@@ -98,12 +98,19 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void EncodeThenBake_OddSize_PadsToEvenAndBakesTheEvenSize()
+        public void EncodeThenBake_OddSize_PadsToEvenWithTheEdgeColorAndBakesTheEvenSize()
         {
-            // 15x9 images grow to 16x10 for 4:2:0, so the baked frame video's picture is 16x10.
+            // 15x9 gray images grow to 16x10 for 4:2:0. The added column and row repeat the gray edge, so no black line shows,
+            // and the baked frame video's picture is 16x10.
             List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
             string videoFile = Path.Combine(folder, "Odd.mp4");
             Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+
+            List<byte[]> frames = Decode(videoFile, 16, 10, null);
+            for (int i = 0; i < frames.Count; i++)
+            {
+                AssertMeanColor(frames[i], Gray(200), 4, $"frame {i}");
+            }
 
             FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
             video.frameRate = 0;

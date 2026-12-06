@@ -70,11 +70,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_Opaque_WritesH264In420WithBt601TagsAndProgress()
         {
-            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", "30", 12, false, "Ember/Images.mp4", Windows);
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, "Ember/Images.mp4", Windows);
 
             Assert.AreEqual(
                 "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.png"
-                + " -vf pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p"
+                + " -vf scale=out_color_matrix=bt601:out_range=tv,format=yuv420p"
                 + " -c:v libx264 -preset slow -crf 12"
                 + " -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv"
                 + " -movflags +faststart Ember/Images.mp4",
@@ -85,15 +85,23 @@ namespace Brian.FrameVideo.Tests
         public void EncodeImages_WithAlpha_WritesVp9WithAlphaAtTheMatchingCrf()
         {
             // CRF 12 of H.264's 51 is 12 * 63 / 51 = 14.8, so VP9 gets CRF 15 of its 63.
-            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", "30", 12, true, "Smoke/Images.webm", Windows);
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 64, 64, "30", 12, true, "Smoke/Images.webm", Windows);
 
             Assert.AreEqual(
                 "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.png"
-                + " -vf pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0,scale=out_color_matrix=bt601:out_range=tv,format=yuva420p"
+                + " -vf scale=out_color_matrix=bt601:out_range=tv,format=yuva420p"
                 + " -c:v libvpx-vp9 -crf 15 -b:v 0 -row-mt 1 -auto-alt-ref 0"
                 + " -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv"
                 + " Smoke/Images.webm",
                 arguments);
+        }
+
+        [Test]
+        public void EncodeImages_OddWidth_PadsOneColumnThatRepeatsTheEdge()
+        {
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1135, 768, "30", 12, false, "Ember/Images.mp4", Windows);
+
+            StringAssert.Contains(" -vf pad=1136:768:0:0,fillborders=right=1:bottom=0:mode=smear,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p ", arguments);
         }
 
         [Test]

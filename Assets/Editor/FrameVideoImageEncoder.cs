@@ -118,8 +118,9 @@ namespace Brian.FrameVideo
                     File.Copy(images[i], Path.Combine(tempFolder, i.ToString("D6") + extension));
                 }
 
+                ReadImageSize(images[0], out int width, out int height);
                 string pattern = Path.Combine(tempFolder, "%06d" + extension);
-                string arguments = FfmpegArguments.EncodeImages(pattern, FfmpegArguments.FormatFrameRate(frameRate), quality, hasAlpha, tempVideo, FfmpegArguments.HostRules);
+                string arguments = FfmpegArguments.EncodeImages(pattern, width, height, FfmpegArguments.FormatFrameRate(frameRate), quality, hasAlpha, tempVideo, FfmpegArguments.HostRules);
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments))
                 {
@@ -186,6 +187,24 @@ namespace Brian.FrameVideo
             finally
             {
                 EditorUtility.ClearProgressBar();
+                Object.DestroyImmediate(decoded);
+            }
+        }
+
+        static void ReadImageSize(string image, out int width, out int height)
+        {
+            Texture2D decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
+
+            try
+            {
+                if (!decoded.LoadImage(File.ReadAllBytes(image)))
+                    throw new InvalidDataException($"{image} isn't a PNG or JPG image Unity can read.");
+
+                width = decoded.width;
+                height = decoded.height;
+            }
+            finally
+            {
                 Object.DestroyImmediate(decoded);
             }
         }

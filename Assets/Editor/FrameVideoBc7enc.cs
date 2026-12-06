@@ -15,11 +15,18 @@ namespace Brian.FrameVideo
     /// </summary>
     public static class FrameVideoBc7enc
     {
-        /// <summary>The upstream bc7enc_rdo commit the builds come from, which names the install folder and the release.</summary>
+        /// <summary>The upstream bc7enc_rdo commit the builds come from.</summary>
         public const string Version = "b9438627eef73a1157e84201b6fa6eb2ffd6d9f0";
 
-        const string ReleaseUrl = "https://github.com/BrianAmadori/frame-video/releases/download/bc7enc-" + Version + "/";
+        /// <summary>Which build of <see cref="Version"/> the release holds. It goes up when the workflow builds the same commit differently.</summary>
+        public const string Build = "2";
+
+        /// <summary>The release the builds come from, which also names the install folder.</summary>
+        const string ReleaseName = "bc7enc-" + Version + "-" + Build;
+
+        const string ReleaseUrl = "https://github.com/BrianAmadori/frame-video/releases/download/" + ReleaseName + "/";
         const string PathPreferenceKey = "Brian.FrameVideo.Bc7encPath";
+        const string FailedPathKey = "Brian.FrameVideo.Bc7encFailedPath";
         const string PreferencesPage = "Preferences/Frame Video";
         const string DialogTitle = "Frame Video: faster bakes";
 
@@ -49,11 +56,17 @@ namespace Brian.FrameVideo
         public static string PreferencePath
         {
             get => EditorPrefs.GetString(PathPreferenceKey, "").Trim().Trim('"').Trim();
-            set => EditorPrefs.SetString(PathPreferenceKey, (value ?? "").Trim().Trim('"').Trim());
+            set
+            {
+                EditorPrefs.SetString(PathPreferenceKey, (value ?? "").Trim().Trim('"').Trim());
+
+                // A new path is a new try.
+                FailedPath = "";
+            }
         }
 
-        /// <summary>The folder the installer puts bc7enc_rdo in: %LOCALAPPDATA%/FrameVideo/bc7enc/&lt;version&gt; on Windows.</summary>
-        public static string InstallFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FrameVideo", "bc7enc", Version);
+        /// <summary>The folder the installer puts bc7enc_rdo in: %LOCALAPPDATA%/FrameVideo/bc7enc/&lt;release&gt; on Windows.</summary>
+        public static string InstallFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FrameVideo", "bc7enc", ReleaseName);
 
         static string ExecutableName
         {
@@ -93,10 +106,38 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Finds bc7enc_rdo without asking anything. Returns its full path, or null when it isn't found.
+        /// The bc7enc_rdo executable that failed a bake in this editor session, or empty when none did.
+        /// Bakes then use Unity's compressor, until the editor restarts or the Preferences path changes.
+        /// </summary>
+        internal static string FailedPath
+        {
+            get => SessionState.GetString(FailedPathKey, "");
+            set => SessionState.SetString(FailedPathKey, value ?? "");
+        }
+
+        /// <summary>
+        /// Records that the bc7enc_rdo at <paramref name="path"/> failed a bake, so later bakes in this editor session use Unity's compressor
+        /// without trying it again, and no bake offers the install.
+        /// </summary>
+        public static void ReportFailure(string path)
+        {
+            FailedPath = path;
+        }
+
+        /// <summary>
+        /// Finds bc7enc_rdo without asking anything. Returns its full path, or null when it isn't found or failed a bake in this editor session.
         /// A Preferences path that holds no bc7enc_rdo stops the search there, since it's a mistake to fix.
         /// </summary>
         public static string TryFind()
+        {
+            string found = FindAnywhere();
+            if (found == FailedPath)
+                return null;
+
+            return found;
+        }
+
+        static string FindAnywhere()
         {
             string preference = PreferencePath;
             if (!string.IsNullOrEmpty(preference))
@@ -121,7 +162,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Finds bc7enc_rdo, and when it's missing offers to install this machine's pinned build.
         /// Returns its path, or null when it's still missing: the bake then uses Unity's compressor.
-        /// Never asks in batch mode, or again once the user turned the install down this session.
+        /// Never asks in batch mode, or again once the user turned the install down or a bc7enc_rdo failed a bake this session.
         /// </summary>
         public static string FindOrOfferInstall()
         {
@@ -130,7 +171,7 @@ namespace Brian.FrameVideo
                 return found;
 
             PinnedBuild? build = PinnedBuildOfThisMachine();
-            bool canAsk = build != null && !Application.isBatchMode && !IsInstallDeclined && string.IsNullOrEmpty(PreferencePath);
+            bool canAsk = build != null && !Application.isBatchMode && !IsInstallDeclined && string.IsNullOrEmpty(PreferencePath) && string.IsNullOrEmpty(FailedPath);
             if (!canAsk)
                 return null;
 
@@ -253,7 +294,14 @@ namespace Brian.FrameVideo
                 }
             }
 
-            string found = TryFind();
+            string found = FindAnywhere();
+            bool hasFailed = found != null && found == FailedPath;
+            if (hasFailed)
+            {
+                EditorGUILayout.HelpBox($"This bc7enc_rdo failed a bake, so bakes use Unity's compressor until the editor restarts or the path changes. The console says why.\n{found}", MessageType.Warning);
+                return;
+            }
+
             if (found != null)
             {
                 EditorGUILayout.HelpBox($"Using bc7enc_rdo:\n{found}", MessageType.Info);

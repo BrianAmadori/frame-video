@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Brian.FrameVideo.Tests
 {
@@ -276,6 +278,35 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, second, bc7encPath));
 
             CollectionAssert.AreEqual(File.ReadAllBytes(first), File.ReadAllBytes(second));
+        }
+
+        [Test]
+        public void BakeVideoFile_Bc7encThatDoesntStart_BakesWithUnitysCompressorInstead()
+        {
+            // A text file in bc7enc_rdo's place can't start, so the bake starts again with Unity's compressor and writes what it alone writes.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 1", "fallback.mkv");
+            string brokenBc7enc = Path.Combine(folder, "bc7enc.exe");
+            File.WriteAllText(brokenBc7enc, "not a program");
+            string unityStream = Path.Combine(folder, "Unity.fvstream");
+            string fallbackStream = Path.Combine(folder, "Fallback.fvstream");
+            video.frameRate = 0;
+            string failedPath = FrameVideoBc7enc.FailedPath;
+
+            try
+            {
+                Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, unityStream));
+
+                LogAssert.Expect(LogType.Warning, new Regex("bc7enc_rdo failed, so the bake starts again with Unity's compressor"));
+                Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, fallbackStream, brokenBc7enc));
+
+                CollectionAssert.AreEqual(File.ReadAllBytes(unityStream), File.ReadAllBytes(fallbackStream));
+                Assert.AreEqual(brokenBc7enc, FrameVideoBc7enc.FailedPath);
+            }
+            finally
+            {
+                FrameVideoBc7enc.FailedPath = failedPath;
+            }
         }
 
         static byte[] Slice(byte[] bytes, int start, int length)

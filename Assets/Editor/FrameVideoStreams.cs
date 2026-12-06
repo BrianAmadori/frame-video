@@ -14,6 +14,7 @@ namespace Brian.FrameVideo
     public static class FrameVideoStreams
     {
         const string SweepCanceledKey = "Brian.FrameVideo.SweepCanceled";
+        const string SweepFailedKey = "Brian.FrameVideo.SweepFailedStreamIds";
 
         /// <summary>The stream IDs of the image-folder frame videos the sweep warned about, so each warning shows once per script reload.</summary>
         static readonly HashSet<string> WarnedImageFolderSources = new HashSet<string>();
@@ -31,6 +32,16 @@ namespace Brian.FrameVideo
         {
             get => SessionState.GetBool(SweepCanceledKey, false);
             set => SessionState.SetBool(SweepCanceledKey, value);
+        }
+
+        /// <summary>
+        /// The stream IDs whose bake failed in a sweep in this editor session, each followed by '|'.
+        /// Later sweeps don't bake them again, so a source that can't bake doesn't stall every import. The inspector's Bake button still bakes them.
+        /// </summary>
+        internal static string sweepFailedStreamIds
+        {
+            get => SessionState.GetString(SweepFailedKey, "");
+            set => SessionState.SetString(SweepFailedKey, value);
         }
 
         /// <summary>
@@ -88,23 +99,48 @@ namespace Brian.FrameVideo
             if (!File.Exists(besideFile))
                 return false;
 
+            // A clone that never ran git lfs pull holds a small pointer file in place of the stream. It isn't moved, so the sweep bakes instead.
+            bool isStream = IsReadableStream(besideFile);
             string libraryPath = video.streamPath;
-            if (!File.Exists(libraryPath))
+            if (isStream && !File.Exists(libraryPath))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(libraryPath));
                 File.Copy(besideFile, libraryPath);
             }
 
-            AssetDatabase.DeleteAsset(besideAssetPath);
-            Debug.Log($"Frame video '{video.name}': moved its stream file from {besideAssetPath} into {FrameVideo.LibraryStreamFolder}.", video);
+            // A frame video in a read-only package keeps the file beside it, and reads its Library copy.
+            if (!AssetDatabase.DeleteAsset(besideAssetPath))
+                return false;
+
+            if (isStream)
+                Debug.Log($"Frame video '{video.name}': moved its stream file from {besideAssetPath} into {FrameVideo.LibraryStreamFolder}.", video);
+            else
+                Debug.Log($"Frame video '{video.name}': deleted {besideAssetPath}, which isn't a readable stream file, such as a Git LFS pointer that was never pulled.", video);
+
             return true;
+        }
+
+        static bool IsReadableStream(string path)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    FrameVideoStreamFormat.ReadHeader(stream);
+                    return true;
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException)
+            {
+                return false;
+            }
         }
 
         /// <summary>
         /// Brings every frame video in <paramref name="videos"/> in step with this machine:
         /// syncs each stream ID, moves streams baked beside their assets into Library, bakes each baked frame video whose stream is missing,
         /// then deletes the streams in <paramref name="streamFolder"/> that no frame video names.
-        /// A canceled bake stops the sweep's bakes for the rest of the editor session.
+        /// A canceled bake stops the sweep's bakes for the rest of the editor session, and a failed one stops that frame video's.
         /// </summary>
         /// <param name="videos">Every frame video in the project. A stream no frame video in the list names is deleted.</param>
         /// <param name="streamFolder">The folder of baked streams: the full path of Library/FrameVideos.</param>
@@ -144,8 +180,15 @@ namespace Brian.FrameVideo
             {
                 for (int i = 0; i < toBake.Count; i++)
                 {
-                    Debug.Log($"Frame video '{toBake[i].name}' bakes: its stream file isn't on this machine yet.", toBake[i]);
-                    FrameVideoBakeResult result = BakeMissing(toBake[i]);
+                    FrameVideo video = toBake[i];
+                    if (HasSweepBakeFailed(video))
+                        continue;
+
+                    Debug.Log($"Frame video '{video.name}' bakes: its stream file isn't on this machine yet.", video);
+                    FrameVideoBakeResult result = BakeMissing(video);
+
+                    if (result == FrameVideoBakeResult.Failed)
+                        sweepFailedStreamIds += video.streamId + "|";
 
                     if (result == FrameVideoBakeResult.Canceled)
                     {
@@ -157,6 +200,11 @@ namespace Brian.FrameVideo
 
             DeleteOrphans(streamFolder, streamIds);
             return toBake;
+        }
+
+        static bool HasSweepBakeFailed(FrameVideo video)
+        {
+            return sweepFailedStreamIds.Contains(video.streamId + "|");
         }
 
         /// <summary>

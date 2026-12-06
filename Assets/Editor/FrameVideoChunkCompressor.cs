@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
@@ -152,7 +153,9 @@ namespace Brian.FrameVideo
             {
                 Task<byte[]> oldest = running.Peek();
 
-                while (!oldest.Wait(100))
+                // Task.Wait would throw a failed chunk's exception wrapped in an AggregateException. The handle only waits,
+                // and GetResult below throws the exception itself.
+                while (!((IAsyncResult)oldest).AsyncWaitHandle.WaitOne(100))
                 {
                     if (isCanceled())
                         return null;
@@ -226,7 +229,15 @@ namespace Brian.FrameVideo
                         if (isDisposed)
                             throw new OperationCanceledException("The bake ended before this chunk's compression started.");
 
-                        process.Start();
+                        try
+                        {
+                            process.Start();
+                        }
+                        catch (Win32Exception exception)
+                        {
+                            throw new Bc7encFailedException($"{executablePath} didn't start: {exception.Message}");
+                        }
+
                         processes.Add(process);
                     }
 
@@ -240,11 +251,22 @@ namespace Brian.FrameVideo
                     }
 
                     if (process.ExitCode != 0)
-                        throw new InvalidDataException($"bc7enc_rdo failed on chunk {chunk.index} with exit code {process.ExitCode}: {errors.Result} {output.Result}");
+                        throw new Bc7encFailedException($"{executablePath} failed on chunk {chunk.index} with exit code {process.ExitCode}: {errors.Result} {output.Result}");
                 }
 
-                byte[] file = File.ReadAllBytes(ddsPath);
-                int start = FrameVideoChunkFiles.DdsBlockDataStart(file, chunk.width, chunk.height, blockSize);
+                byte[] file;
+                int start;
+
+                try
+                {
+                    file = File.ReadAllBytes(ddsPath);
+                    start = FrameVideoChunkFiles.DdsBlockDataStart(file, chunk.width, chunk.height, blockSize);
+                }
+                catch (Exception exception) when (exception is IOException || exception is InvalidDataException)
+                {
+                    throw new Bc7encFailedException($"{executablePath} wrote no readable DDS file for chunk {chunk.index}: {exception.Message}");
+                }
+
                 byte[] blocks = new byte[chunk.blockCount * blockSize];
                 Buffer.BlockCopy(file, start, blocks, 0, blocks.Length);
 
@@ -264,11 +286,22 @@ namespace Brian.FrameVideo
                 {
                     // The process exited between the check and the kill.
                 }
-                catch (System.ComponentModel.Win32Exception)
+                catch (Win32Exception)
                 {
                     // The process is exiting and can't be killed any more.
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// The bc7enc_rdo executable didn't start, failed, or wrote output that can't be read, as a build for another system
+    /// or a different tool of the same name does. A bake that gets it starts again with Unity's compressor.
+    /// </summary>
+    sealed class Bc7encFailedException : Exception
+    {
+        public Bc7encFailedException(string message) : base(message)
+        {
         }
     }
 }

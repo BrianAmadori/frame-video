@@ -70,9 +70,6 @@ namespace Brian.FrameVideo
             return arguments.ToString();
         }
 
-        /// <summary>The ffmpeg filter that pads a picture's width and height up to even numbers, adding at the right and the bottom.</summary>
-        const string PadToEven = "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0";
-
         /// <summary>
         /// The color tags of an encoded video: BT.601 with limited range, the matrix ffmpeg assumes for an untagged video,
         /// so a decoder that ignores the tags still turns it back into the same RGB.
@@ -88,15 +85,18 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Returns the ffmpeg arguments that encode a numbered image sequence into one video, and report progress on standard output.
         /// An opaque sequence becomes H.264 in 4:2:0. A sequence with alpha becomes VP9 with alpha, which only a .webm holds.
-        /// An odd width or height grows by one transparent black column or row, since 4:2:0 needs even sizes.
+        /// An odd width or height grows by one column or row at the right or the bottom, since 4:2:0 needs even sizes.
+        /// The added pixels repeat the edge next to them, so the padding blends into the picture.
         /// </summary>
         /// <param name="inputPattern">The images, numbered from 0 with six digits, such as C:/Temp/%06d.png.</param>
+        /// <param name="width">The images' width in pixels.</param>
+        /// <param name="height">The images' height in pixels.</param>
         /// <param name="frameRate">The frame rate as ffmpeg reads it, such as 30 or 30000/1001.</param>
         /// <param name="quality">The H.264 CRF, from 0 (lossless) to 51. VP9 gets the same point on its own 0 to 63 scale.</param>
         /// <param name="hasAlpha">True to keep the images' alpha.</param>
         /// <param name="outputPath">The video file to write: an .mp4 for opaque images, a .webm for images with alpha.</param>
         /// <param name="rules">The command-line rules to quote the paths by.</param>
-        public static string EncodeImages(string inputPattern, string frameRate, int quality, bool hasAlpha, string outputPath, CommandLineRules rules)
+        public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, string outputPath, CommandLineRules rules)
         {
             StringBuilder arguments = new StringBuilder("-v error -nostdin -y -progress pipe:1 ");
             arguments.Append("-framerate ").Append(frameRate).Append(" -start_number 0 -i ").Append(Quote(inputPattern, rules));
@@ -105,7 +105,14 @@ namespace Brian.FrameVideo
             if (hasAlpha)
                 pixelFormat = "yuva420p";
 
-            string filters = $"{PadToEven},scale=out_color_matrix=bt601:out_range=tv,format={pixelFormat}";
+            string filters = $"scale=out_color_matrix=bt601:out_range=tv,format={pixelFormat}";
+
+            int addedColumns = width % 2;
+            int addedRows = height % 2;
+            bool isOddSize = addedColumns > 0 || addedRows > 0;
+            if (isOddSize)
+                filters = $"pad={width + addedColumns}:{height + addedRows}:0:0,fillborders=right={addedColumns}:bottom={addedRows}:mode=smear," + filters;
+
             arguments.Append(" -vf ").Append(Quote(filters, rules));
 
             if (hasAlpha)

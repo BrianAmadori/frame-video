@@ -190,35 +190,50 @@ namespace Brian.FrameVideo
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
                 string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
 
-                using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
+                FrameVideoBakeResult BakeWith(string compressorPath)
                 {
-                    int ReadFrame(byte[] buffer, Func<bool> isCanceled)
+                    using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
                     {
-                        int read = ffmpeg.ReadFully(buffer, isCanceled);
-                        bool hasEnded = read >= 0 && read < buffer.Length;
-                        if (!hasEnded)
-                            return read;
+                        int ReadFrame(byte[] buffer, Func<bool> isCanceled)
+                        {
+                            int read = ffmpeg.ReadFully(buffer, isCanceled);
+                            bool hasEnded = read >= 0 && read < buffer.Length;
+                            if (!hasEnded)
+                                return read;
 
-                        // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
-                        ffmpeg.CheckExitCode();
-                        if (read > 0)
-                            throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
+                            // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
+                            ffmpeg.CheckExitCode();
+                            if (read > 0)
+                                throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
 
-                        return 0;
+                            return 0;
+                        }
+
+                        FrameSettings settings = new FrameSettings
+                        {
+                            contentWidth = contentWidth,
+                            contentHeight = contentHeight,
+                            framesPerSecond = framesPerSecond,
+                            hasAlpha = hasAlpha,
+                            blackThreshold = video.blackThreshold,
+                            bc7encPath = compressorPath,
+                            decodesInBackground = decodesInBackground,
+                        };
+
+                        return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
                     }
+                }
 
-                    FrameSettings settings = new FrameSettings
-                    {
-                        contentWidth = contentWidth,
-                        contentHeight = contentHeight,
-                        framesPerSecond = framesPerSecond,
-                        hasAlpha = hasAlpha,
-                        blackThreshold = video.blackThreshold,
-                        bc7encPath = bc7encPath,
-                        decodesInBackground = decodesInBackground,
-                    };
-
-                    return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
+                try
+                {
+                    return BakeWith(bc7encPath);
+                }
+                catch (Bc7encFailedException exception)
+                {
+                    FrameVideoBc7enc.ReportFailure(bc7encPath);
+                    Debug.LogWarning($"Frame video '{video.name}': bc7enc_rdo failed, so the bake starts again with Unity's compressor, "
+                                     + $"as every bake does until the editor restarts or its path changes in Preferences > Frame Video. {exception.Message}", video);
+                    return BakeWith(null);
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -768,8 +783,10 @@ namespace Brian.FrameVideo
                 if (read == 0)
                 {
                     packer.Flush(AddChunk);
-                    items.Add(new Item { kind = ItemKind.End });
+
+                    // The main thread reads the step times once it takes End, so they stop first.
                     packTime.Stop();
+                    items.Add(new Item { kind = ItemKind.End });
                     return false;
                 }
 
@@ -792,14 +809,17 @@ namespace Brian.FrameVideo
 
             /// <summary>
             /// Returns a free chunk buffer. Makes a new one while fewer than <see cref="MaxChunkBuffers"/> exist,
-            /// then waits for the compressor to give one back, which holds the producer to a few chunks ahead.
+            /// then waits for the compressor to give one back, which holds a background producer to a few chunks ahead.
             /// </summary>
             byte[] TakeBuffer()
             {
                 if (freeBuffers.TryTake(out byte[] buffer))
                     return buffer;
 
-                if (createdBuffers < MaxChunkBuffers)
+                // Without a background thread, the main thread compresses a frame's chunks only after the frame is packed,
+                // so a frame bigger than every buffer together would wait for itself. It gets new buffers instead.
+                bool canCreate = createdBuffers < MaxChunkBuffers || thread == null;
+                if (canCreate)
                 {
                     createdBuffers++;
                     return new byte[packer.bufferSize];

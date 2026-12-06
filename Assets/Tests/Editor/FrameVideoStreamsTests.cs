@@ -14,6 +14,7 @@ namespace Brian.FrameVideo.Tests
 
         string folder;
         bool wasSweepCanceled;
+        string sweepFailedStreamIds;
         Func<FrameVideo, FrameVideoBakeResult> realBake;
         readonly List<FrameVideo> bakeRequests = new List<FrameVideo>();
         readonly List<string> libraryFiles = new List<string>();
@@ -27,6 +28,8 @@ namespace Brian.FrameVideo.Tests
 
             wasSweepCanceled = FrameVideoStreams.isSweepCanceled;
             FrameVideoStreams.isSweepCanceled = false;
+            sweepFailedStreamIds = FrameVideoStreams.sweepFailedStreamIds;
+            FrameVideoStreams.sweepFailedStreamIds = "";
 
             realBake = FrameVideoStreams.BakeMissing;
             bakeRequests.Clear();
@@ -42,6 +45,7 @@ namespace Brian.FrameVideo.Tests
         {
             FrameVideoStreams.BakeMissing = realBake;
             FrameVideoStreams.isSweepCanceled = wasSweepCanceled;
+            FrameVideoStreams.sweepFailedStreamIds = sweepFailedStreamIds;
 
             for (int i = 0; i < created.Count; i++)
             {
@@ -126,6 +130,44 @@ namespace Brian.FrameVideo.Tests
 
             CollectionAssert.AreEqual(new[] { ember }, bakeRequests);
             Assert.IsTrue(FrameVideoStreams.isSweepCanceled);
+        }
+
+        [Test]
+        public void Sweep_AFailedBake_IsntAskedForAgainByLaterSweeps()
+        {
+            FrameVideo ember = BakedVideo("ember");
+            FrameVideo sunrise = BakedVideo("sunrise");
+            FrameVideoStreams.BakeMissing = video =>
+            {
+                bakeRequests.Add(video);
+                if (video == ember)
+                    return FrameVideoBakeResult.Failed;
+
+                return FrameVideoBakeResult.Canceled;
+            };
+
+            FrameVideoStreams.Sweep(new[] { ember, sunrise }, folder);
+            FrameVideoStreams.isSweepCanceled = false;
+            FrameVideoStreams.Sweep(new[] { ember, sunrise }, folder);
+
+            CollectionAssert.AreEqual(new[] { ember, sunrise, sunrise }, bakeRequests);
+        }
+
+        [Test]
+        public void MoveStreamFromBesideAsset_GitLfsPointer_IsDeletedAndLeavesTheStreamMissing()
+        {
+            FrameVideo video = CreateAsset("Ember");
+            FrameVideoStreams.SyncStreamId(video);
+            video.frameCount = 3;
+            video.framesPerSecond = 10;
+            string pointerPath = AssetFolder + "/Ember.fvstream";
+            File.WriteAllText(pointerPath, "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 5872640\n");
+            AssetDatabase.ImportAsset(pointerPath);
+
+            FrameVideoStreams.MoveStreamFromBesideAsset(video);
+
+            Assert.IsFalse(File.Exists(pointerPath));
+            Assert.IsTrue(FrameVideoStreams.IsMissingHere(video));
         }
 
         [Test]
