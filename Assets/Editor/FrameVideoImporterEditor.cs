@@ -52,6 +52,10 @@ namespace Brian.FrameVideo
 
             EditorGUILayout.Space();
             DrawBakeStatus(video);
+
+            bool canReview = video.isBaked && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.encodedFromGuid));
+            if (canReview && GUILayout.Button("Review Against Source Images"))
+                FrameVideoEncodeReviewWindow.Open(video);
         }
 
         void DrawProperties(string[] names)
@@ -75,6 +79,14 @@ namespace Brian.FrameVideo
                 for (int i = 0; i < ResultNames.Length; i++)
                 {
                     EditorGUILayout.PropertyField(result.FindProperty(ResultNames[i]));
+                }
+
+                if (!string.IsNullOrEmpty(video.encodedFromGuid))
+                {
+                    string imageFolder = AssetDatabase.GUIDToAssetPath(video.encodedFromGuid);
+                    EditorGUILayout.ObjectField("Encoded From", AssetDatabase.LoadMainAssetAtPath(imageFolder), typeof(Object), false);
+                    EditorGUILayout.IntField("Encode Quality (CRF)", video.encodeQuality);
+                    EditorGUILayout.FloatField("Images' Frame Rate", video.encodeFrameRate);
                 }
             }
         }

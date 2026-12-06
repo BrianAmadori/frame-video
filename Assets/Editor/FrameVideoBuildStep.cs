@@ -40,8 +40,12 @@ namespace Brian.FrameVideo
 
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
         {
-            List<FrameVideo> videos = FrameVideoSources.FindAll();
-            BakeMissingStreams(videos);
+            List<FrameVideo> assetVideos = FrameVideoSources.FindAll();
+            BakeMissingStreams(assetVideos);
+
+            // A video file's own frame video bakes in its import, so the build only checks and ships it.
+            List<FrameVideo> videos = FrameVideoImports.FindAll();
+            videos.AddRange(assetVideos);
 
             Prepare(videos, buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
                 staging => buildPlayerContext.AddAdditionalPathToStreamingAssets(staging, FrameVideoBuildPath.Folder));
@@ -191,7 +195,13 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static string StreamProblemOf(FrameVideo video)
         {
-            if (FrameVideoStreams.IsMissingHere(video))
+            bool isImported = FrameVideoImporter.IsImportedBy(AssetDatabase.GetAssetPath(video));
+            if (isImported)
+            {
+                if (FrameVideoArtifacts.StreamPathOf(video.streamId) == null)
+                    return "its import has no stream file. Click Bake in its inspector.";
+            }
+            else if (FrameVideoStreams.IsMissingHere(video))
             {
                 if (FrameVideoStreams.BakesFromImageFolder(video))
                     return "this machine has no stream file of its latest bake, and its source is an image folder, which can't bake. Encode Images to Video in its inspector.";
@@ -273,7 +283,7 @@ namespace Brian.FrameVideo
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            FrameVideoBuildStep.StopOnProblems(report.summary.platform, () => FrameVideoSources.FindAll().Count > 0);
+            FrameVideoBuildStep.StopOnProblems(report.summary.platform, () => FrameVideoImports.FindAll().Count > 0 || FrameVideoSources.FindAll().Count > 0);
         }
 
         public void OnPostprocessBuild(BuildReport report)

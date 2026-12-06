@@ -124,8 +124,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video, by asset path, that comes from the source at <paramref name="sourcePath"/>:
-        /// baked from that video file, or encoded from that image folder. Returns null when there is none.
+        /// Returns the first frame video that comes from the source at <paramref name="sourcePath"/>: baked from that video file,
+        /// or encoded from that image folder. A video file's own frame video comes first, then frame video asset files, each by asset path.
+        /// Returns null when there is none.
         /// </summary>
         public static FrameVideo FindBySource(string sourcePath)
         {
@@ -133,7 +134,8 @@ namespace Brian.FrameVideo
             if (string.IsNullOrEmpty(sourceGuid))
                 return null;
 
-            List<FrameVideo> videos = FindAll();
+            List<FrameVideo> videos = FrameVideoImports.FindAll();
+            videos.AddRange(FindAll());
 
             for (int i = 0; i < videos.Count; i++)
             {

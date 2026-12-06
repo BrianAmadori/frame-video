@@ -23,6 +23,9 @@ namespace Brian.FrameVideo
         /// <summary>The GUID of the one video file whose import bakes while baking is paused, as the Bake button asks.</summary>
         internal static string forcedBakeGuid;
 
+        /// <summary>The GUID of the one new video file whose first import doesn't bake, since its settings come next and their import bakes it.</summary>
+        internal static string deferredBakeGuid;
+
         static FrameVideoImports()
         {
             EditorApplication.delayCall += OfferOncePerSession;

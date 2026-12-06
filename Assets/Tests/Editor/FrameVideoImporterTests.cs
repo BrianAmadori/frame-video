@@ -86,6 +86,41 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Build_StagesTheImportedStream()
+        {
+            // The build check passes, and the staged copy, named by stream ID, holds the same bytes as the import's stream.
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string staging = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+
+            try
+            {
+                CollectionAssert.IsEmpty(FrameVideoBuildStep.Check(new[] { video }, BuildTarget.StandaloneWindows64));
+
+                FrameVideoBuildStep.Stage(new[] { video }, staging);
+
+                string staged = Path.Combine(staging, FrameVideoBuildPath.FileName(video.streamId));
+                CollectionAssert.AreEqual(File.ReadAllBytes(video.streamPath), File.ReadAllBytes(staged));
+            }
+            finally
+            {
+                FrameVideoBuildStep.ClearStaging(staging);
+            }
+        }
+
+        [Test]
+        public void Build_StopsOnAnUnbakedVideo()
+        {
+            // A canceled bake leaves the video unbaked, and the build check names it.
+            FrameVideoBaker.CancelsForTests = () => true;
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+
+            System.Collections.Generic.List<string> problems = FrameVideoBuildStep.Check(new[] { video }, BuildTarget.StandaloneWindows64);
+
+            Assert.AreEqual(1, problems.Count);
+            StringAssert.Contains("White64x48", problems[0]);
+        }
+
+        [Test]
         public void ClearingTheOverride_GivesBackAVideoClip()
         {
             // Unity's own importer takes the file back, and the frame video is gone.

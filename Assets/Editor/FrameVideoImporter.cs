@@ -42,6 +42,15 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
+        [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
+        public string encodedFromGuid;
+
+        [Tooltip("The H.264 CRF this video was encoded at from its image folder: lower is better quality and a larger file.")]
+        public int encodeQuality;
+
+        [Tooltip("The frames per second this video was encoded at from its image folder: the rate the images play at.")]
+        public float encodeFrameRate;
+
         /// <summary>True when the asset at <paramref name="assetPath"/> is a video file set to import as a frame video.</summary>
         public static bool IsImportedBy(string assetPath)
         {
@@ -49,6 +58,20 @@ namespace Brian.FrameVideo
                 return false;
 
             return AssetDatabase.GetImporterOverride(assetPath) == typeof(FrameVideoImporter);
+        }
+
+        /// <summary>
+        /// Writes the .meta file of the video file at <paramref name="videoFile"/>, not yet imported, so its first import uses this importer
+        /// instead of Unity's video importer. Returns the GUID it gave the file.
+        /// </summary>
+        /// <param name="videoFile">The video file's full path, inside the project's Assets folder.</param>
+        internal static string WriteMeta(string videoFile)
+        {
+            // Unity names an importer override as assembly:namespace:type, and ignores any other form.
+            Type type = typeof(FrameVideoImporter);
+            string guid = GUID.Generate().ToString();
+            File.WriteAllText(videoFile + ".meta", $"fileFormatVersion: 2\nguid: {guid}\nimporterOverride: {type.Assembly.GetName().Name}:{type.Namespace}:{type.Name}\n");
+            return guid;
         }
 
         public override void OnImportAsset(AssetImportContext ctx)
@@ -65,6 +88,9 @@ namespace Brian.FrameVideo
                 made.filterMode = filterMode;
                 made.blackThreshold = blackThreshold;
                 made.wrap = wrap;
+                made.encodedFromGuid = encodedFromGuid;
+                made.encodeQuality = encodeQuality;
+                made.encodeFrameRate = encodeFrameRate;
                 made.sourceGuid = guid;
                 made.streamId = guid;
                 return made;
@@ -76,6 +102,10 @@ namespace Brian.FrameVideo
             if (!hasFfmpeg)
             {
                 ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it from the video's inspector, or set its path in Preferences > Frame Video.");
+            }
+            else if (guid == FrameVideoImports.deferredBakeGuid)
+            {
+                // The caller sets this new video's settings next, and the import that follows bakes it once, with them.
             }
             else if (!FrameVideoImports.CanBake(guid))
             {
