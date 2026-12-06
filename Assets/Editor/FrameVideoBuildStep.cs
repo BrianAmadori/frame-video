@@ -68,8 +68,7 @@ namespace Brian.FrameVideo
                     if (!FrameVideoStreams.IsMissingHere(video))
                         continue;
 
-                    if (FrameVideoStreams.BakeMissing(video) == FrameVideoBakeResult.Failed)
-                        FrameVideoStreams.KeepOlderStreamOfFailedBake(video);
+                    FrameVideoStreams.BakeMissing(video);
                 }
                 catch (Exception exception)
                 {
@@ -196,7 +195,14 @@ namespace Brian.FrameVideo
                 if (FrameVideoStreams.BakesFromImageFolder(video))
                     return "this machine has no stream file of its latest bake, and its source is an image folder, which can't bake. Encode Images to Video in its inspector.";
 
-                return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
+                // A stream an older version of the package baked ships, as it did then, when this machine can't bake it again.
+                // Nothing records it, so the next bake that succeeds replaces it.
+                if (!FrameVideoStreams.IsOlderStreamOfSameSize(video))
+                    return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
+
+                UnityEngine.Debug.LogWarning($"Frame video '{video.name}' ships the stream an older version of the package baked, because baking it again failed. "
+                                             + "It may hold an older bake of the same size. Bake it once this machine can.", video);
+                return null;
             }
 
             string path = video.streamPath;

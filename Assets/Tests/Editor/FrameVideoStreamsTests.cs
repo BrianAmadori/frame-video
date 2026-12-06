@@ -133,9 +133,10 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Sweep_AStreamWithNoRecordWhoseBakeFails_KeepsItAsTheAssetsBake()
+        public void Sweep_AStreamWithNoRecordWhoseBakeFails_StaysMissingButStillShips()
         {
             // An older version of the package baked this frame video. Its bake fails on this machine, as with its source or ffmpeg missing.
+            // The build ships the older stream, as before the bake records, and the next bake that succeeds replaces it.
             FrameVideo baked = TestFrameVideos.BakeBlack(folder, "Older", 2);
             created.Add(baked);
             File.Delete(Path.ChangeExtension(baked.streamPath, ".fvbake"));
@@ -144,12 +145,13 @@ namespace Brian.FrameVideo.Tests
                 bakeRequests.Add(video);
                 return FrameVideoBakeResult.Failed;
             };
-            LogAssert.Expect(LogType.Warning, new Regex("keeps the frames an older version of the package baked"));
+            LogAssert.Expect(LogType.Warning, new Regex("ships the stream an older version of the package baked"));
 
             FrameVideoStreams.Sweep(new[] { baked }, Path.Combine(folder, "Library"));
 
             CollectionAssert.AreEqual(new[] { baked }, bakeRequests);
-            Assert.IsFalse(FrameVideoStreams.IsMissingHere(baked));
+            Assert.IsTrue(FrameVideoStreams.IsMissingHere(baked));
+            Assert.IsNull(FrameVideoBuildStep.StreamProblemOf(baked));
         }
 
         [Test]

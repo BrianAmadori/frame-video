@@ -205,12 +205,25 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Records the stream file of <paramref name="video"/> as the asset's bake when an older version of the package baked it,
-        /// so it has no bake record, and its header matches the asset's bake result. Returns true when it recorded the stream.
-        /// Call it only for a frame video that can't bake again, as one whose source is still an image folder or whose bake failed:
+        /// Records the stream file of <paramref name="video"/> as the asset's bake when <see cref="IsOlderStreamOfSameSize"/>.
+        /// Returns true when it recorded the stream.
+        /// Call it only for a frame video that can never bake again, as one whose source is still an image folder:
         /// a frame video that can bake bakes again instead, since the stream may hold an older bake of the same size.
         /// </summary>
         public static bool AdoptUnrecordedStream(FrameVideo video)
+        {
+            if (!IsOlderStreamOfSameSize(video))
+                return false;
+
+            WriteBakeRecord(video.streamPath, video.bakeHash, "");
+            return true;
+        }
+
+        /// <summary>
+        /// True when <paramref name="video"/>'s stream file has no bake record, as one an older version of the package baked,
+        /// and its header matches the asset's bake result. It may hold the asset's bake, or an older bake of the same size.
+        /// </summary>
+        public static bool IsOlderStreamOfSameSize(FrameVideo video)
         {
             if (!video.isBaked)
                 return false;
@@ -224,17 +237,13 @@ namespace Brian.FrameVideo
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (!MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
-                        return false;
+                    return MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream));
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
             {
                 return false;
             }
-
-            WriteBakeRecord(path, video.bakeHash, "");
-            return true;
         }
 
         /// <summary>True when a stream's <paramref name="header"/> holds the frame size, frame count, frame rate and format <paramref name="video"/>'s bake result names.</summary>
@@ -265,7 +274,7 @@ namespace Brian.FrameVideo
         /// syncs each stream ID, moves streams baked beside their assets into Library, bakes each baked frame video whose stream is missing,
         /// then deletes the streams in <paramref name="streamFolder"/> that no frame video names.
         /// A canceled bake stops the sweep's bakes for the rest of the editor session, and a failed one stops that frame video's.
-        /// A stream an older version of the package baked counts as the asset's bake when the frame video can't bake again.
+        /// A stream an older version of the package baked counts as the asset's bake when the frame video's source is still an image folder.
         /// </summary>
         /// <param name="videos">Every frame video in the project. A stream no frame video in the list names is deleted.</param>
         /// <param name="streamFolder">The folder of baked streams: the full path of Library/FrameVideos.</param>
@@ -333,9 +342,6 @@ namespace Brian.FrameVideo
                     if (hasFailed)
                         sweepFailedStreamIds += video.streamId + "|";
 
-                    if (result == FrameVideoBakeResult.Failed)
-                        KeepOlderStreamOfFailedBake(video);
-
                     if (result == FrameVideoBakeResult.Canceled)
                     {
                         isSweepCanceled = true;
@@ -346,16 +352,6 @@ namespace Brian.FrameVideo
 
             DeleteOrphans(streamFolder, streamIds);
             return toBake;
-        }
-
-        /// <summary>
-        /// Keeps the stream an older version of the package baked for <paramref name="video"/>, whose bake just failed, as the asset's bake,
-        /// so a source or ffmpeg missing on this machine doesn't stop a good stream shipping.
-        /// </summary>
-        internal static void KeepOlderStreamOfFailedBake(FrameVideo video)
-        {
-            if (AdoptUnrecordedStream(video))
-                Debug.LogWarning($"Frame video '{video.name}' keeps the frames an older version of the package baked, since baking it again failed.", video);
         }
 
         static bool HasSweepBakeFailed(FrameVideo video)
