@@ -91,7 +91,6 @@ namespace Brian.FrameVideo
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;
-                made.sourceGuid = guid;
                 made.streamId = guid;
                 return made;
             }
@@ -119,7 +118,7 @@ namespace Brian.FrameVideo
 
                 try
                 {
-                    FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFileInPlace(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
+                    FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(ctx.assetPath), tempPath);
                     if (result == FrameVideoBakeResult.Canceled)
                         FrameVideoImports.isBakingPaused = true;
 

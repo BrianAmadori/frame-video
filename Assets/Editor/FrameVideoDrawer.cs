@@ -7,8 +7,8 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Draws a <see cref="FrameVideo"/> field, such as <see cref="FrameVideoSurface.video"/>, as an object field that also takes
-    /// a dropped video file or image folder. A drop reuses the frame video that comes from that source,
-    /// or makes one beside the source and bakes it, then assigns it. An image folder is encoded into a video first, through the encode wizard.
+    /// a dropped video file or image folder, and assigns the frame video that comes from it. A dropped video file is set to import as a frame video,
+    /// which bakes it, when it isn't yet. An image folder is encoded into a video first, through the encode wizard, when no frame video comes from it yet.
     /// </summary>
     [CustomPropertyDrawer(typeof(FrameVideo))]
     class FrameVideoDrawer : PropertyDrawer

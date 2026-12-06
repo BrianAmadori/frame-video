@@ -52,10 +52,11 @@ namespace Brian.FrameVideo
         FrameVideoStreamHeader headerValue;
         byte[] frameData;
         string openPath;
-        string openBakeHash;
-        int openStreamRevision;
+
+        /// <summary>True when the last try to open a stream file failed, at <see cref="failedPath"/> as last written at <see cref="failedWriteTime"/>.</summary>
+        bool hasOpenFailed;
+
         string failedPath;
-        string failedBakeHash;
         DateTime failedWriteTime;
         bool isDisposed;
 
@@ -226,16 +227,16 @@ namespace Brian.FrameVideo
 
         bool Open(FrameVideo video)
         {
+            // A new import of the video writes its new frames to a new stream file, so the path tells when the open file is out of date.
             string path = video.streamPath;
-            string bakeHash = video.bakeHash;
 
-            bool isOpen = stream != null && path == openPath && bakeHash == openBakeHash && video.streamRevision == openStreamRevision;
+            bool isOpen = stream != null && path == openPath;
             if (isOpen)
                 return true;
 
-            // A failure stands until the path, the bake or the file changes, as when git lfs pull replaces a pointer file.
+            // A failure stands until the path changes, as when an import bakes the video again, or until the file at the path is written again.
             DateTime writeTime = LastWriteTimeOf(path);
-            bool hasFailedBefore = path == failedPath && bakeHash == failedBakeHash && writeTime == failedWriteTime;
+            bool hasFailedBefore = hasOpenFailed && path == failedPath && writeTime == failedWriteTime;
             if (hasFailedBefore)
                 return false;
 
@@ -273,8 +274,8 @@ namespace Brian.FrameVideo
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
             {
                 opened?.Dispose();
+                hasOpenFailed = true;
                 failedPath = path;
-                failedBakeHash = bakeHash;
                 failedWriteTime = writeTime;
                 lastErrorValue = $"Frame video '{video.name}' can't read its stream file {path}: {exception.Message}";
                 Debug.LogWarning(lastErrorValue, video);
@@ -282,10 +283,8 @@ namespace Brian.FrameVideo
             }
 
             openPath = path;
-            openBakeHash = bakeHash;
-            openStreamRevision = video.streamRevision;
+            hasOpenFailed = false;
             failedPath = null;
-            failedBakeHash = null;
             return true;
         }
 
@@ -321,7 +320,6 @@ namespace Brian.FrameVideo
             }
 
             openPath = null;
-            openBakeHash = null;
             lastFrame = -1;
             direction = FrameVideoReadAhead.Forward;
         }

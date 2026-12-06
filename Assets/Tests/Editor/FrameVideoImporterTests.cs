@@ -64,8 +64,8 @@ namespace Brian.FrameVideo.Tests
             FrameVideo second = ImportFrameVideo("White30x18", 30, 18);
             Assert.IsFalse(second.isBaked);
 
-            Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.Bake(first));
-            Assert.AreEqual(10, AssetDatabase.LoadAssetAtPath<FrameVideo>(firstPath).frameCount);
+            FrameVideo baked = FrameVideoImports.ImportAndBake(firstPath, offersFfmpegInstall: false);
+            Assert.AreEqual(10, baked.frameCount);
             Assert.IsTrue(FrameVideoImports.isBakingPaused);
         }
 

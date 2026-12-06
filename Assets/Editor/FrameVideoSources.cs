@@ -2,19 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
-using UnityEngine;
 
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds and makes the frame videos baked from a source. A frame video bakes from a video file, which is any file with an extension
-    /// Unity's video importer takes. A folder of PNG or JPG images counts as a source too: it is first encoded into a video beside it.
+    /// Finds and makes the frame videos of a source. A frame video is the main object of a video file, which is any file with an extension
+    /// Unity's video importer takes, once <see cref="FrameVideoImporter"/> imports it. A folder of PNG or JPG images counts as a source too:
+    /// it is first encoded into a video file beside it.
     /// </summary>
     public static class FrameVideoSources
     {
-        /// <summary>The suffix of a frame video's asset name: <c>Embers.mp4</c> makes <c>Embers_FrameVideo.asset</c>.</summary>
-        const string AssetSuffix = "_FrameVideo.asset";
-
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
         /// <summary>The file extensions Unity's video importer takes.</summary>
@@ -93,10 +90,7 @@ namespace Brian.FrameVideo
             return Path.GetFullPath(FileUtil.GetPhysicalPath(assetPath));
         }
 
-        /// <summary>
-        /// Returns every frame video asset file in the project and its packages, ordered by asset path.
-        /// A video file's own frame video, which <see cref="FrameVideoImporter"/> bakes in the file's import, isn't listed.
-        /// </summary>
+        /// <summary>Returns the frame video of every video file <see cref="FrameVideoImporter"/> imports, in the project and its packages, ordered by asset path.</summary>
         public static List<FrameVideo> FindAll()
         {
             string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
@@ -105,12 +99,11 @@ namespace Brian.FrameVideo
             for (int i = 0; i < guids.Length; i++)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                if (!FrameVideoImporter.IsImportedBy(path))
+                if (FrameVideoImporter.IsImportedBy(path))
                     paths.Add(path);
             }
 
             paths.Sort(string.CompareOrdinal);
-
             List<FrameVideo> videos = new List<FrameVideo>(paths.Count);
 
             for (int i = 0; i < paths.Count; i++)
@@ -124,9 +117,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video that comes from the source at <paramref name="sourcePath"/>: baked from that video file,
-        /// or encoded from that image folder. A video file's own frame video comes first, then frame video asset files, each by asset path.
-        /// Returns null when there is none.
+        /// Returns the first frame video, by asset path, that comes from the source at <paramref name="sourcePath"/>:
+        /// the video file's own frame video, or the frame video encoded from that image folder. Returns null when there is none.
         /// </summary>
         public static FrameVideo FindBySource(string sourcePath)
         {
@@ -134,35 +126,16 @@ namespace Brian.FrameVideo
             if (string.IsNullOrEmpty(sourceGuid))
                 return null;
 
-            List<FrameVideo> videos = FrameVideoImports.FindAll();
-            videos.AddRange(FindAll());
+            List<FrameVideo> videos = FindAll();
 
             for (int i = 0; i < videos.Count; i++)
             {
-                bool isFromSource = videos[i].sourceGuid == sourceGuid || videos[i].encodedFromGuid == sourceGuid;
+                bool isFromSource = AssetDatabase.GetAssetPath(videos[i]) == sourcePath || videos[i].encodedFromGuid == sourceGuid;
                 if (isFromSource)
                     return videos[i];
             }
 
             return null;
-        }
-
-        /// <summary>
-        /// Makes a new frame video asset beside the video file at <paramref name="videoPath"/>, named &lt;Video&gt;_FrameVideo.asset,
-        /// with a number added when that name is taken. It keeps the video's own frame rate. Doesn't bake it.
-        /// </summary>
-        public static FrameVideo Create(string videoPath)
-        {
-            string parent = Path.GetDirectoryName(videoPath).Replace('\\', '/');
-            string assetPath = AssetDatabase.GenerateUniqueAssetPath($"{parent}/{Path.GetFileNameWithoutExtension(videoPath)}{AssetSuffix}");
-
-            FrameVideo video = ScriptableObject.CreateInstance<FrameVideo>();
-            video.sourceGuid = AssetDatabase.AssetPathToGUID(videoPath);
-            video.frameRate = 0;
-
-            AssetDatabase.CreateAsset(video, assetPath);
-            FrameVideoStreams.SyncStreamId(video);
-            return video;
         }
 
         /// <summary>
@@ -180,7 +153,7 @@ namespace Brian.FrameVideo
                 if (encoded != null)
                     onReady(encoded);
                 else
-                    FrameVideoEncodeWizard.Open(sourcePath, null, onReady);
+                    FrameVideoEncodeWizard.Open(sourcePath, onReady);
 
                 return;
             }

@@ -75,32 +75,6 @@ namespace Brian.FrameVideo
             return AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
         }
 
-        /// <summary>Returns the frame video of every video file <see cref="FrameVideoImporter"/> imports, ordered by asset path.</summary>
-        public static List<FrameVideo> FindAll()
-        {
-            string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
-            List<string> paths = new List<string>(guids.Length);
-
-            for (int i = 0; i < guids.Length; i++)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                if (FrameVideoImporter.IsImportedBy(path))
-                    paths.Add(path);
-            }
-
-            paths.Sort(string.CompareOrdinal);
-            List<FrameVideo> videos = new List<FrameVideo>(paths.Count);
-
-            for (int i = 0; i < paths.Count; i++)
-            {
-                FrameVideo video = AssetDatabase.LoadAssetAtPath<FrameVideo>(paths[i]);
-                if (video != null)
-                    videos.Add(video);
-            }
-
-            return videos;
-        }
-
         /// <summary>
         /// Asks the user whether to bake every frame video that isn't baked, naming them, and bakes them on yes.
         /// Asks nothing when every frame video is baked, when ffmpeg is missing, or in batch mode. Call it once ffmpeg is installed or its path changes.
@@ -113,7 +87,7 @@ namespace Brian.FrameVideo
             if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
                 return;
 
-            List<FrameVideo> unbaked = FindAll().FindAll(video => !video.isBaked);
+            List<FrameVideo> unbaked = FrameVideoSources.FindAll().FindAll(video => !video.isBaked);
             if (unbaked.Count == 0)
                 return;
 
@@ -148,7 +122,7 @@ namespace Brian.FrameVideo
             if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
                 return;
 
-            List<FrameVideo> videos = FindAll();
+            List<FrameVideo> videos = FrameVideoSources.FindAll();
 
             for (int i = 0; i < videos.Count; i++)
             {

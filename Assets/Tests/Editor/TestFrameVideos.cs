@@ -42,7 +42,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Bakes <paramref name="frames"/>, RGBA32 pixels with the bottom row first, at 10 fps into a stream file at <paramref name="streamPath"/>,
+        /// Bakes <paramref name="frames"/>, RGBA32 pixels with the bottom row first, at 10 fps into a new stream file at <paramref name="streamPath"/>,
         /// and writes the bake result into <paramref name="video"/>.
         /// </summary>
         public static FrameVideoBakeResult Bake(FrameVideo video, IReadOnlyList<byte[]> frames, int width, int height, bool hasAlpha, string streamPath)
@@ -68,7 +68,7 @@ namespace Brian.FrameVideo.Tests
                 return buffer.Length;
             }
 
-            return FrameVideoBaker.BakeFrames(video, settings, ReadFrame, "test-source-hash", "", streamPath, video.name, frames.Count);
+            return FrameVideoBaker.BakeFrames(video, settings, ReadFrame, streamPath, video.name, frames.Count);
         }
 
         /// <summary>Returns <paramref name="pixels"/> as RGBA32 bytes, in the same order.</summary>

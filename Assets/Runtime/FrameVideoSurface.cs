@@ -49,8 +49,7 @@ namespace Brian.FrameVideo
         FrameVideoReader reader;
         Texture2D texture;
         FrameVideo shownVideo;
-        string shownBakeHash;
-        int shownStreamRevision;
+        string shownStreamPath;
         int shownFrame = -1;
         Rect shownContentUv;
 
@@ -71,10 +70,10 @@ namespace Brian.FrameVideo
         /// <summary>Goes up on every state change and seek, so code that raises several events can tell that a handler changed playback, and stop.</summary>
         int playbackVersion;
 
-        /// <summary>True once <see cref="OnError"/> reported a failure of <see cref="errorVideo"/>'s bake, until a frame shows again.</summary>
+        /// <summary>True once <see cref="OnError"/> reported a failure to read <see cref="errorVideo"/>'s stream file, until a frame shows again.</summary>
         bool isErrorReported;
         FrameVideo errorVideo;
-        string errorBakeHash;
+        string errorStreamPath;
 
         /// <summary>The video the clock started for. Another video restarts the clock from its own start.</summary>
         FrameVideo clockVideo;
@@ -884,8 +883,9 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            bool isShown = frameVideo == shownVideo && frame == shownFrame && frameVideo.bakeHash == shownBakeHash
-                           && frameVideo.streamRevision == shownStreamRevision;
+            // A new import of the video writes its new frames to a new stream file, so a changed path means the shown frame is out of date.
+            string streamPath = frameVideo.streamPath;
+            bool isShown = frameVideo == shownVideo && frame == shownFrame && streamPath == shownStreamPath;
             bool isReadLate = false;
 
             if (!isShown)
@@ -912,8 +912,7 @@ namespace Brian.FrameVideo
 
                 shownVideo = frameVideo;
                 shownFrame = frame;
-                shownBakeHash = frameVideo.bakeHash;
-                shownStreamRevision = frameVideo.streamRevision;
+                shownStreamPath = streamPath;
                 shownContentUv = new Rect(0, 0, FrameVideoPadding.ContentUvSize(header.contentWidth, header.width), FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
             }
 
@@ -939,17 +938,18 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Raises <see cref="OnError"/> for a frame of <paramref name="frameVideo"/> that couldn't be read,
-        /// once until a frame shows again or the video or its bake changes.
+        /// once until a frame shows again or the video or its stream file changes.
         /// </summary>
         void ReportError(FrameVideo frameVideo, int frame)
         {
-            bool isReported = isErrorReported && errorVideo == frameVideo && errorBakeHash == frameVideo.bakeHash;
+            string streamPath = frameVideo.streamPath;
+            bool isReported = isErrorReported && errorVideo == frameVideo && errorStreamPath == streamPath;
             if (isReported || !isInPlayMode)
                 return;
 
             isErrorReported = true;
             errorVideo = frameVideo;
-            errorBakeHash = frameVideo.bakeHash;
+            errorStreamPath = streamPath;
             unreportedError = reader.lastError ?? $"Frame video '{frameVideo.name}' can't read frame {frame}.";
         }
 
@@ -1148,7 +1148,7 @@ namespace Brian.FrameVideo
             RestoreRenderer();
 
             shownVideo = null;
-            shownBakeHash = null;
+            shownStreamPath = null;
             shownFrame = -1;
             shownFrameSequence++;
         }
@@ -1161,7 +1161,7 @@ namespace Brian.FrameVideo
             // A new reader reports a failure that still stands, so OnError can fire for it again.
             isErrorReported = false;
             errorVideo = null;
-            errorBakeHash = null;
+            errorStreamPath = null;
 
             if (reader != null)
             {

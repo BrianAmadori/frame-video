@@ -13,12 +13,11 @@ namespace Brian.FrameVideo
     /// where <see cref="FrameVideo.streamPath"/> looks in a build.
     /// </summary>
     /// <remarks>
-    /// First, the step bakes every frame video whose latest bake has no stream file on this machine yet, as on a fresh build machine.
-    /// The streams are then copied, named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
+    /// The build never bakes: each video file's import already baked its frame video. The step copies each import's stream file,
+    /// named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
     /// Nothing is written into the project's Assets folder, so a failed build leaves nothing to clean up there.
-    /// A frame video that can't ship, such as an unbaked one or one whose bake failed with no stream to fall back on, stops the build
+    /// A frame video that can't ship, such as an unbaked one or one whose import has no stream file, stops the build
     /// through <see cref="FrameVideoBuildStepCheck"/>, which runs at the build's start, after this step.
-    /// A stream an older version of the package baked, with no bake record, still ships with a warning when its bake fails here.
     /// </remarks>
     class FrameVideoBuildStep : BuildPlayerProcessor
     {
@@ -40,47 +39,8 @@ namespace Brian.FrameVideo
 
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
         {
-            List<FrameVideo> assetVideos = FrameVideoSources.FindAll();
-            BakeMissingStreams(assetVideos);
-
-            // A video file's own frame video bakes in its import, so the build only checks and ships it.
-            List<FrameVideo> videos = FrameVideoImports.FindAll();
-            videos.AddRange(assetVideos);
-
-            Prepare(videos, buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
+            Prepare(FrameVideoSources.FindAll(), buildPlayerContext.BuildPlayerOptions.target, Path.GetFullPath(StagingFolder),
                 staging => buildPlayerContext.AddAdditionalPathToStreamingAssets(staging, FrameVideoBuildPath.Folder));
-        }
-
-        /// <summary>
-        /// Syncs each stream ID, then bakes every frame video among <paramref name="videos"/> that has no stream file of its latest bake on this machine.
-        /// A bake that fails or is canceled leaves the stream missing, which <see cref="Check"/> then judges.
-        /// </summary>
-        internal static void BakeMissingStreams(IReadOnlyList<FrameVideo> videos)
-        {
-            foreach (FrameVideo video in videos)
-            {
-                try
-                {
-                    FrameVideoStreams.SyncStreamId(video);
-                    FrameVideoStreams.MoveStreamFromBesideAsset(video);
-
-                    if (FrameVideoStreams.BakesFromImageFolder(video))
-                    {
-                        FrameVideoStreams.AdoptUnrecordedStream(video);
-                        continue;
-                    }
-
-                    if (!FrameVideoStreams.IsMissingHere(video))
-                        continue;
-
-                    FrameVideoStreams.BakeMissing(video);
-                }
-                catch (Exception exception)
-                {
-                    // One frame video that can't bake leaves its stream missing, which Check reports. The others still bake.
-                    UnityEngine.Debug.LogException(exception, video);
-                }
-            }
         }
 
         /// <summary>
@@ -190,40 +150,22 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns why <paramref name="video"/>'s stream file can't ship: it is missing, unreadable, or doesn't match the asset's bake result.
+        /// Returns why <paramref name="video"/>'s stream file can't ship: it is missing, unreadable, or doesn't match the frame video's bake result.
         /// Returns null when it can.
         /// </summary>
         internal static string StreamProblemOf(FrameVideo video)
         {
-            bool isImported = FrameVideoImporter.IsImportedBy(AssetDatabase.GetAssetPath(video));
-            if (isImported)
-            {
-                if (FrameVideoArtifacts.StreamPathOf(video.streamId) == null)
-                    return "its import has no stream file. Click Bake in its inspector.";
-            }
-            else if (FrameVideoStreams.IsMissingHere(video))
-            {
-                if (FrameVideoStreams.BakesFromImageFolder(video))
-                    return "this machine has no stream file of its latest bake, and its source is an image folder, which can't bake. Encode Images to Video in its inspector.";
-
-                // A stream an older version of the package baked ships, as it did then, when this machine can't bake it again.
-                // Nothing records it, so the next bake that succeeds replaces it.
-                if (!FrameVideoStreams.IsOlderStreamOfSameSize(video))
-                    return "this machine has no stream file of its latest bake, and baking it failed. The console says why.";
-
-                UnityEngine.Debug.LogWarning($"Frame video '{video.name}' ships the stream an older version of the package baked, because this machine couldn't bake it again. "
-                                             + "It may hold an older bake of the same size. Bake it once this machine can.", video);
-                return null;
-            }
-
             string path = video.streamPath;
+            bool hasStream = path != null && File.Exists(path);
+            if (!hasStream)
+                return "its import has no stream file. Click Bake in its inspector.";
 
             try
             {
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (!FrameVideoStreams.MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
-                        return "its stream file doesn't match the bake result on the asset. Bake it again.";
+                    if (!MatchesBakeResult(video, FrameVideoStreamFormat.ReadHeader(stream)))
+                        return "its stream file doesn't match the bake result on the frame video. Bake it again.";
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
@@ -232,6 +174,14 @@ namespace Brian.FrameVideo
             }
 
             return null;
+        }
+
+        /// <summary>True when a stream's <paramref name="header"/> holds the frame size, frame count, frame rate and format <paramref name="video"/>'s bake result names.</summary>
+        static bool MatchesBakeResult(FrameVideo video, FrameVideoStreamHeader header)
+        {
+            return header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
+                   && header.contentWidth == video.contentWidth && header.contentHeight == video.contentHeight
+                   && header.framesPerSecond == video.framesPerSecond && header.textureFormat == (int)video.textureFormat;
         }
 
         /// <summary>
@@ -283,7 +233,7 @@ namespace Brian.FrameVideo
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            FrameVideoBuildStep.StopOnProblems(report.summary.platform, () => FrameVideoImports.FindAll().Count > 0 || FrameVideoSources.FindAll().Count > 0);
+            FrameVideoBuildStep.StopOnProblems(report.summary.platform, () => FrameVideoSources.FindAll().Count > 0);
         }
 
         public void OnPostprocessBuild(BuildReport report)
