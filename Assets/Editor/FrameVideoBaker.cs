@@ -41,11 +41,8 @@ namespace Brian.FrameVideo
         /// <summary>The width and height of a chunk in blocks: 2048x2048 pixels, 262,144 blocks.</summary>
         const int ChunkBlocks = 512;
 
-        /// <summary>The chunks the compressor may work on at once, while the producer packs the next.</summary>
-        const int MaxChunksInFlight = 2;
-
-        /// <summary>The chunk buffers that exist at most: the ones in flight, the one being packed, and one spare.</summary>
-        const int MaxChunkBuffers = MaxChunksInFlight + 2;
+        /// <summary>The chunk buffers that exist at most: the one being packed, and two that wait for the main thread to compress them.</summary>
+        const int MaxChunkBuffers = 3;
 
         const int MaxCachedSourceHashes = 32;
 
@@ -107,18 +104,11 @@ namespace Brian.FrameVideo
                 return FrameVideoBakeResult.Failed;
             }
 
-            // A bake the user asked for offers bc7enc_rdo's install. Without it, the bake uses Unity's compressor.
-            string bc7encPath;
-            if (offersFfmpegInstall)
-                bc7encPath = FrameVideoBc7enc.FindOrOfferInstall();
-            else
-                bc7encPath = FrameVideoBc7enc.TryFind();
-
             FrameVideoStreams.SyncStreamId(video);
             string streamPath = video.streamPath;
             Directory.CreateDirectory(Path.GetDirectoryName(streamPath));
 
-            FrameVideoBakeResult result = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), streamPath, bc7encPath);
+            FrameVideoBakeResult result = BakeVideoFile(video, ffmpegPath, ffprobePath, FrameVideoSources.PhysicalPath(sourcePath), streamPath);
             if (result != FrameVideoBakeResult.Baked)
                 return result;
 
@@ -155,9 +145,8 @@ namespace Brian.FrameVideo
         /// <param name="ffprobePath">The ffprobe executable.</param>
         /// <param name="videoPath">The video file to bake.</param>
         /// <param name="streamPath">The stream file to write.</param>
-        /// <param name="bc7encPath">The bc7enc_rdo executable that compresses the frames, or null to use Unity's compressor.</param>
         /// <param name="decodesInBackground">True to decode on a background thread while compressing. False is for comparing the two in tests.</param>
-        public static FrameVideoBakeResult BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath, string bc7encPath = null, bool decodesInBackground = true)
+        public static FrameVideoBakeResult BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath, bool decodesInBackground = true)
         {
             string videoName = Path.GetFileName(videoPath);
 
@@ -190,50 +179,34 @@ namespace Brian.FrameVideo
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
                 string decodeArguments = FfmpegArguments.Decode(videoPath, frameRate, contentWidth, contentHeight, probe.decoder, rules);
 
-                FrameVideoBakeResult BakeWith(string compressorPath)
+                using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
                 {
-                    using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, decodeArguments))
+                    int ReadFrame(byte[] buffer, Func<bool> isCanceled)
                     {
-                        int ReadFrame(byte[] buffer, Func<bool> isCanceled)
-                        {
-                            int read = ffmpeg.ReadFully(buffer, isCanceled);
-                            bool hasEnded = read >= 0 && read < buffer.Length;
-                            if (!hasEnded)
-                                return read;
+                        int read = ffmpeg.ReadFully(buffer, isCanceled);
+                        bool hasEnded = read >= 0 && read < buffer.Length;
+                        if (!hasEnded)
+                            return read;
 
-                            // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
-                            ffmpeg.CheckExitCode();
-                            if (read > 0)
-                                throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
+                        // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
+                        ffmpeg.CheckExitCode();
+                        if (read > 0)
+                            throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
 
-                            return 0;
-                        }
-
-                        FrameSettings settings = new FrameSettings
-                        {
-                            contentWidth = contentWidth,
-                            contentHeight = contentHeight,
-                            framesPerSecond = framesPerSecond,
-                            hasAlpha = hasAlpha,
-                            blackThreshold = video.blackThreshold,
-                            bc7encPath = compressorPath,
-                            decodesInBackground = decodesInBackground,
-                        };
-
-                        return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
+                        return 0;
                     }
-                }
 
-                try
-                {
-                    return BakeWith(bc7encPath);
-                }
-                catch (Bc7encFailedException exception)
-                {
-                    FrameVideoBc7enc.ReportFailure(bc7encPath);
-                    Debug.LogWarning($"Frame video '{video.name}': bc7enc_rdo failed, so the bake starts again with Unity's compressor, "
-                                     + $"as every bake does until the editor restarts or its path changes in Preferences > Frame Video. {exception.Message}", video);
-                    return BakeWith(null);
+                    FrameSettings settings = new FrameSettings
+                    {
+                        contentWidth = contentWidth,
+                        contentHeight = contentHeight,
+                        framesPerSecond = framesPerSecond,
+                        hasAlpha = hasAlpha,
+                        blackThreshold = video.blackThreshold,
+                        decodesInBackground = decodesInBackground,
+                    };
+
+                    return BakeFrames(video, settings, ReadFrame, sourceHash, streamPath, videoName, expectedFrameCount);
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
@@ -264,9 +237,6 @@ namespace Brian.FrameVideo
 
             /// <summary>The brightest channel value an opaque frame's empty blocks may hold.</summary>
             public int blackThreshold;
-
-            /// <summary>The bc7enc_rdo executable that compresses the chunks, or null to compress them with Unity's compressor.</summary>
-            public string bc7encPath;
 
             /// <summary>
             /// True to read and pack frames on a background thread while the main thread compresses and writes.
@@ -320,119 +290,88 @@ namespace Brian.FrameVideo
             {
                 using (FrameProducer producer = new FrameProducer(settings, header, readFrame))
                 {
-                    using (FrameVideoChunkCompressor compressor = FrameVideoChunkCompressor.Create(settings.bc7encPath, textureFormat, blockSize))
+                    using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        using (FileStream file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
                         {
-                            using (FileStream frameData = new FileStream(frameDataPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                            FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, header);
+                            FrameVideoBlockSlicer slicer = new FrameVideoBlockSlicer(blockSize);
+
+                            void WriteReadyFrames()
                             {
-                                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, frameData, header);
-                                FrameVideoBlockSlicer slicer = new FrameVideoBlockSlicer(blockSize);
-
-                                bool IsCanceled()
-                                {
-                                    int frame = producer.framesProduced;
-                                    return EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, frame, expectedFrameCount), FrameProgress(frame, expectedFrameCount));
-                                }
-
-                                void WriteReadyFrames()
-                                {
-                                    writeTime.Start();
-                                    while (slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset))
-                                    {
-                                        writer.WriteFrame(storedBlocks, blockData, offset);
-                                    }
-
-                                    writeTime.Stop();
-                                }
-
-                                // Returns false when the user canceled while the compressor worked.
-                                bool TakeCompressedChunk()
-                                {
-                                    compressTime.Start();
-                                    byte[] blocks = compressor.TakeNext(IsCanceled);
-                                    compressTime.Stop();
-
-                                    if (blocks == null)
-                                        return false;
-
-                                    slicer.AddCompressedChunk(blocks, 0, blocks.Length / blockSize);
-                                    WriteReadyFrames();
-                                    return true;
-                                }
-
-                                if (settings.decodesInBackground)
-                                    producer.StartThread();
-
-                                bool hasEnded = false;
-                                while (!hasEnded)
-                                {
-                                    if (IsCanceled())
-                                        return FrameVideoBakeResult.Canceled;
-
-                                    FrameProducer.Item item = producer.TakeNext();
-                                    if (item == null)
-                                        continue;
-
-                                    switch (item.kind)
-                                    {
-                                        case FrameProducer.ItemKind.Frame:
-                                            slicer.AddFrame(item.storedBlocks, item.blockCount);
-                                            WriteReadyFrames();
-                                            break;
-
-                                        case FrameProducer.ItemKind.Chunk:
-                                            compressTime.Start();
-                                            compressor.Submit(item.chunk, producer.RecycleBuffer);
-                                            compressTime.Stop();
-
-                                            while (compressor.inFlight > MaxChunksInFlight)
-                                            {
-                                                if (!TakeCompressedChunk())
-                                                    return FrameVideoBakeResult.Canceled;
-                                            }
-
-                                            break;
-
-                                        case FrameProducer.ItemKind.End:
-                                            hasEnded = true;
-                                            break;
-
-                                        case FrameProducer.ItemKind.Canceled:
-                                            return FrameVideoBakeResult.Canceled;
-
-                                        case FrameProducer.ItemKind.Failed:
-                                            ExceptionDispatchInfo.Capture(item.exception).Throw();
-                                            break;
-                                    }
-                                }
-
-                                while (compressor.inFlight > 0)
-                                {
-                                    if (!TakeCompressedChunk())
-                                        return FrameVideoBakeResult.Canceled;
-                                }
-
-                                if (slicer.pendingFrameCount > 0)
-                                    throw new InvalidDataException($"{slicer.pendingFrameCount} frames of {sourceName} didn't get all their compressed blocks back.");
-
-                                if (writer.framesWritten == 0)
-                                    throw new InvalidDataException($"{sourceName} gave no frames.");
-
                                 writeTime.Start();
-                                writer.Finish();
+                                while (slicer.TryTakeFrame(out bool[] storedBlocks, out byte[] blockData, out int offset))
+                                {
+                                    writer.WriteFrame(storedBlocks, blockData, offset);
+                                }
+
                                 writeTime.Stop();
-
-                                string readThread = "";
-                                if (settings.decodesInBackground)
-                                    readThread = " on a background thread";
-
-                                int frameCount = writer.framesWritten;
-                                double seconds = total.Elapsed.TotalSeconds;
-                                Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame, with {compressor.name}. "
-                                          + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{readThread}, "
-                                          + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s, write {writeTime.Elapsed.TotalSeconds:0.0} s.", video);
                             }
+
+                            if (settings.decodesInBackground)
+                                producer.StartThread();
+
+                            bool hasEnded = false;
+                            while (!hasEnded)
+                            {
+                                int framesProduced = producer.framesProduced;
+                                bool isCanceled = EditorUtility.DisplayCancelableProgressBar(ProgressTitle, FrameProgressInfo(sourceName, framesProduced, expectedFrameCount), FrameProgress(framesProduced, expectedFrameCount));
+                                if (isCanceled)
+                                    return FrameVideoBakeResult.Canceled;
+
+                                FrameProducer.Item item = producer.TakeNext();
+                                if (item == null)
+                                    continue;
+
+                                switch (item.kind)
+                                {
+                                    case FrameProducer.ItemKind.Frame:
+                                        slicer.AddFrame(item.storedBlocks, item.blockCount);
+                                        WriteReadyFrames();
+                                        break;
+
+                                    case FrameProducer.ItemKind.Chunk:
+                                        compressTime.Start();
+                                        byte[] blocks = FrameVideoChunkCompressor.Compress(item.chunk, textureFormat, blockSize);
+                                        compressTime.Stop();
+
+                                        producer.RecycleBuffer(item.chunk.pixels);
+                                        slicer.AddCompressedChunk(blocks, 0, item.chunk.blockCount);
+                                        WriteReadyFrames();
+                                        break;
+
+                                    case FrameProducer.ItemKind.End:
+                                        hasEnded = true;
+                                        break;
+
+                                    case FrameProducer.ItemKind.Canceled:
+                                        return FrameVideoBakeResult.Canceled;
+
+                                    case FrameProducer.ItemKind.Failed:
+                                        ExceptionDispatchInfo.Capture(item.exception).Throw();
+                                        break;
+                                }
+                            }
+
+                            if (slicer.pendingFrameCount > 0)
+                                throw new InvalidDataException($"{slicer.pendingFrameCount} frames of {sourceName} didn't get all their compressed blocks back.");
+
+                            if (writer.framesWritten == 0)
+                                throw new InvalidDataException($"{sourceName} gave no frames.");
+
+                            writeTime.Start();
+                            writer.Finish();
+                            writeTime.Stop();
+
+                            string readThread = "";
+                            if (settings.decodesInBackground)
+                                readThread = " on a background thread";
+
+                            int frameCount = writer.framesWritten;
+                            double seconds = total.Elapsed.TotalSeconds;
+                            Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
+                                      + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{readThread}, "
+                                      + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s, write {writeTime.Elapsed.TotalSeconds:0.0} s.", video);
                         }
                     }
                 }
@@ -729,7 +668,7 @@ namespace Brian.FrameVideo
                 return null;
             }
 
-            /// <summary>Gives back a chunk's pixel buffer once its compressor no longer reads it. Safe from any thread.</summary>
+            /// <summary>Gives back a chunk's pixel buffer once the chunk is compressed. Safe from any thread.</summary>
             public void RecycleBuffer(byte[] buffer)
             {
                 freeBuffers.Add(buffer);
@@ -809,7 +748,7 @@ namespace Brian.FrameVideo
 
             /// <summary>
             /// Returns a free chunk buffer. Makes a new one while fewer than <see cref="MaxChunkBuffers"/> exist,
-            /// then waits for the compressor to give one back, which holds a background producer to a few chunks ahead.
+            /// then waits for the main thread to give one back, which holds a background producer to a few chunks ahead.
             /// </summary>
             byte[] TakeBuffer()
             {
