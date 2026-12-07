@@ -65,15 +65,6 @@ namespace Brian.FrameVideo
 
                 problems = Check(videos, target);
 
-                // A frame video asset file an older version of the package made has no stream any more, so a reference to it would show nothing.
-                List<string> oldAssetFiles = FrameVideoSources.FindOldAssetFiles();
-
-                for (int i = 0; i < oldAssetFiles.Count; i++)
-                {
-                    problems.Add($"{oldAssetFiles[i]} is a frame video asset file from an older version of Frame Video, which has no frames to ship. "
-                                 + "Set its video file's importer to Frame Video, point its references at that video file, then delete it.");
-                }
-
                 bool canStage = problems.Count == 0 && videos.Count > 0;
                 if (!canStage)
                     return;

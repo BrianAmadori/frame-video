@@ -209,31 +209,6 @@ namespace Brian.FrameVideo.Tests
             Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneLinux64, () => true));
         }
 
-        [Test]
-        public void Stop_AnOldFrameVideoAssetFile_StopsTheBuildAndNamesIt()
-        {
-            // An older version of the package made Old_FrameVideo.asset, which still reads as baked but has no stream any more.
-            const string AssetFolder = "Assets/FrameVideoBuildStepTests";
-            AssetDatabase.CreateFolder("Assets", "FrameVideoBuildStepTests");
-
-            try
-            {
-                FrameVideo old = ScriptableObject.CreateInstance<FrameVideo>();
-                old.frameCount = 3;
-                old.framesPerSecond = 10;
-                AssetDatabase.CreateAsset(old, AssetFolder + "/Old_FrameVideo.asset");
-
-                FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
-
-                BuildFailedException stop = Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
-                StringAssert.Contains(AssetFolder + "/Old_FrameVideo.asset", stop.Message);
-            }
-            finally
-            {
-                AssetDatabase.DeleteAsset(AssetFolder);
-            }
-        }
-
         static List<string> FileNames(string directory)
         {
             List<string> names = new List<string>();

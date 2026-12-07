@@ -117,26 +117,6 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the asset paths of every frame video asset file in the project, as an older version of the package made beside a video.
-        /// Such a file has no stream any more: the frame video is now its video file's own, once that file's importer is set to Frame Video.
-        /// </summary>
-        public static List<string> FindOldAssetFiles()
-        {
-            string[] guids = AssetDatabase.FindAssets("t:" + nameof(FrameVideo));
-            List<string> paths = new List<string>();
-
-            for (int i = 0; i < guids.Length; i++)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                if (!FrameVideoImporter.IsImportedBy(path))
-                    paths.Add(path);
-            }
-
-            paths.Sort(string.CompareOrdinal);
-            return paths;
-        }
-
-        /// <summary>
         /// Returns the first frame video, by asset path, encoded from the image folder at <paramref name="folderPath"/>, or null when there is none.
         /// </summary>
         public static FrameVideo FindEncodedFrom(string folderPath)
