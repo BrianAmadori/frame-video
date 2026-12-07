@@ -8,7 +8,7 @@ namespace Brian.FrameVideo
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
     /// It is the main object of a video file whose importer is set to Frame Video. The video's import bakes the frames into a stream file
     /// among Unity's import results, so only the video file and its .meta go into version control.
-    /// Set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field or track.
+    /// Set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field.
     /// A folder of images is first encoded into a video file beside it.
     /// </summary>
     public class FrameVideo : ScriptableObject

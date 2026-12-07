@@ -4,7 +4,7 @@
 
 A Unity package that plays videos baked into GPU-compressed frames. Any frame shows at once, with no prepare step, so a video scrubs exactly in Timeline and in the Animation window and starts on its first frame in a build.
 
-> **Status: early development, not usable yet.** The design is settled and the first pieces are in. Expect breaking changes until 1.0.
+> **Status: early development.** It plays videos in one game so far. Expect breaking changes until 1.0.
 
 ## Why
 
@@ -16,11 +16,13 @@ Frame Video sits between the two:
 - **Any frame shows at once.** Showing a frame is one small read and one texture upload, done synchronously.
 - **No decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware.
 
-## How it will work
+## How it works
 
 1. Drop a video file or a folder of PNG frames into the project.
-2. Set the video's importer to *Frame Video*: pick it in the importer dropdown at the top of the video's inspector, right-click the video and pick *Create > Frame Video*, or drop the video on a frame video field or a *Frame Video* track. The video's import then bakes it: ffmpeg decodes the video, and the frames are compressed. The video file's main object becomes a frame video instead of a VideoClip. A folder of images is first encoded into one video beside it (see below).
+2. Set the video's importer to *Frame Video*: pick it in the importer dropdown at the top of the video's inspector, right-click the video and pick *Create > Frame Video*, or drop the video on a frame video field. The video's import then bakes it: ffmpeg decodes the video, and the frames are compressed. The video file's main object becomes a frame video instead of a VideoClip. A folder of images is first encoded into one video beside it (see below).
 3. Add a *Frame Video Surface* to a UI object or a renderer and assign the video. It plays on its own, or from a keyed `time` in an Animator clip, or from a *Frame Video* track in Timeline.
+
+In a UI canvas, the surface draws through a *Frame Video Image*. Adding a surface to a UI object with no graphic adds the image too, and *GameObject > UI > Frame Video* makes an object with both. An object that already draws with another graphic, such as an `Image`, shows nothing, and the surface's inspector offers to replace that graphic.
 
 The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
 
@@ -119,7 +121,8 @@ The build stops, with a list, when a frame video can't ship:
 
 - it isn't baked;
 - it has no stream ID;
-- its import has no stream file, or the stream file can't be read or doesn't match the frame video's bake result.
+- its import has no stream file, or the stream file can't be read or doesn't match the frame video's bake result;
+- it is a frame video asset file that an older version of Frame Video made, which holds no frames. Set its video file's importer to *Frame Video*, point the references at the video file, then delete the asset file.
 
 Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
@@ -131,7 +134,7 @@ A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 bloc
 
 The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
 
-Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty. From those block counts, the frames should take about 5 MB on disk instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
+Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty, and its baked frames take 6.2 MB on disk instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
 
 ## Limits
 
