@@ -121,8 +121,7 @@ The build stops, with a list, when a frame video can't ship:
 
 - it isn't baked;
 - it has no stream ID;
-- its import has no stream file, or the stream file can't be read or doesn't match the frame video's bake result;
-- it is a frame video asset file that an older version of Frame Video made, which holds no frames. Set its video file's importer to *Frame Video*, point the references at the video file, then delete the asset file.
+- its import has no stream file, or the stream file can't be read or doesn't match the frame video's bake result.
 
 Android and WebGL builds stop when the project has frame videos: their StreamingAssets isn't a folder the reader can open.
 
