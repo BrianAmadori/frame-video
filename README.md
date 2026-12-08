@@ -106,7 +106,7 @@ Timeline doesn't take a dropped video file that still imports as a VideoClip, or
 
 - A clip's *Reverse* toggle plays its video backward, since Timeline allows no negative speed.
 - When clips overlap, the later one shows, with no crossfade.
-- Between clips and after the last one, the surface keeps the last frame a clip showed. The track never clears it while the director's graph lives. A clip whose frame video isn't baked does nothing.
+- The frame a track shows depends only on the timeline time, so scrubbing back and forth gives the same frames. Before the track's first clip, the surface shows nothing. Between clips and after the last one, it shows the last frame of the latest clip that ended, as that clip showed it at its end, reversed or not. A clip whose extrapolation (Hold, Loop and so on) covers the time shows its own frame instead. A clip whose frame video isn't baked does nothing, as if it weren't there.
 - While a timeline drives the surface, the surface doesn't play or show its own video, before the first clip included. When the director stops or the track is bound to another surface, the surface goes back to its own video.
 
 ## Renderers

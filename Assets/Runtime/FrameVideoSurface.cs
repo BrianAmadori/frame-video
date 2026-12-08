@@ -363,7 +363,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Notes that a Timeline track in <paramref name="graph"/> drives the surface. Until the track lets go with
         /// <see cref="RemoveDriver"/>, or the graph is destroyed, the surface stops playing by itself and stops showing its own
-        /// <see cref="video"/> and <see cref="time"/>, so a gap between clips keeps the last frame a clip showed.
+        /// <see cref="video"/> and <see cref="time"/>, so only the track picks the frame, between clips and before the first one too.
         /// A frame of the surface's own video that shows when the track takes over is cleared, so it can't stay frozen
         /// before the track's first clip. In play mode the director evaluates before rendering, so it never flashes.
         /// </summary>

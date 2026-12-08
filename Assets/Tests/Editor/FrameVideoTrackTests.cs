@@ -134,8 +134,9 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Track_BetweenClips_KeepsTheLastFrameShown()
+        public void Track_BetweenClips_ShowsTheEarlierClipsLastFrame()
         {
+            // Frame 5 showed last, but the clip ended on frame 9, and that is what the gap shows.
             AddClip(tenFrames, 0, 1);
             AddClip(twentyFrames, 3, 2);
 
@@ -143,7 +144,91 @@ namespace Brian.FrameVideo.Tests
             EvaluateAt(2);
 
             Assert.AreSame(tenFrames, surface.showingVideo);
-            Assert.AreEqual(5, surface.showingFrame);
+            Assert.AreEqual(9, surface.showingFrame);
+        }
+
+        [Test]
+        public void Track_ScrubbedBackAndForth_ShowsTheFrameOfEachTimeOnly()
+        {
+            // 10 fps, so a clip time's tenths digit is its frame. Ten plays 1 to 2, Twenty plays 3 to 5.
+            AddClip(tenFrames, 1, 1);
+            AddClip(twentyFrames, 3, 2);
+
+            // Inside the later clip: clip time 1.25, frame 12.
+            EvaluateAt(4.25);
+            Assert.AreSame(twentyFrames, surface.showingVideo);
+            Assert.AreEqual(12, surface.showingFrame);
+
+            // Before the first clip, nothing, rather than the frame the later clip left.
+            EvaluateAt(0.5);
+            Assert.IsNull(surface.showingVideo);
+
+            // Between the clips, the earlier clip's last frame, not the later clip's frame 12.
+            EvaluateAt(4.25);
+            EvaluateAt(2.5);
+            Assert.AreSame(tenFrames, surface.showingVideo);
+            Assert.AreEqual(9, surface.showingFrame);
+
+            // After the last clip, its last frame.
+            EvaluateAt(6);
+            Assert.AreSame(twentyFrames, surface.showingVideo);
+            Assert.AreEqual(19, surface.showingFrame);
+
+            // And back before the first clip, nothing again.
+            EvaluateAt(0.5);
+            Assert.IsNull(surface.showingVideo);
+        }
+
+        [Test]
+        public void Track_AfterAReversedClip_ShowsTheFrameItEndedOn()
+        {
+            // The 1 s video reversed ends on frame 0, which shows after the clip whatever frame showed before.
+            TimelineClip clip = AddClip(tenFrames, 0, 1);
+            ((FrameVideoClip)clip.asset).reverse = true;
+
+            EvaluateAt(0.25);
+            EvaluateAt(1.5);
+
+            Assert.AreSame(tenFrames, surface.showingVideo);
+            Assert.AreEqual(0, surface.showingFrame);
+        }
+
+        [Test]
+        public void Track_AfterAClipThatEndsMidVideo_ShowsTheClipsLastFrame()
+        {
+            // Trimmed to 0.5 s, the clip's last frame is 4: frame 5 would start at its end, so it never shows.
+            AddClip(tenFrames, 0, 0.5);
+
+            EvaluateAt(1);
+
+            Assert.AreSame(tenFrames, surface.showingVideo);
+            Assert.AreEqual(4, surface.showingFrame);
+        }
+
+        [Test]
+        public void Track_AfterAClipWithClipInAndSpeed_ShowsTheFrameItEndedOn()
+        {
+            // Clip-in 0.2 and speed 0.5 over 1 s: the clip ends at clip time 0.2 + 1 x 0.5 = 0.7, so its last frame is 6.
+            TimelineClip clip = AddClip(tenFrames, 0, 1);
+            clip.clipIn = 0.2;
+            clip.timeScale = 0.5;
+
+            EvaluateAt(1.5);
+
+            Assert.AreSame(tenFrames, surface.showingVideo);
+            Assert.AreEqual(6, surface.showingFrame);
+        }
+
+        [Test]
+        public void Track_AfterALoopClip_ShowsItsLastFrameRatherThanWrapping()
+        {
+            // The clip ends at clip time 1, which a Loop video wraps to frame 0, but the clip last showed frame 9.
+            tenFrames.wrap = FrameVideoWrap.Loop;
+            AddClip(tenFrames, 0, 1);
+
+            EvaluateAt(1.5);
+
+            Assert.AreEqual(9, surface.showingFrame);
         }
 
         [Test]
@@ -240,7 +325,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Track_UnbakedClipAfterABakedOne_KeepsTheLastBakedFrame()
+        public void Track_UnbakedClipAfterABakedOne_ShowsTheBakedClipsLastFrame()
         {
             FrameVideo unbaked = ScriptableObject.CreateInstance<FrameVideo>();
 
@@ -249,11 +334,12 @@ namespace Brian.FrameVideo.Tests
                 AddClip(tenFrames, 0, 1);
                 AddClip(unbaked, 1, 1);
 
+                // The unbaked clip is as if it weren't there, so its span is a gap after the baked clip, which ended on frame 9.
                 EvaluateAt(0.55);
                 EvaluateAt(1.5);
 
                 Assert.AreSame(tenFrames, surface.showingVideo);
-                Assert.AreEqual(5, surface.showingFrame);
+                Assert.AreEqual(9, surface.showingFrame);
             }
             finally
             {
@@ -290,14 +376,14 @@ namespace Brian.FrameVideo.Tests
                 AddClip(tenFrames, 0, 1);
                 EvaluateAt(0.55);
                 EvaluateAt(2);
-                Assert.AreEqual("Ten", BlockAt(meshRenderer, 0).GetTexture("_MainTex").name, "the track holds frame 5 on slot 0");
+                Assert.AreEqual("Ten", BlockAt(meshRenderer, 0).GetTexture("_MainTex").name, "after the clip, the track shows its last frame, 9, on slot 0");
 
                 surface.materialIndex = 1;
                 InvokeLateUpdate(surface);
 
-                Assert.AreEqual(5, surface.showingFrame);
+                Assert.AreEqual(9, surface.showingFrame);
                 Assert.IsTrue(BlockAt(meshRenderer, 0).isEmpty, "slot 0 had no block, so it has none again");
-                Assert.AreEqual("Ten", BlockAt(meshRenderer, 1).GetTexture("_MainTex").name, "slot 1 shows the held frame");
+                Assert.AreEqual("Ten", BlockAt(meshRenderer, 1).GetTexture("_MainTex").name, "slot 1 shows the clip's last frame");
             }
             finally
             {

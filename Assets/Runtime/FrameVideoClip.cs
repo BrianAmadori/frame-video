@@ -57,10 +57,19 @@ namespace Brian.FrameVideo
         /// <summary>The video time shown at the clip's local time <paramref name="clipTime"/>: the same time, or counted back from the video's end.</summary>
         public double VideoTimeAt(double clipTime)
         {
-            if (!reverse)
+            return VideoTimeAt(video, reverse, clipTime);
+        }
+
+        /// <summary>
+        /// The video time a clip of <paramref name="clipVideo"/> shows at its local time <paramref name="clipTime"/>:
+        /// the same time, or counted back from the video's end when <paramref name="isReversed"/>.
+        /// </summary>
+        public static double VideoTimeAt(FrameVideo clipVideo, bool isReversed, double clipTime)
+        {
+            if (!isReversed)
                 return clipTime;
 
-            return FrameVideoTiming.Reverse(clipTime, video.framesPerSecond, video.frameCount);
+            return FrameVideoTiming.Reverse(clipTime, clipVideo.framesPerSecond, clipVideo.frameCount);
         }
     }
 }

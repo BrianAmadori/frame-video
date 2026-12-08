@@ -7,6 +7,8 @@ namespace Brian.FrameVideo
     /// </summary>
     public static class FrameVideoTiming
     {
+        /// <summary>The share of a frame within which a time counts as on a frame boundary.</summary>
+        const double BoundaryMargin = 1e-6;
         /// <summary>
         /// Returns the index of the frame shown at <paramref name="time"/> seconds into the video.
         /// A frame shows from its own start time until the next frame's start time.
@@ -54,5 +56,24 @@ namespace Brian.FrameVideo
             long mirroredFrame = frameCount - 1 - forwardFrame;
             return (mirroredFrame + 0.5) / framesPerSecond;
         }
+
+        /// <summary>
+        /// Returns the middle of the last frame that starts before <paramref name="time"/>: the frame still showing
+        /// just before playback reaches <paramref name="time"/>, such as the last frame a Timeline clip showed before its end.
+        /// A time on a frame boundary gives the frame before the boundary, and a time inside a frame gives that frame.
+        /// Pass the result to <see cref="Reverse"/> or <see cref="FrameAt"/> as a playback time.
+        /// </summary>
+        /// <param name="time">The playback time in seconds that ends the frame.</param>
+        /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
+        public static double MiddleOfFrameBefore(double time, double framesPerSecond)
+        {
+            if (framesPerSecond <= 0)
+                throw new ArgumentOutOfRangeException(nameof(framesPerSecond), framesPerSecond, "A frame video needs a frame rate above 0.");
+
+            // The small margin keeps a time that falls on a boundary only by rounding, such as 15.35 s at 20 fps, on that boundary.
+            long frameAfter = (long)Math.Ceiling(time * framesPerSecond - BoundaryMargin);
+            return (frameAfter - 1 + 0.5) / framesPerSecond;
+        }
+
     }
 }
