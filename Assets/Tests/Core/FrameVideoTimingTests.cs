@@ -49,5 +49,20 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreEqual(expectedFrame, frame);
         }
+
+        [TestCase(1.0, 9)]
+        [TestCase(0.5, 4)]
+        [TestCase(0.55, 5)]
+        [TestCase(0.1, 0)]
+        [TestCase(15.35, 153)]
+        public void MiddleOfFrameBefore_GivesTheFrameShowingJustBeforeTheTime(double time, int expectedFrame)
+        {
+            // At 10 fps frame n shows from n / 10 to (n + 1) / 10. A time on a boundary gives the frame before it,
+            // a time inside a frame gives that frame, and 15.35 x 10 lands on a boundary only after rounding.
+            double middle = FrameVideoTiming.MiddleOfFrameBefore(time, 10);
+
+            Assert.AreEqual(expectedFrame, FrameVideoTiming.FrameAt(middle, 10, 1000, FrameVideoWrap.Hold));
+            Assert.AreEqual((expectedFrame + 0.5) / 10, middle, 1e-9);
+        }
     }
 }
