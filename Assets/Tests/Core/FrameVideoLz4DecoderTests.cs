@@ -74,6 +74,20 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Decode_ShortSequenceWithAMatchAtOffset10_CopiesTheBytesFromThatFar()
+        {
+            // As the far-match test, but the short sequence's 6-byte match is at offset 10, under 16, so the short path copies it in 8-byte moves.
+            // Its match starts at position 30 and copies from position 20: 00 01 02 03 from the first match, then B0 B1 from the middle literals.
+            byte[] first = Counting(20);
+            byte[] middle = { 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5 };
+            byte[] last = Counting(20, 0x60);
+            byte[] block = Concat(new byte[] { 0xF0, 0x05 }, first, new byte[] { 0x14, 0x00, 0x62 }, middle, new byte[] { 0x0A, 0x00, 0xF0, 0x05 }, last);
+            byte[] expected = Concat(first, new byte[] { 0x00, 0x01, 0x02, 0x03 }, middle, new byte[] { 0x00, 0x01, 0x02, 0x03, 0xB0, 0xB1 }, last);
+
+            AssertDecodes(block, expected);
+        }
+
+        [Test]
         public void Decode_TruncatedBlock_Fails()
         {
             // The last token asks for 5 literals, and only 4 remain.

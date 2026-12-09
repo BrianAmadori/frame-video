@@ -34,6 +34,14 @@ namespace Brian.FrameVideo
             public ulong high;
         }
 
+        /// <summary>32 bytes, copied as one move where the CPU target has 32-byte registers, else as two 16-byte moves.</summary>
+        [StructLayout(LayoutKind.Sequential, Size = 32)]
+        struct Bytes32
+        {
+            public Bytes16 low;
+            public Bytes16 high;
+        }
+
         /// <summary>
         /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block into <paramref name="destination"/>, copying exactly.
         /// Returns the bytes written, or -1 when the block is malformed or doesn't fit <paramref name="destinationLength"/>.
@@ -79,16 +87,25 @@ namespace Brian.FrameVideo
                     input += literalLength;
                     output += literalLength;
 
-                    // A match at offset 16 or more copies its up to 18 bytes in a 16-byte and an 8-byte move. The 8-byte move reads
-                    // bytes the 16-byte move just wrote, which holds because the offset is at least 16.
+                    // A match at offset 8 or more copies its up to 18 bytes in 24 bytes of moves, as liblz4's shortcut does. Each move
+                    // reads bytes at least 8 back, which the moves before it already wrote, so a match that overlaps itself stays correct.
                     int shortOffset = input[0] | (input[1] << 8);
                     int shortLength = matchNibble + MinMatch;
-                    bool isShortMatch = shortOffset >= 16 && shortOffset <= output - destination && shortLength <= outputEnd - output;
+                    bool isShortMatch = shortOffset >= 8 && shortOffset <= output - destination && shortLength <= outputEnd - output;
                     if (isShortMatch)
                     {
                         input += 2;
                         byte* from = output - shortOffset;
-                        *(Bytes16*)output = *(Bytes16*)from;
+                        if (shortOffset >= 16)
+                        {
+                            *(Bytes16*)output = *(Bytes16*)from;
+                        }
+                        else
+                        {
+                            *(ulong*)output = *(ulong*)from;
+                            *(ulong*)(output + 8) = *(ulong*)(from + 8);
+                        }
+
                         *(ulong*)(output + 16) = *(ulong*)(from + 16);
                         output += shortLength;
                         continue;
@@ -124,8 +141,7 @@ namespace Brian.FrameVideo
                         byte* end = output + literalLength;
                         do
                         {
-                            ((Bytes16*)to)[0] = ((Bytes16*)from)[0];
-                            ((Bytes16*)to)[1] = ((Bytes16*)from)[1];
+                            *(Bytes32*)to = *(Bytes32*)from;
                             to += 32;
                             from += 32;
                         }
