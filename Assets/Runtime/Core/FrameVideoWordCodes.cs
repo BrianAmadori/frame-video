@@ -24,8 +24,11 @@ namespace Brian.FrameVideo
     /// </remarks>
     public static unsafe class FrameVideoWordCodes
     {
-        /// <summary>The spare bytes past a packed frame the decoder needs: it reads 4 bytes for every word, whatever its code.</summary>
-        public const int Slack = 4;
+        /// <summary>
+        /// The spare bytes past a packed frame a decoder needs. The scalar decoder reads 4 bytes for every word, whatever its code,
+        /// and the vector decoder reads 16 bytes for every two blocks.
+        /// </summary>
+        public const int Slack = 16;
 
         /// <summary>The words in a decoder's table: 256 1-byte positions, then 65,536 2-byte positions, so no position leaves it.</summary>
         public const int TableLength = HotWordCount + 65536;
@@ -58,10 +61,52 @@ namespace Brian.FrameVideo
         /// <param name="flags"><see cref="EndpointLookback"/> and <see cref="SelectorLookback"/>, as the video's tables set them.</param>
         public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags)
         {
+            int mapLength = PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
+            if (mapLength < 0)
+                return -1;
+
+            byte* codes = source + mapLength;
+            byte* data = codes + ((storedCount + 1) >> 1);
+            uint* words = (uint*)(destination + mapLength);
+
+            // Four copies of one loop, so Burst drops the lookback flags from each, and no word pays for a branch on them.
+            switch (flags & (EndpointLookback | SelectorLookback))
+            {
+                case 0:
+                    DecodeBlocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, false, false);
+                    break;
+                case EndpointLookback:
+                    DecodeBlocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, true, false);
+                    break;
+                case SelectorLookback:
+                    DecodeBlocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, false, true);
+                    break;
+                default:
+                    DecodeBlocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, true, true);
+                    break;
+            }
+
+            return frameSize;
+        }
+
+        /// <summary>
+        /// Checks a packed frame before any decoder reads its codes, copies its block map to <paramref name="destination"/>,
+        /// and returns the block map's length, or -1 when the packed frame is damaged or doesn't fit.
+        /// A frame that passes can be decoded with no further bounds checks: the data its codes ask for is exactly what follows them.
+        /// </summary>
+        /// <param name="source">The packed frame.</param>
+        /// <param name="sourceLength">The packed frame's size, without the slack.</param>
+        /// <param name="destination">Receives the block map.</param>
+        /// <param name="frameSize">The frame's unpacked size.</param>
+        /// <param name="blockCount">The frame's block count.</param>
+        /// <param name="storedCount">Returns the frame's stored block count.</param>
+        public static int PrepareFrame(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, out int storedCount)
+        {
+            storedCount = 0;
             if (sourceLength <= 0 || frameSize <= 0 || blockCount <= 0)
                 return -1;
 
-            int mapLength = ReadMapLength(source, sourceLength, blockCount, out int storedCount);
+            int mapLength = ReadMapLength(source, sourceLength, blockCount, out storedCount);
             bool fitsFrame = mapLength > 0 && mapLength + (long)storedCount * BlockSize == frameSize;
             if (!fitsFrame)
                 return -1;
@@ -87,39 +132,35 @@ namespace Brian.FrameVideo
                 destination[i] = source[i];
             }
 
-            byte* data = codes + codeLength;
-            uint* words = (uint*)(destination + mapLength);
-
-            // Four copies of one loop, so Burst drops the lookback flags from each, and no word pays for a branch on them.
-            switch (flags & (EndpointLookback | SelectorLookback))
-            {
-                case 0:
-                    DecodeBlocks(codes, data, words, storedCount, endpointTable, selectorTable, false, false);
-                    break;
-                case EndpointLookback:
-                    DecodeBlocks(codes, data, words, storedCount, endpointTable, selectorTable, true, false);
-                    break;
-                case SelectorLookback:
-                    DecodeBlocks(codes, data, words, storedCount, endpointTable, selectorTable, false, true);
-                    break;
-                default:
-                    DecodeBlocks(codes, data, words, storedCount, endpointTable, selectorTable, true, true);
-                    break;
-            }
-
-            return frameSize;
+            return mapLength;
         }
 
         /// <summary>
-        /// Decodes <paramref name="storedCount"/> blocks. The per-word code is written out twice, not in a helper, because Mono's JIT doesn't inline helpers.
+        /// Decodes blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/> of a frame with no lookback, starting from the previous block's words.
+        /// A vector decoder calls it for the blocks it leaves.
+        /// </summary>
+        /// <param name="codes">The frame's first code byte.</param>
+        /// <param name="data">The data bytes of <paramref name="firstBlock"/>.</param>
+        /// <param name="words">The frame's first stored block, as 32-bit words.</param>
+        /// <param name="firstBlock">The first block to decode.</param>
+        /// <param name="endBlock">The block after the last one to decode.</param>
+        /// <param name="endpointTable">The endpoint table, <see cref="TableLength"/> words.</param>
+        /// <param name="selectorTable">The selector table, <see cref="TableLength"/> words.</param>
+        /// <param name="endpoints">The endpoint word of the block before <paramref name="firstBlock"/>, or 0.</param>
+        /// <param name="selectors">The selector word of the block before <paramref name="firstBlock"/>, or 0.</param>
+        public static void DecodeBlocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* endpointTable, uint* selectorTable, uint endpoints, uint selectors)
+        {
+            DecodeBlocks(codes, data, words, firstBlock, endBlock, endpointTable, selectorTable, endpoints, selectors, false, false);
+        }
+
+        /// <summary>
+        /// Decodes blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/>. The per-word code is written out twice, not in a helper, because Mono's JIT doesn't inline helpers.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void DecodeBlocks(byte* codes, byte* data, uint* words, int storedCount, uint* endpointTable, uint* selectorTable, bool endpointLookback, bool selectorLookback)
+        static void DecodeBlocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* endpointTable, uint* selectorTable, uint endpoints, uint selectors,
+            bool endpointLookback, bool selectorLookback)
         {
-            uint endpoints = 0;
-            uint selectors = 0;
-
-            for (int block = 0; block < storedCount; block++)
+            for (int block = firstBlock; block < endBlock; block++)
             {
                 uint blockCodes = (uint)codes[block >> 1] >> ((block & 1) << 2);
 

@@ -36,11 +36,15 @@ namespace Brian.FrameVideo.Tests
 
             int isBurst = 0;
             FrameVideoFrameUnpacker.IsBurst(ref isBurst);
+            int path = 0;
+            FrameVideoFrameUnpacker.WordCodePath(ref path);
+            string pathName = path == FrameVideoWordCodeVectors.Ssse3Path ? "SSSE3" : path == FrameVideoWordCodeVectors.NeonPath ? "NEON" : "scalar";
 
             StringBuilder report = new StringBuilder();
             report.AppendLine($"Word codes against LZ4. Times in microseconds per distinct frame on a worker thread, average over passes 2 to 6. Burst installed: {FrameVideoFrameUnpacker.HasBurst}, Burst took the calls: {isBurst == 1}.");
+            report.AppendLine($"The vector decoder's path in Burst: {pathName}. Tables without lookback. Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
             report.AppendLine($"Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a"}. Sizes are % of the frames unpacked (block maps + stored blocks), tables included.");
-            report.AppendLine("video | distinct frames | stored blocks per frame | flags | tables | LZ4 % | word codes % | Snappy % | LZ4 Burst avg | words Burst avg | words managed avg | Snappy avg | words / LZ4 | words ns per block | codes 0/1/2/3 endpoints | codes 0/1/2/3 selectors | table build ms");
+            report.AppendLine("video | distinct frames | stored blocks per frame | tables | LZ4 % | word codes % | Snappy % | LZ4 Burst avg | scalar Burst avg | vector Burst avg | scalar managed avg | Snappy avg | scalar / LZ4 | vector / LZ4 | vector ns per block | LZ4 ns per block | codes 0/1/2/3 endpoints | codes 0/1/2/3 selectors | table build ms");
 
             foreach (FrameVideo video in videos)
             {
@@ -91,21 +95,26 @@ namespace Brian.FrameVideo.Tests
                 long lz4Bytes = lz4.Sum(frame => (long)frame.Length);
                 long wordBytes = words.Select((frame, i) => (long)Math.Min(frame.Length - FrameVideoWordCodes.Slack, sizes[i])).Sum() + tables.storedSize;
 
+                // Every decoder must give back the frame the LZ4 pass gave, byte for byte.
                 byte[] output = new byte[sizes.Max() + FrameVideoLz4Decoder.Slack];
                 for (int i = 0; i < frames.Count; i++)
                 {
                     Array.Clear(output, 0, output.Length);
-                    DecodeWords(words[i], frames[i].Length, blockCount, tables, output, true);
-                    FrameVideoLz4DecoderTimingTests.AssertStartsWith(frames[i], output, $"{video.name}, word codes through Burst, frame {i}");
+                    DecodeLz4(lz4[i], frames[i].Length, output);
+                    FrameVideoLz4DecoderTimingTests.AssertStartsWith(frames[i], output, $"{video.name}, LZ4 through Burst, frame {i}");
 
-                    Array.Clear(output, 0, output.Length);
-                    DecodeWords(words[i], frames[i].Length, blockCount, tables, output, false);
-                    FrameVideoLz4DecoderTimingTests.AssertStartsWith(frames[i], output, $"{video.name}, word codes as managed code, frame {i}");
+                    foreach (WordDecoder decoder in new[] { WordDecoder.ScalarManaged, WordDecoder.ScalarBurst, WordDecoder.VectorBurst })
+                    {
+                        Array.Clear(output, 0, output.Length);
+                        DecodeWords(words[i], frames[i].Length, blockCount, tables, output, decoder);
+                        FrameVideoLz4DecoderTimingTests.AssertStartsWith(frames[i], output, $"{video.name}, word codes, {decoder}, frame {i}");
+                    }
                 }
 
                 FrameVideoLz4DecoderTimingTests.Timing lz4Time = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeLz4(lz4[i], frames[i].Length, output));
-                FrameVideoLz4DecoderTimingTests.Timing wordTime = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeWords(words[i], frames[i].Length, blockCount, tables, output, true));
-                FrameVideoLz4DecoderTimingTests.Timing managedTime = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeWords(words[i], frames[i].Length, blockCount, tables, output, false));
+                FrameVideoLz4DecoderTimingTests.Timing scalarTime = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeWords(words[i], frames[i].Length, blockCount, tables, output, WordDecoder.ScalarBurst));
+                FrameVideoLz4DecoderTimingTests.Timing vectorTime = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeWords(words[i], frames[i].Length, blockCount, tables, output, WordDecoder.VectorBurst));
+                FrameVideoLz4DecoderTimingTests.Timing managedTime = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => DecodeWords(words[i], frames[i].Length, blockCount, tables, output, WordDecoder.ScalarManaged));
 
                 string snappySize = "n/a";
                 string snappyTime = "n/a";
@@ -113,15 +122,24 @@ namespace Brian.FrameVideo.Tests
                 {
                     List<byte[]> snappy = frames.Select(FrameVideoNativeCodecs.SnappyPack).ToList();
                     long snappyBytes = snappy.Sum(frame => (long)frame.Length);
+                    for (int i = 0; i < frames.Count; i++)
+                    {
+                        Array.Clear(output, 0, output.Length);
+                        FrameVideoLz4DecoderTimingTests.UnpackSnappy(snappy[i], output, frames[i].Length);
+                        FrameVideoLz4DecoderTimingTests.AssertStartsWith(frames[i], output, $"{video.name}, Snappy, frame {i}");
+                    }
+
                     FrameVideoLz4DecoderTimingTests.Timing native = FrameVideoLz4DecoderTimingTests.Time(frames.Count, i => FrameVideoLz4DecoderTimingTests.UnpackSnappy(snappy[i], output, frames[i].Length));
                     snappySize = $"{100.0 * snappyBytes / unpackedBytes:F1}";
                     snappyTime = $"{native.averageMicros:F1}";
                 }
 
-                report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {frames.Count} | {storedBlocks / frames.Count} | {tables.flags} | {tables.endpointWords.Length}+{tables.selectorWords.Length} words | "
+                double blocksPerFrame = Math.Max(1.0, (double)storedBlocks / frames.Count);
+                report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {frames.Count} | {storedBlocks / frames.Count} | {tables.endpointWords.Length}+{tables.selectorWords.Length} words | "
                                   + $"{100.0 * lz4Bytes / unpackedBytes:F1} | {100.0 * wordBytes / unpackedBytes:F1} | {snappySize} | "
-                                  + $"{lz4Time.averageMicros:F1} | {wordTime.averageMicros:F1} | {managedTime.averageMicros:F1} | {snappyTime} | {wordTime.averageMicros / lz4Time.averageMicros:F2} | "
-                                  + $"{1000.0 * wordTime.averageMicros * frames.Count / Math.Max(1, storedBlocks):F2} | {Shares(endpointCodes)} | {Shares(selectorCodes)} | {buildMillis:F0}");
+                                  + $"{lz4Time.averageMicros:F1} | {scalarTime.averageMicros:F1} | {vectorTime.averageMicros:F1} | {managedTime.averageMicros:F1} | {snappyTime} | "
+                                  + $"{scalarTime.averageMicros / lz4Time.averageMicros:F2} | {vectorTime.averageMicros / lz4Time.averageMicros:F2} | "
+                                  + $"{1000.0 * vectorTime.averageMicros / blocksPerFrame:F2} | {1000.0 * lz4Time.averageMicros / blocksPerFrame:F2} | {Shares(endpointCodes)} | {Shares(selectorCodes)} | {buildMillis:F0}");
             }
 
             report.AppendLine();
@@ -135,21 +153,20 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Times frames of 32,400 stored blocks whose codes are all the same, against frames whose codes are random.
+        /// Times frames of 32,400 stored blocks whose codes are all the same, against frames whose codes are random, through both word decoders.
         /// A loop with a branch per code would mispredict on the random codes and run far slower. A branch-free loop runs at the same speed.
         /// </summary>
         static string MeasureCodeMixes()
         {
             StringBuilder lines = new StringBuilder();
-            lines.AppendLine($"Code mixes, {SyntheticBlocks} stored blocks per frame, 16 frames, microseconds per frame and ns per block, Burst:");
+            lines.AppendLine($"Code mixes, {SyntheticBlocks} stored blocks per frame, 16 frames, microseconds per frame and ns per block, through Burst, no lookback:");
 
             Random random = new Random(1);
             uint[] tableWords = Enumerable.Range(0, FrameVideoWordCodes.TableLength).Select(i => (uint)random.Next()).ToArray();
 
-            foreach (int flags in new[] { 0, FrameVideoWordCodes.EndpointLookback | FrameVideoWordCodes.SelectorLookback })
+            foreach (WordDecoder decoder in new[] { WordDecoder.VectorBurst, WordDecoder.ScalarBurst })
             {
-                FrameVideoWordTables tables = new FrameVideoWordTables(flags, tableWords.Take(FrameVideoWordTables.LongestStoredTable(flags != 0)).ToArray(),
-                    tableWords.Take(FrameVideoWordTables.LongestStoredTable(flags != 0)).ToArray());
+                FrameVideoWordTables tables = new FrameVideoWordTables(0, tableWords, tableWords);
 
                 foreach (string mix in new[] { "all 0", "all 1", "all 2", "all 3", "random", "random 1/2/3" })
                 {
@@ -163,11 +180,11 @@ namespace Brian.FrameVideo.Tests
                     byte[] output = new byte[frameSize + FrameVideoLz4Decoder.Slack];
                     for (int f = 0; f < packed.Count; f++)
                     {
-                        DecodeWords(packed[f], frameSize, SyntheticBlocks, tables, output, true);
+                        DecodeWords(packed[f], frameSize, SyntheticBlocks, tables, output, decoder);
                     }
 
-                    FrameVideoLz4DecoderTimingTests.Timing timing = FrameVideoLz4DecoderTimingTests.Time(packed.Count, f => DecodeWords(packed[f], frameSize, SyntheticBlocks, tables, output, true));
-                    lines.AppendLine($"  flags {flags}, codes {mix}: {timing.averageMicros:F1} us, {1000.0 * timing.averageMicros / SyntheticBlocks:F2} ns per block");
+                    FrameVideoLz4DecoderTimingTests.Timing timing = FrameVideoLz4DecoderTimingTests.Time(packed.Count, f => DecodeWords(packed[f], frameSize, SyntheticBlocks, tables, output, decoder));
+                    lines.AppendLine($"  {decoder}, codes {mix}: {timing.averageMicros:F1} us, {1000.0 * timing.averageMicros / SyntheticBlocks:F2} ns per block");
                 }
             }
 
@@ -198,10 +215,6 @@ namespace Brian.FrameVideo.Tests
                     else
                         code = (uint)(mix[4] - '0');
 
-                    // The first block has no earlier word to point back to.
-                    if (block < 2 && code == 1)
-                        code = 3;
-
                     blockCodes |= code << (2 * kind);
                     dataLength += code + (code & (code >> 1));
                 }
@@ -221,18 +234,28 @@ namespace Brian.FrameVideo.Tests
         }
 
 #if FRAME_VIDEO_BURST
-        /// <summary>Asks the Burst compiler for the assembly of the word decoder and writes it to Temp, a best effort through Burst's internal API.</summary>
+        /// <summary>Asks the Burst compiler for the assembly of both word decoders and writes it to Temp, a best effort through Burst's internal API.</summary>
         static string WriteDisassembly()
+        {
+            StringBuilder written = new StringBuilder();
+            foreach (string name in new[] { nameof(FrameVideoFrameUnpacker.DecodeWords), nameof(FrameVideoFrameUnpacker.DecodeWordsVector) })
+            {
+                written.Append(WriteDisassembly(typeof(FrameVideoFrameUnpacker).GetMethod(name), name));
+            }
+
+            return written.ToString();
+        }
+
+        static string WriteDisassembly(MethodInfo method, string name)
         {
             try
             {
-                MethodInfo method = typeof(FrameVideoFrameUnpacker).GetMethod(nameof(FrameVideoFrameUnpacker.DecodeWords));
                 Type optionsType = typeof(Unity.Burst.BurstCompilerOptions);
                 MethodInfo tryGetOptions = optionsType.GetMethod("TryGetOptions", BindingFlags.Instance | BindingFlags.NonPublic);
                 object[] arguments = { method, true, null, false };
                 bool hasOptions = (bool)tryGetOptions.Invoke(Unity.Burst.BurstCompiler.Options, arguments);
                 if (!hasOptions)
-                    return "Disassembly: Burst gave no options for DecodeWords.";
+                    return $"Disassembly: Burst gave no options for {name}.\n";
 
                 string options = (string)arguments[2] + "\n--debug=0\n--target=Auto\n--dump=Asm";
                 Type service = AppDomain.CurrentDomain.GetAssemblies()
@@ -240,16 +263,16 @@ namespace Brian.FrameVideo.Tests
                     .FirstOrDefault(type => type != null);
                 MethodInfo getDisassembly = service?.GetMethod("GetDisassembly", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                 if (getDisassembly == null)
-                    return "Disassembly: BurstCompilerService.GetDisassembly isn't there.";
+                    return "Disassembly: BurstCompilerService.GetDisassembly isn't there.\n";
 
                 string assembly = (string)getDisassembly.Invoke(null, new object[] { method, options });
-                string path = Path.GetFullPath(Path.Combine("Temp", "FrameVideoWordCodes.DecodeWords.asm.txt"));
+                string path = Path.GetFullPath(Path.Combine("Temp", $"FrameVideoWordCodes.{name}.asm.txt"));
                 File.WriteAllText(path, assembly ?? "");
-                return $"Disassembly: {assembly?.Length ?? 0} characters written to {path}.";
+                return $"Disassembly: {assembly?.Length ?? 0} characters written to {path}.\n";
             }
             catch (Exception exception)
             {
-                return $"Disassembly failed: {exception.GetBaseException().Message}";
+                return $"Disassembly of {name} failed: {exception.GetBaseException().Message}" + Environment.NewLine;
             }
         }
 #endif
@@ -295,18 +318,29 @@ namespace Brian.FrameVideo.Tests
                 throw new InvalidDataException($"LZ4 unpacked a frame to {written} bytes instead of {frameSize}.");
         }
 
-        static unsafe void DecodeWords(byte[] packed, int frameSize, int blockCount, FrameVideoWordTables tables, byte[] output, bool throughBurst)
+        enum WordDecoder
+        {
+            ScalarManaged,
+            ScalarBurst,
+            VectorBurst,
+        }
+
+        static unsafe void DecodeWords(byte[] packed, int frameSize, int blockCount, FrameVideoWordTables tables, byte[] output, WordDecoder decoder)
         {
             int written;
+            byte* lookup = FrameVideoWordCodeVectors.Lookup;
             fixed (byte* from = packed)
             fixed (byte* to = output)
             fixed (uint* endpointTable = tables.endpointTable)
             fixed (uint* selectorTable = tables.selectorTable)
             {
                 int packedSize = packed.Length - FrameVideoWordCodes.Slack;
-                written = throughBurst
-                    ? FrameVideoFrameUnpacker.DecodeWords(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags)
-                    : FrameVideoWordCodes.Decode(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
+                if (decoder == WordDecoder.VectorBurst)
+                    written = FrameVideoFrameUnpacker.DecodeWordsVector(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                else if (decoder == WordDecoder.ScalarBurst)
+                    written = FrameVideoFrameUnpacker.DecodeWords(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
+                else
+                    written = FrameVideoWordCodes.Decode(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
             }
 
             if (written != frameSize)

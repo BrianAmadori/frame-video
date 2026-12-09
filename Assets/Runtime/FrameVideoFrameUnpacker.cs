@@ -87,6 +87,29 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Unpacks one frame packed with word codes with vector instructions, as <see cref="FrameVideoWordCodeVectors.Decode"/> does.
+        /// </summary>
+#if FRAME_VIDEO_BURST
+        [Unity.Burst.BurstCompile(CompileSynchronously = true)]
+#endif
+        public static int DecodeWordsVector(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
+        {
+            return FrameVideoWordCodeVectors.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags, lookup);
+        }
+
+        /// <summary>
+        /// Sets <paramref name="path"/> to the path <see cref="DecodeWordsVector"/> takes: <see cref="FrameVideoWordCodeVectors.Ssse3Path"/>,
+        /// <see cref="FrameVideoWordCodeVectors.NeonPath"/> or <see cref="FrameVideoWordCodeVectors.ScalarPath"/>. Managed code always reports the scalar path.
+        /// </summary>
+#if FRAME_VIDEO_BURST
+        [Unity.Burst.BurstCompile(CompileSynchronously = true)]
+#endif
+        public static void WordCodePath(ref int path)
+        {
+            path = FrameVideoWordCodeVectors.Path();
+        }
+
+        /// <summary>
         /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code,
         /// so a test can check that Burst takes the calls. An int, so the flag crosses to native code with no conversion.
         /// </summary>

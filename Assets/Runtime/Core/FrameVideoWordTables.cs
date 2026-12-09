@@ -64,12 +64,15 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Counts the words of every frame and builds the tables that pack the frames smallest.
-        /// For each word kind it packs the frames with and without lookback and keeps the smaller, tables included.
+        /// With <paramref name="allowLookback"/>, for each word kind it packs the frames with and without lookback and keeps the smaller, tables included.
         /// </summary>
         /// <param name="frames">Each distinct frame's data: its block map, then its stored BC1 blocks.</param>
         /// <param name="frameSizes">Each frame's size in bytes.</param>
         /// <param name="blockCount">The frames' block count.</param>
-        public static FrameVideoWordTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount)
+        /// <param name="allowLookback">
+        /// True to let a kind use lookback. Only the scalar decoder reads lookback, so tables built for the vector decoder leave it off.
+        /// </param>
+        public static FrameVideoWordTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, bool allowLookback = false)
         {
             int[] mapLengths = new int[frames.Count];
             for (int i = 0; i < frames.Count; i++)
@@ -85,8 +88,11 @@ namespace Brian.FrameVideo
                 List<uint> order = CountWords(frames, frameSizes, mapLengths, kind, out Dictionary<uint, int> uses);
 
                 uint[] plain = PlainTable(order, uses);
-                uint[] lookback = LookbackTable(order, uses);
+                words[kind] = plain;
+                if (!allowLookback)
+                    continue;
 
+                uint[] lookback = LookbackTable(order, uses);
                 long plainSize = 4L * plain.Length + CountDataBytes(frames, frameSizes, mapLengths, kind, PositionsOf(plain, false), false);
                 long lookbackSize = 4L * lookback.Length + CountDataBytes(frames, frameSizes, mapLengths, kind, PositionsOf(lookback, true), true);
 
