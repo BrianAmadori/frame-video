@@ -100,6 +100,71 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEquivalent(new[] { 1, 0, 19, 18 }, reader.GetHeldFrames());
         }
 
+        [Test]
+        public void Take_PackedVideoPlayingSteadily_WaitsOnlyForTheFirstFrame()
+        {
+            // Unpacking happens on the worker thread with the read, so after the first frame each frame was read ahead, as for unpacked frames.
+            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Packed", 10);
+
+            try
+            {
+                Assert.IsNotNull(reader.Take(packed, 0));
+                Assert.AreEqual(FrameVideoStreamFormat.CompressionLz4, reader.header.compression);
+
+                for (int frame = 1; frame < 10; frame++)
+                {
+                    WaitUntilReady(frame);
+                    Assert.IsNotNull(reader.Take(packed, frame), $"frame {frame}");
+                }
+
+                Assert.AreEqual(1, reader.missCount);
+            }
+            finally
+            {
+                Object.DestroyImmediate(packed);
+            }
+        }
+
+        [Test]
+        public void Take_DamagedPackedFrame_FailsThatFrameOnly()
+        {
+            // Frame 2's packed bytes become FF: a token asking for 15 literals plus 255-byte extras that run off the frame's end.
+            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Damaged", 4);
+
+            try
+            {
+                long offset;
+                int packedSize;
+
+                using (FileStream stream = File.OpenRead(packed.streamPathOverride))
+                {
+                    FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
+                    Assert.Less(header.packedFrameSizes[2], header.frameSizes[2], "frame 2 must be packed for this test");
+
+                    offset = header.frameDataStart + header.frameOffsets[2];
+                    packedSize = header.packedFrameSizes[2];
+                }
+
+                using (FileStream stream = new FileStream(packed.streamPathOverride, FileMode.Open, FileAccess.Write))
+                {
+                    stream.Position = offset;
+                    for (int i = 0; i < packedSize; i++)
+                    {
+                        stream.WriteByte(0xFF);
+                    }
+                }
+
+                Assert.IsNotNull(reader.Take(packed, 1));
+                Assert.IsNull(reader.Take(packed, 2));
+                StringAssert.Contains("frame 2", reader.lastError);
+                Assert.IsNotNull(reader.Take(packed, 3));
+            }
+            finally
+            {
+                Object.DestroyImmediate(packed);
+            }
+        }
+
         void WaitUntilReady(int frame)
         {
             Stopwatch waited = Stopwatch.StartNew();
