@@ -537,8 +537,43 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AFrameThatFailsToRead_IsAnError_NotALateFrame()
         {
-            // Frame 5's block map is broken: a run of 127 blocks in an 8x8 frame of 4 blocks. The jump to it reads it on the main thread.
-            CorruptFrame(5);
+            // The 10 black frames share one stored frame, so this video's 10 frames each differ, and frame 5's bytes are its own.
+            // Its stored bytes are broken. The jump to it reads it on the main thread.
+            FrameVideo flatColors = TestFrameVideos.BakeFlatColors(folder, "Flat", 10, 8, 8);
+
+            try
+            {
+                surface.video = flatColors;
+                CorruptFrame(flatColors, 5);
+
+                surface.Play();
+                surface.PlayFor(0.5f);
+                surface.PlayFor(0.25f);
+                surface.PlayFor(0.1f);
+
+                Assert.AreEqual(1, errors.Count);
+                StringAssert.Contains("frame 5", errors[0]);
+                Assert.AreEqual(lateFrames.Count, surface.framesReadLate);
+            }
+            finally
+            {
+                surface.video = null;
+                Object.DestroyImmediate(flatColors);
+            }
+        }
+
+        [Test]
+        public void AHeldFrameThatFailsToRead_FailsItsWholeRun()
+        {
+            // The 10 black frames share one stored frame, so breaking frame 5's bytes breaks all 10.
+            // The first frame read reports it, and since no frame shows again, no later frame reports another.
+            using (FileStream stream = File.OpenRead(tenFrames.streamPathOverride))
+            {
+                long[] offsets = FrameVideoStreamFormat.ReadHeader(stream).frameOffsets;
+                CollectionAssert.AreEqual(new long[10], offsets, "the 10 black frames share one stored frame");
+            }
+
+            CorruptFrame(tenFrames, 5);
 
             surface.Play();
             surface.PlayFor(0.5f);
@@ -546,8 +581,8 @@ namespace Brian.FrameVideo.Tests
             surface.PlayFor(0.1f);
 
             Assert.AreEqual(1, errors.Count);
-            StringAssert.Contains("frame 5", errors[0]);
-            Assert.AreEqual(lateFrames.Count, surface.framesReadLate);
+            StringAssert.Contains("can't read frame", errors[0]);
+            Assert.IsFalse(events.Exists(e => e.StartsWith("frame ")), "no frame shows: " + string.Join(", ", events));
         }
 
         [Test]
@@ -631,21 +666,32 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, surface.playbackTime, 1e-12);
         }
 
-        void CorruptFrame(int frame)
+        /// <summary>
+        /// Breaks the bytes <paramref name="frame"/> of <paramref name="video"/> stores. An unpacked frame's block map becomes a run of 127 blocks,
+        /// and a packed frame's LZ4 tokens ask for literals past the frame's end.
+        /// </summary>
+        static void CorruptFrame(FrameVideo video, int frame)
         {
-            string path = tenFrames.streamPathOverride;
+            string path = video.streamPathOverride;
             long offset;
+            int packedSize;
+            bool isPacked;
 
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read))
             {
                 FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
                 offset = header.frameDataStart + header.frameOffsets[frame];
+                packedSize = header.packedFrameSizes[frame];
+                isPacked = packedSize < header.frameSizes[frame];
             }
 
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Write))
             {
                 stream.Position = offset;
-                stream.WriteByte(0x7F);
+                for (int i = 0; i < packedSize; i++)
+                {
+                    stream.WriteByte(isPacked ? (byte)0xFF : (byte)0x7F);
+                }
             }
         }
 

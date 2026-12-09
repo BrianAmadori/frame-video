@@ -47,7 +47,10 @@ namespace Brian.FrameVideo
         /// <summary>The compressed bytes of the block that fills every block a frame doesn't store.</summary>
         public byte[] emptyBlock;
 
-        /// <summary>Each frame's offset in bytes from <see cref="frameDataStart"/>.</summary>
+        /// <summary>
+        /// Each frame's offset in bytes from <see cref="frameDataStart"/>. A frame that repeats the frame before it has that frame's offset and sizes,
+        /// so offsets don't always rise.
+        /// </summary>
         public long[] frameOffsets;
 
         /// <summary>Each frame's size in bytes in the file. It equals the frame's <see cref="frameSizes"/> entry when the file stores the frame unpacked.</summary>

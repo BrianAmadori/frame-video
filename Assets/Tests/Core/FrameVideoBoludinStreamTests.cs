@@ -137,6 +137,53 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void PackThenRead_HeldFrames_ShareTheirBytesInTheBoludinStream()
+        {
+            // Frames 3 and 4 repeat frame 2, and frame 8 repeats frame 7, so the writer stores each run once.
+            // The Boludin stream keeps them shared: 7 distinct offsets for 10 frames, and every frame reads back.
+            List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
+            int[] heldFrames = { 3, 4, 8 };
+            foreach (int held in heldFrames)
+            {
+                flags[held] = flags[held - 1];
+                blocks[held] = blocks[held - 1];
+            }
+
+            byte[] source = UnpackedStream(flags, blocks);
+            byte[] boludin = BoludinStream(source, out FrameVideoBoludinPacker packer);
+
+            List<byte[]> expected;
+            using (MemoryStream stream = new MemoryStream(source))
+            {
+                FrameVideoStreamHeader sourceHeader = FrameVideoStreamFormat.ReadHeader(stream);
+                Assert.AreEqual(FrameCount - heldFrames.Length, sourceHeader.frameOffsets.Distinct().Count(), "the writer stores each held run once");
+                expected = ReadAllFrames(stream, sourceHeader);
+            }
+
+            using (MemoryStream stream = new MemoryStream(boludin))
+            {
+                FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
+
+                Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, read.compression);
+                Assert.AreEqual(FrameCount - heldFrames.Length, read.frameOffsets.Distinct().Count());
+                foreach (int held in heldFrames)
+                {
+                    Assert.AreEqual(read.frameOffsets[held - 1], read.frameOffsets[held], $"frame {held}");
+                    Assert.AreEqual(read.packedFrameSizes[held - 1], read.packedFrameSizes[held], $"frame {held}");
+                }
+
+                // Each stored frame is in the file once.
+                Assert.AreEqual(boludin.Length - read.frameDataStart, packer.packedBytes - read.boludinTables.storedSize);
+
+                List<byte[]> frames = ReadAllFrames(stream, read);
+                for (int i = 0; i < FrameCount; i++)
+                {
+                    CollectionAssert.AreEqual(expected[i], frames[i], $"frame {i}");
+                }
+            }
+        }
+
+        [Test]
         public void PackThenRead_Version3_GivesBackEveryFrame()
         {
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -99,6 +100,8 @@ namespace Brian.FrameVideo
         /// An opaque sequence becomes H.264 in 4:2:0. A sequence with alpha becomes VP9 with alpha, which only a .webm holds.
         /// An odd width or height grows by one column or row at the right or the bottom, since 4:2:0 needs even sizes.
         /// The added pixels repeat the edge next to them, so the padding blends into the picture.
+        /// The frames in <paramref name="droppedFrames"/> are left out, and every other frame keeps its time, so a decode at
+        /// <paramref name="frameRate"/> shows the frame before each dropped one again, an exact copy.
         /// </summary>
         /// <param name="inputPattern">The images, numbered from 0 with six digits, such as C:/Temp/%06d.png.</param>
         /// <param name="width">The images' width in pixels.</param>
@@ -106,9 +109,10 @@ namespace Brian.FrameVideo
         /// <param name="frameRate">The frame rate as ffmpeg reads it, such as 30 or 30000/1001.</param>
         /// <param name="quality">The H.264 CRF, from 0 (lossless) to 51. VP9 gets the same point on its own 0 to 63 scale.</param>
         /// <param name="hasAlpha">True to keep the images' alpha.</param>
+        /// <param name="droppedFrames">The numbers of the images to leave out, in rising order, each repeating the image before it. Never the last image.</param>
         /// <param name="outputPath">The video file to write: an .mp4 for opaque images, a .webm for images with alpha.</param>
         /// <param name="rules">The command-line rules to quote the paths by.</param>
-        public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, string outputPath, CommandLineRules rules)
+        public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, IReadOnlyList<int> droppedFrames, string outputPath, CommandLineRules rules)
         {
             StringBuilder arguments = new StringBuilder("-v error -nostdin -y -progress pipe:1 ");
             arguments.Append("-framerate ").Append(frameRate).Append(" -start_number 0 -i ").Append(Quote(inputPattern, rules));
@@ -125,7 +129,16 @@ namespace Brian.FrameVideo
             if (isOddSize)
                 filters = $"pad={width + addedColumns}:{height + addedRows}:0:0,fillborders=right={addedColumns}:bottom={addedRows}:mode=smear," + filters;
 
+            // select comes first, so its frame number n counts the images as they are numbered.
+            bool dropsFrames = droppedFrames.Count > 0;
+            if (dropsFrames)
+                filters = SelectAllBut(droppedFrames) + "," + filters;
+
             arguments.Append(" -vf ").Append(Quote(filters, rules));
+
+            // Without -fps_mode vfr, the encode would fill each gap with a copy of the frame before, which the encoder would change again.
+            if (dropsFrames)
+                arguments.Append(" -fps_mode vfr");
 
             if (hasAlpha)
             {
@@ -144,6 +157,23 @@ namespace Brian.FrameVideo
 
             arguments.Append(' ').Append(Quote(outputPath, rules));
             return arguments.ToString();
+        }
+
+        /// <summary>Returns the filter that keeps every frame but <paramref name="droppedFrames"/>, such as select='not(eq(n\,1)+eq(n\,6))'.</summary>
+        static string SelectAllBut(IReadOnlyList<int> droppedFrames)
+        {
+            StringBuilder filter = new StringBuilder("select='not(");
+
+            for (int i = 0; i < droppedFrames.Count; i++)
+            {
+                if (i > 0)
+                    filter.Append('+');
+
+                // The comma is escaped, since the filter graph would otherwise end the filter there.
+                filter.Append("eq(n\\,").Append(droppedFrames[i].ToString(CultureInfo.InvariantCulture)).Append(')');
+            }
+
+            return filter.Append(")'").ToString();
         }
 
         /// <summary>

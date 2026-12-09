@@ -81,7 +81,7 @@ namespace Brian.FrameVideo
         /// Bakes the video file at <paramref name="videoPath"/> into a new stream file at <paramref name="streamPath"/>,
         /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
         /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size the settings ask for.
-        /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate.
+        /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate, or for a video encoded from images, the images' rate.
         /// Deletes the stream file when the bake doesn't finish, so no partial stream stays. Logs why a bake failed.
         /// </summary>
         /// <param name="video">The frame video whose settings the bake follows, and which receives the bake result.</param>
@@ -130,6 +130,12 @@ namespace Brian.FrameVideo
                 {
                     frameRate = FfmpegArguments.FormatFrameRate(video.frameRate);
                     framesPerSecond = video.frameRate;
+                }
+                else if (!string.IsNullOrEmpty(video.encodedFromGuid) && video.encodeFrameRate > 0)
+                {
+                    // An encode leaves out each image that repeats the one before, which lowers the video's average rate below the images' rate.
+                    frameRate = FfmpegArguments.FormatFrameRate(video.encodeFrameRate);
+                    framesPerSecond = video.encodeFrameRate;
                 }
 
                 int expectedFrameCount = (int)Math.Ceiling(probe.duration * framesPerSecond);
@@ -450,7 +456,7 @@ namespace Brian.FrameVideo
 
                                     int frameCount = streamWriter.framesWritten;
                                     double seconds = total.Elapsed.TotalSeconds;
-                                    Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
+                                    Debug.Log($"Frame video '{video.name}' baked {frameCount} frames ({streamWriter.heldFramesWritten} held, stored once) of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
                                               + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{packThread}, "
                                               + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
                                               + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}{lz4Step}.", video);

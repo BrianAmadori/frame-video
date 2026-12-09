@@ -6,6 +6,7 @@ namespace Brian.FrameVideo.Tests
     {
         const FfmpegArguments.CommandLineRules Windows = FfmpegArguments.CommandLineRules.Windows;
         const FfmpegArguments.CommandLineRules Unix = FfmpegArguments.CommandLineRules.Unix;
+        static readonly int[] NoDrops = new int[0];
 
         [Test]
         public void Decode_ScalesToTheFrameSizeAtTheRateAndFlipsRowsBottomUp()
@@ -78,7 +79,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_Opaque_WritesH264In420WithBt601TagsAndProgress()
         {
-            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, "Ember/Images.mp4", Windows);
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, NoDrops, "Ember/Images.mp4", Windows);
 
             Assert.AreEqual(
                 "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.png"
@@ -93,7 +94,7 @@ namespace Brian.FrameVideo.Tests
         public void EncodeImages_WithAlpha_WritesVp9WithAlphaAtTheMatchingCrf()
         {
             // CRF 12 of H.264's 51 is 12 * 63 / 51 = 14.8, so VP9 gets CRF 15 of its 63.
-            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 64, 64, "30", 12, true, "Smoke/Images.webm", Windows);
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 64, 64, "30", 12, true, NoDrops, "Smoke/Images.webm", Windows);
 
             Assert.AreEqual(
                 "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.png"
@@ -107,9 +108,43 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_OddWidth_PadsOneColumnThatRepeatsTheEdge()
         {
-            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1135, 768, "30", 12, false, "Ember/Images.mp4", Windows);
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1135, 768, "30", 12, false, NoDrops, "Ember/Images.mp4", Windows);
 
             StringAssert.Contains(" -vf pad=1136:768:0:0,fillborders=right=1:bottom=0:mode=smear,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p ", arguments);
+        }
+
+        [Test]
+        public void EncodeImages_DroppedFrames_SelectsTheRestFirstAndKeepsTheirTimes()
+        {
+            int[] dropped = { 1, 6 };
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, dropped, "Ember/Images.mp4", Windows);
+
+            Assert.AreEqual(
+                "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.png"
+                + " -vf select='not(eq(n\\,1)+eq(n\\,6))',scale=out_color_matrix=bt601:out_range=tv,format=yuv420p -fps_mode vfr"
+                + " -c:v libx264 -preset slow -crf 12"
+                + " -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv"
+                + " -movflags +faststart Ember/Images.mp4",
+                arguments);
+        }
+
+        [Test]
+        public void EncodeImages_DroppedFramesOnUnix_EscapesTheFilterBackslashes()
+        {
+            // Mono splits the arguments again without a shell, which gives ffmpeg the filter with one backslash before each comma.
+            int[] dropped = { 1, 6 };
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, dropped, "Ember/Images.mp4", Unix);
+
+            StringAssert.Contains(" -vf \"select='not(eq(n\\\\,1)+eq(n\\\\,6))',scale=out_color_matrix=bt601:out_range=tv,format=yuv420p\" -fps_mode vfr ", arguments);
+        }
+
+        [Test]
+        public void EncodeImages_DroppedFramesAndOddWidth_SelectsBeforeThePad()
+        {
+            int[] dropped = { 1, 6 };
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1135, 768, "30", 12, false, dropped, "Ember/Images.mp4", Windows);
+
+            StringAssert.Contains(" -vf select='not(eq(n\\,1)+eq(n\\,6))',pad=1136:768:0:0,", arguments);
         }
 
         [Test]

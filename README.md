@@ -179,6 +179,8 @@ Auto keeps Boludin for the fire and LZ4 for the flat shapes, whose blocks mostly
 
 The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect, 1.8 s on the BC7 fire, and 15.9 s on the 721-frame filmed clip.
 
+A frame that repeats the frame just before it, as a drawing held for two or three frames does, is stored once: its entry in the frame table points at the earlier frame's bytes. Animation on twos stores about half its frames, and on threes about a third. Each held frame still costs one table entry, and it still unpacks and uploads at playback like any other. Only exact repeats count. A video encoder changes a repeated frame slightly when it encodes it again, so an image folder's encode leaves out each image whose file repeats the image before, and the bake's decode shows the frame before again in its place, an exact copy. The bake then plays at the images' frame rate. A video file made elsewhere keeps only the repeats its own encoder left exact, and a bake above a video's own frame rate repeats frames exactly.
+
 ## Burst
 
 The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono, LZ4 takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. Boludin's vector decoders need Burst: SSSE3 on x86, and NEON on 64-bit ARM, which hasn't run on an ARM CPU yet. Elsewhere, and without Burst, Boludin unpacks with a scalar loop about twice as slow. A seek, and a video's first frame, unpack on the main thread.

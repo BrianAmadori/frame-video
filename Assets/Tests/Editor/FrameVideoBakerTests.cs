@@ -194,6 +194,36 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void BakeVideoFile_RateAboveTheSources_StoresEachRepeatedFrameOnce()
+        {
+            // A 2-second test pattern at 10 fps, baked at 20 fps, shows each source frame twice: 40 frames, at most 20 of them stored.
+            // Which frames pair up is ffmpeg's rounding, so only the counts are checked.
+            string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
+            string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern10.mkv");
+            string streamPath = Path.Combine(folder, "Pattern10.fvstream");
+            video.frameRate = 20;
+
+            FrameVideoBakeResult result = FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, streamPath);
+
+            Assert.AreEqual(FrameVideoBakeResult.Baked, result);
+            Assert.AreEqual(40, video.frameCount);
+
+            using (FileStream stream = File.OpenRead(streamPath))
+            {
+                long[] offsets = FrameVideoStreamFormat.ReadHeader(stream).frameOffsets;
+                int held = 0;
+                for (int frame = 1; frame < offsets.Length; frame++)
+                {
+                    if (offsets[frame] == offsets[frame - 1])
+                        held++;
+                }
+
+                Assert.GreaterOrEqual(held, 20);
+                Assert.LessOrEqual(new HashSet<long>(offsets).Count, 20);
+            }
+        }
+
+        [Test]
         public void BakeVideoFile_WhiteTopRightQuarter_ReadsBackWithTheTopRowsOnTop()
         {
             // A 32x16 black video with white at x 16..31 in its top 8 rows, as ffmpeg draws it from the top down.
