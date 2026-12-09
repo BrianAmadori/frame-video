@@ -40,7 +40,7 @@ namespace Brian.FrameVideo
         /// <summary>Guards the slots, which the worker and the main thread both change.</summary>
         readonly object gate = new object();
 
-        /// <summary>Guards the open file and the frame data buffer, which one read at a time uses.</summary>
+        /// <summary>Guards the open file and the packed and frame data buffers, which one read at a time uses.</summary>
         readonly object fileGate = new object();
 
         readonly Slot[] slots = new Slot[RingSize];
@@ -50,6 +50,11 @@ namespace Brian.FrameVideo
 
         FileStream stream;
         FrameVideoStreamHeader headerValue;
+
+        /// <summary>Receives a frame's data as the file stores it. It is <see cref="frameData"/> itself for a stream with no compression.</summary>
+        byte[] packedData;
+
+        /// <summary>Receives a frame's unpacked data, with the decoder's slack past the largest frame.</summary>
         byte[] frameData;
         string openPath;
 
@@ -256,7 +261,8 @@ namespace Brian.FrameVideo
                 {
                     stream = opened;
                     headerValue = openedHeader;
-                    frameData = new byte[openedHeader.largestFrameSize];
+                    frameData = new byte[openedHeader.largestFrameSize + FrameVideoLz4Decoder.Slack];
+                    packedData = openedHeader.compression == FrameVideoStreamFormat.CompressionNone ? frameData : new byte[openedHeader.largestPackedFrameSize];
                 }
 
                 lock (gate)
@@ -316,6 +322,7 @@ namespace Brian.FrameVideo
                 stream?.Dispose();
                 stream = null;
                 headerValue = null;
+                packedData = null;
                 frameData = null;
             }
 
@@ -352,7 +359,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads one frame, rebuilds it into a slot's buffer, then marks the slot ready or failed and no longer reading.
+        /// Reads one frame, unpacks it and rebuilds it into a slot's buffer, then marks the slot ready or failed and no longer reading.
         /// Mark the slot as reading first, so no other read and no reuse of the slot touches the buffer meanwhile.
         /// </summary>
         /// <param name="slot">The slot that receives the frame.</param>
@@ -369,7 +376,8 @@ namespace Brian.FrameVideo
                 {
                     if (stream != null)
                     {
-                        int size = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, frameData);
+                        int packedSize = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, packedData);
+                        int size = FrameVideoFrameUnpacker.Unpack(headerValue, frame, packedData, packedSize, frameData);
                         FrameVideoBlockMap.Expand(frameData, size, headerValue.blockCount, headerValue.emptyBlock, pixels);
                         isRead = true;
                     }

@@ -274,7 +274,7 @@ namespace Brian.FrameVideo
                         {
                             using (FileStream frameData = CreateTempFile(frameDataPath, FileAccess.ReadWrite))
                             {
-                                FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header);
+                                FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, FrameVideoLz4Encoder.Pack);
 
                                 using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName))
                                 {

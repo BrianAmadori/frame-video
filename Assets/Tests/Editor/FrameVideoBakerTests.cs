@@ -327,8 +327,7 @@ namespace Brian.FrameVideo.Tests
             using (FileStream stream = File.OpenRead(streamPath))
             {
                 header = FrameVideoStreamFormat.ReadHeader(stream);
-                byte[] frameData = new byte[header.largestFrameSize];
-                int size = FrameVideoStreamFormat.ReadFrame(stream, header, frame, frameData);
+                int size = TestFrameVideos.ReadUnpackedFrame(stream, header, frame, out byte[] frameData);
 
                 storedBlocks = new bool[header.blockCount];
                 FrameVideoBlockMap.Read(frameData, size, header.blockCount, storedBlocks);
@@ -417,8 +416,7 @@ namespace Brian.FrameVideo.Tests
             using (FileStream stream = File.OpenRead(streamPath))
             {
                 header = FrameVideoStreamFormat.ReadHeader(stream);
-                byte[] frameData = new byte[header.largestFrameSize];
-                int size = FrameVideoStreamFormat.ReadFrame(stream, header, 0, frameData);
+                int size = TestFrameVideos.ReadUnpackedFrame(stream, header, 0, out byte[] frameData);
 
                 storedBlocks = new bool[header.blockCount];
                 FrameVideoBlockMap.Read(frameData, size, header.blockCount, storedBlocks);
