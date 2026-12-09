@@ -60,7 +60,7 @@ namespace Brian.FrameVideo
         readonly List<int> framesToDrop = new List<int>(RingSize);
         readonly List<int> framesToRequest = new List<int>(RingSize);
 
-        FileStream stream;
+        Stream stream;
         FrameVideoStreamHeader headerValue;
 
         /// <summary>Receives a frame's data as the file stores it. It is <see cref="frameData"/> itself for a stream with no compression.</summary>
@@ -322,14 +322,14 @@ namespace Brian.FrameVideo
 
             Close();
 
-            FileStream opened = null;
+            Stream opened = null;
 
             try
             {
                 if (path == null)
                     throw new FileNotFoundException("The frame video has no stream file to read.");
 
-                opened = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                opened = FrameVideoStreamCache.Open(path);
                 FrameVideoStreamHeader openedHeader = FrameVideoStreamFormat.ReadHeader(opened);
 
                 lock (fileGate)
@@ -420,6 +420,18 @@ namespace Brian.FrameVideo
             openPath = null;
             lastFrame = -1;
             direction = FrameVideoReadAhead.Forward;
+        }
+
+        /// <summary>The open stream, or null before a <see cref="Take"/> opens one, for tests.</summary>
+        internal Stream openStream
+        {
+            get
+            {
+                lock (fileGate)
+                {
+                    return stream;
+                }
+            }
         }
 
         /// <summary>The frames the reader's buffers hold or are reading, for tests.</summary>
