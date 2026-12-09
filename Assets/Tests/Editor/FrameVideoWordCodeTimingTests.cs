@@ -37,12 +37,16 @@ namespace Brian.FrameVideo.Tests
             int isBurst = 0;
             FrameVideoFrameUnpacker.IsBurst(ref isBurst);
             int path = 0;
-            FrameVideoFrameUnpacker.WordCodePath(ref path);
+            FrameVideoWordCodeVectors.ReadPath(ref path);
             string pathName = path == FrameVideoWordCodeVectors.Ssse3Path ? "SSSE3" : path == FrameVideoWordCodeVectors.NeonPath ? "NEON" : "scalar";
 
             StringBuilder report = new StringBuilder();
             report.AppendLine($"Word codes against LZ4. Times in microseconds per distinct frame on a worker thread, average over passes 2 to 6. Burst installed: {FrameVideoFrameUnpacker.HasBurst}, Burst took the calls: {isBurst == 1}.");
-            report.AppendLine($"The vector decoder's path in Burst: {pathName}. Tables without lookback. Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
+            int neonPath = 0;
+            int neonIsBurst = 0;
+            FrameVideoWordCodeNeon.ReadPath(ref neonPath, ref neonIsBurst);
+            report.AppendLine($"The vector decoder's path in Burst: {pathName}. The NEON class: Burst took the call: {neonIsBurst == 1}, NEON here: {neonPath == FrameVideoWordCodeVectors.NeonPath}.");
+            report.AppendLine("Tables without lookback. Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
             report.AppendLine($"Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a"}. Sizes are % of the frames unpacked (block maps + stored blocks), tables included.");
             report.AppendLine("video | distinct frames | stored blocks per frame | tables | LZ4 % | word codes % | Snappy % | LZ4 Burst avg | scalar Burst avg | vector Burst avg | scalar managed avg | Snappy avg | scalar / LZ4 | vector / LZ4 | vector ns per block | LZ4 ns per block | codes 0/1/2/3 endpoints | codes 0/1/2/3 selectors | table build ms");
 
@@ -238,10 +242,8 @@ namespace Brian.FrameVideo.Tests
         static string WriteDisassembly()
         {
             StringBuilder written = new StringBuilder();
-            foreach (string name in new[] { nameof(FrameVideoFrameUnpacker.DecodeWords), nameof(FrameVideoFrameUnpacker.DecodeWordsVector) })
-            {
-                written.Append(WriteDisassembly(typeof(FrameVideoFrameUnpacker).GetMethod(name), name));
-            }
+            written.Append(WriteDisassembly(typeof(FrameVideoFrameUnpacker).GetMethod(nameof(FrameVideoFrameUnpacker.DecodeWords)), "DecodeWords"));
+            written.Append(WriteDisassembly(typeof(FrameVideoWordCodeVectors).GetMethod(nameof(FrameVideoWordCodeVectors.Unpack)), "DecodeWordsVector"));
 
             return written.ToString();
         }
@@ -336,7 +338,7 @@ namespace Brian.FrameVideo.Tests
             {
                 int packedSize = packed.Length - FrameVideoWordCodes.Slack;
                 if (decoder == WordDecoder.VectorBurst)
-                    written = FrameVideoFrameUnpacker.DecodeWordsVector(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    written = FrameVideoWordCodeVectors.Unpack(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags, lookup);
                 else if (decoder == WordDecoder.ScalarBurst)
                     written = FrameVideoFrameUnpacker.DecodeWords(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
                 else

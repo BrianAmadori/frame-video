@@ -2,35 +2,41 @@ using System.Runtime.InteropServices;
 #if FRAME_VIDEO_BURST
 using Unity.Burst.Intrinsics;
 using static Unity.Burst.Intrinsics.X86;
-using static Unity.Burst.Intrinsics.Arm.Neon;
 #endif
 
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoWordCodes"/> two blocks at a time with vector instructions: SSSE3 on x86, NEON on 64-bit ARM.
-    /// Other CPUs and managed code take the scalar loop in <see cref="FrameVideoWordCodes"/>.
+    /// Unpacks a frame packed with <see cref="FrameVideoWordCodes"/> two blocks at a time with SSSE3 vector instructions on x86.
+    /// <see cref="FrameVideoWordCodeNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code take the scalar loop in <see cref="FrameVideoWordCodes"/>.
     /// </summary>
     /// <remarks>
     /// One code byte covers two blocks: four words and at most 16 data bytes. A table indexed by the code byte gives a byte shuffle that spreads
     /// those data bytes into four 32-bit lanes, the code of each lane, and the bytes the code byte consumes. So one 16-byte load and one shuffle
     /// replace the scalar loop's four serial reads. The four table reads are independent loads, and code 0 becomes two lane selects that carry the
     /// previous block's words. The vector loop reads no lookback, so a video whose tables use lookback takes the scalar loop.
-    /// Burst compiles this code when a Burst-compiled method calls it, as <see cref="FrameVideoFrameUnpacker.DecodeWordsVector"/> does.
+    /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code.
+    /// So <see cref="Unpack"/> and <see cref="ReadPath"/> sit apart from <see cref="FrameVideoFrameUnpacker"/>, and the NEON loop sits in its own class.
     /// </remarks>
+#if FRAME_VIDEO_BURST
+    [Unity.Burst.BurstCompile]
+#endif
     public static unsafe class FrameVideoWordCodeVectors
     {
         /// <summary>A <see cref="Path"/> value: the scalar loop.</summary>
         public const int ScalarPath = 0;
 
-        /// <summary>A <see cref="Path"/> value: SSSE3.</summary>
+        /// <summary>A <see cref="Path"/> value: SSSE3, from this class.</summary>
         public const int Ssse3Path = 1;
 
-        /// <summary>A <see cref="Path"/> value: NEON.</summary>
+        /// <summary>A path value: NEON, from <see cref="FrameVideoWordCodeNeon"/>.</summary>
         public const int NeonPath = 2;
 
-        const int EntrySize = 32;
-        const int LengthsOffset = 256 * EntrySize;
+        /// <summary>The bytes of one code byte's entry in <see cref="Lookup"/>.</summary>
+        internal const int EntrySize = 32;
+
+        /// <summary>Where the data lengths start in <see cref="Lookup"/>.</summary>
+        internal const int LengthsOffset = 256 * EntrySize;
 
         /// <summary>
         /// The table the vector loop reads, in unmanaged memory so Burst code can read it through a pointer. Per code byte, 32 bytes: the 16-byte shuffle,
@@ -100,23 +106,31 @@ namespace Brian.FrameVideo
         public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
         {
 #if FRAME_VIDEO_BURST
-            bool hasVectors = Ssse3.IsSsse3Supported || IsNeonSupported;
-            if (flags != 0 || !hasVectors)
-                return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            if (flags == 0 && Ssse3.IsSsse3Supported)
+                return DecodeSsse3(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, lookup);
+#endif
+            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+        }
 
-            int mapLength = FrameVideoWordCodes.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
-            if (mapLength < 0)
-                return -1;
-
-            byte* codes = source + mapLength;
-            byte* data = codes + ((storedCount + 1) >> 1);
-            byte* output = destination + mapLength;
-            int pairCount = storedCount >> 1;
-            byte* lengths = lookup + LengthsOffset;
-            v128 carry = new v128(0u);
-
+#if FRAME_VIDEO_BURST
+        /// <summary>
+        /// The SSSE3 loop. Burst accepts a SSSE3 intrinsic only inside a test of Ssse3.IsSsse3Supported in the same method, so the whole body sits in that test.
+        /// </summary>
+        static int DecodeSsse3(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, byte* lookup)
+        {
             if (Ssse3.IsSsse3Supported)
             {
+                int mapLength = FrameVideoWordCodes.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
+                if (mapLength < 0)
+                    return -1;
+
+                byte* codes = source + mapLength;
+                byte* data = codes + ((storedCount + 1) >> 1);
+                byte* output = destination + mapLength;
+                int pairCount = storedCount >> 1;
+                byte* lengths = lookup + LengthsOffset;
+                v128 carry = new v128(0u);
+
                 v128 zero = new v128(0u);
                 v128 two = new v128(2u);
                 v128 three = new v128(3u);
@@ -149,59 +163,47 @@ namespace Brian.FrameVideo
                     Sse2.storeu_si128(output + pair * 16, result);
                     carry = Sse2.shuffle_epi32(result, 0xEE);
                 }
-            }
-            else if (IsNeonSupported)
-            {
-                // Burst accepts a NEON call only inside a test of IsNeonSupported in the same method, so this branch tests it again.
-                v128 two = vdupq_n_u32(2u);
-                v128 three = vdupq_n_u32(3u);
-                v128 zero = vdupq_n_u32(0u);
-                v128 secondPart = vdupq_n_u32((uint)FrameVideoWordCodes.HotWordCount);
 
-                for (int pair = 0; pair < pairCount; pair++)
-                {
-                    int codeByte = codes[pair];
-                    byte* entry = lookup + codeByte * EntrySize;
-                    v128 values = vqtbl1q_u8(vld1q_u8(data), vld1q_u8(entry));
-                    v128 laneCodes = vld1q_u8(entry + 16);
-                    data += lengths[codeByte];
+                // An odd count leaves one block, which the scalar loop finishes from the carried words.
+                if ((storedCount & 1) != 0)
+                    FrameVideoWordCodes.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
 
-                    v128 isRaw = vceqq_u32(laneCodes, three);
-                    v128 isPrevious = vceqq_u32(laneCodes, zero);
-                    v128 positions = vaddq_u32(vbicq_u32(values, isRaw), vandq_u8(vceqq_u32(laneCodes, two), secondPart));
-                    v128 tableWords = new v128(endpointTable[vgetq_lane_u32(positions, 0)], selectorTable[vgetq_lane_u32(positions, 1)],
-                        endpointTable[vgetq_lane_u32(positions, 2)], selectorTable[vgetq_lane_u32(positions, 3)]);
-
-                    v128 words = vbslq_u8(isRaw, values, tableWords);
-                    v128 first = vbslq_u8(isPrevious, carry, words);
-                    v64 firstLow = vget_low_u32(first);
-                    v128 result = vbslq_u8(isPrevious, vcombine_u32(firstLow, firstLow), words);
-
-                    vst1q_u8(output + pair * 16, result);
-                    v64 resultHigh = vget_high_u32(result);
-                    carry = vcombine_u32(resultHigh, resultHigh);
-                }
+                return frameSize;
             }
 
-            // An odd count leaves one block, which the scalar loop finishes from the carried words.
-            if ((storedCount & 1) != 0)
-                FrameVideoWordCodes.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
-
-            return frameSize;
-#else
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
+        }
 #endif
+
+        /// <summary>
+        /// Unpacks one packed frame through Burst, as <see cref="Decode"/> does: the Burst-compiled entry point.
+        /// </summary>
+#if FRAME_VIDEO_BURST
+        [Unity.Burst.BurstCompile(CompileSynchronously = true)]
+#endif
+        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
+        {
+            return Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags, lookup);
         }
 
-        /// <summary>Returns the path <see cref="Decode"/> takes where it runs: <see cref="Ssse3Path"/>, <see cref="NeonPath"/> or <see cref="ScalarPath"/>.</summary>
+        /// <summary>
+        /// Sets <paramref name="path"/> to the path <see cref="Unpack"/> takes: <see cref="Ssse3Path"/> or <see cref="ScalarPath"/>.
+        /// Managed code always reports the scalar path.
+        /// </summary>
+#if FRAME_VIDEO_BURST
+        [Unity.Burst.BurstCompile(CompileSynchronously = true)]
+#endif
+        public static void ReadPath(ref int path)
+        {
+            path = Path();
+        }
+
+        /// <summary>Returns the path <see cref="Decode"/> takes where it runs: <see cref="Ssse3Path"/> or <see cref="ScalarPath"/>.</summary>
         public static int Path()
         {
 #if FRAME_VIDEO_BURST
             if (Ssse3.IsSsse3Supported)
                 return Ssse3Path;
-
-            if (IsNeonSupported)
-                return NeonPath;
 #endif
             return ScalarPath;
         }

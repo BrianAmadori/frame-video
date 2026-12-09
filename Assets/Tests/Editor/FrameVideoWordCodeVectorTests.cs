@@ -9,8 +9,8 @@ namespace Brian.FrameVideo.Tests
     public class FrameVideoWordCodeVectorTests
     {
         /// <summary>
-        /// Packs frames of every small stored count, odd and even, and checks the vector decoder gives the same bytes as the scalar one.
-        /// Through Burst the vector decoder takes SSSE3 or NEON. Without Burst it takes the scalar loop, and the test still holds.
+        /// Packs frames of every small stored count, odd and even, and checks both vector decoders give the same bytes as the scalar one.
+        /// Through Burst, each takes its vector loop where the CPU has it, and the scalar loop elsewhere. Without Burst both take the scalar loop.
         /// </summary>
         [Test]
         public unsafe void Decode_GivesTheScalarDecodersBytes()
@@ -64,18 +64,24 @@ namespace Brian.FrameVideo.Tests
 
                 byte[] scalar = new byte[frame.Length];
                 byte[] vector = new byte[frame.Length];
+                byte[] neon = new byte[frame.Length];
                 Assert.AreEqual(frame.Length, FrameVideoWordCodes.Decode(source, size, scalar, frame.Length, blockCount, tables));
 
                 int written;
+                int neonWritten;
                 fixed (byte* from = source)
                 fixed (byte* to = vector)
+                fixed (byte* toNeon = neon)
                 fixed (uint* endpointTable = tables.endpointTable)
                 fixed (uint* selectorTable = tables.selectorTable)
                 {
-                    written = FrameVideoFrameUnpacker.DecodeWordsVector(from, size, to, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    written = FrameVideoWordCodeVectors.Unpack(from, size, to, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    neonWritten = FrameVideoWordCodeNeon.Unpack(from, size, toNeon, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
                 }
 
                 Assert.AreEqual(frame.Length, written);
+                Assert.AreEqual(frame.Length, neonWritten);
+                CollectionAssert.AreEqual(frame, neon);
                 CollectionAssert.AreEqual(frame, scalar);
                 CollectionAssert.AreEqual(frame, vector);
             }
