@@ -131,7 +131,7 @@ A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 bloc
 
 ## How the format works
 
-The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
+The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps, on the GPU where it can, and the GPU decodes the frame.
 
 Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty, and its kept blocks take 6.2 MB instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
 
@@ -179,7 +179,7 @@ Auto keeps Boludin for the fire and LZ4 for the flat shapes, whose blocks mostly
 
 The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect, 1.8 s on the BC7 fire, and 15.9 s on the 721-frame filmed clip.
 
-A frame that repeats the frame just before it, as a drawing held for two or three frames does, is stored once: its entry in the frame table points at the earlier frame's bytes. Animation on twos stores about half its frames, and on threes about a third. Each held frame still costs one table entry, and it still unpacks and uploads at playback like any other. Only exact repeats count. A video encoder changes a repeated frame slightly when it encodes it again, so an image folder's encode leaves out each image whose file repeats the image before, and the bake's decode shows the frame before again in its place, an exact copy. The bake then plays at the images' frame rate. A video file made elsewhere keeps only the repeats its own encoder left exact, and a bake above a video's own frame rate repeats frames exactly.
+A frame that repeats the frame just before it, as a drawing held for two or three frames does, is stored once: its entry in the frame table points at the earlier frame's bytes. Animation on twos stores about half its frames, and on threes about a third. Each held frame still costs one table entry, and it still unpacks at playback like any other. A surface that shows it right after the frame it repeats doesn't upload it again. Only exact repeats count. A video encoder changes a repeated frame slightly when it encodes it again, so an image folder's encode leaves out each image whose file repeats the image before, and the bake's decode shows the frame before again in its place, an exact copy. The bake then plays at the images' frame rate. A video file made elsewhere keeps only the repeats its own encoder left exact, and a bake above a video's own frame rate repeats frames exactly.
 
 ### Compression Strength
 
@@ -246,6 +246,19 @@ In a hand-written shader, declare the four properties the surface sets beside th
 **Limits.** A surface playing backward on its own clock shows the stored frames, stepped, since the fields run forward. Keep the material's tiling within 0 to 1, as for any frame video. The bake checks each block on the decoded frames, not on their BC1 or BC7 blocks, and in gamma space, while the shader blends in the project's color space.
 
 **How it works.** The bake matches each 8x8 block between two stored frames: a coarse search at quarter resolution, then a fine one with half-pixel steps, symmetric about the middle of the pair, so each vector sits where the shader samples it. A 3x3 median smooths the vectors. The bake then rebuilds the real frames in between, as the shader would, with motion and with a crossfade, and per block keeps one bit: warp or crossfade. The field stores the vectors as signed bytes plus those bits, packed with LZ4. Stream format version 5 adds the fields. A video without motion still writes version 3, so nothing bakes again on upgrade.
+
+## Placing blocks on the GPU
+
+Where the device allows it, a surface uploads only a frame's kept blocks and a list of where each run of them goes. A compute shader writes every block, kept or empty, into a texture with one texel per block and the same bytes per texel (R32G32_UInt for BC1, R32G32B32A32_UInt for BC7). `Graphics.CopyTexture` then copies those bits into the BC texture as they are. The frame texture keeps no CPU copy, and a reader's frame buffers hold packed-down frames instead of full ones.
+
+The path runs on Direct3D 11, Direct3D 12 and Vulkan, once a self-test at first use places two known blocks and checks the colors the GPU decodes from them. Elsewhere, and on a device without compute shaders, surfaces rebuild each frame on the CPU and upload all of it, as before. A video that fills the whole frame uploads about the same bytes either way. For a video baked with motion, the next stored frame takes the same path as the current one. The motion field isn't made of compressed blocks, so it uploads from the CPU on both paths.
+
+The saving is in rebuilding the frame, which writes the empty block once per empty block. Measured in the editor, in Debug mode, on Direct3D 11:
+
+| Video | Rebuilding a frame on the CPU | Listing its runs instead | Bytes uploaded per frame, CPU path / GPU path | Upload call, CPU path / GPU path |
+|---|---|---|---|---|
+| Spark effect, 1136x768 BC1, 5.8% of blocks kept | 2.5 ms | 0.08 ms | 436 KB / 33 KB | 0.05 ms / 0.05 ms |
+| Full-frame sunrise, 960x540 BC1 | 0.02 ms | 0.001 ms | 259 KB / 259 KB | 0.05 ms / 0.07 ms |
 
 ## Burst
 

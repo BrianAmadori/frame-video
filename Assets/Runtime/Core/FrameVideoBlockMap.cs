@@ -334,6 +334,62 @@ namespace Brian.FrameVideo
                 throw new InvalidDataException($"The frame's block map and stored blocks take {blockCursor} bytes, but the frame holds {frameDataLength}.");
         }
 
+        /// <summary>The number of ints <see cref="GetStoredRuns"/> writes per stored run: first block, block count, first stored block.</summary>
+        public const int IntsPerRun = 3;
+
+        /// <summary>
+        /// Lists one frame's stored runs, so a caller can place the stored blocks without rebuilding the full frame:
+        /// for each run of stored blocks, its first block, its block count, and the index of its first block among the frame's stored blocks.
+        /// Returns the number of runs. Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't fill
+        /// the frame's data exactly, as <see cref="Expand"/> does.
+        /// </summary>
+        /// <param name="frameData">One frame's data: its block map, then its stored blocks.</param>
+        /// <param name="frameDataLength">The number of bytes in <paramref name="frameData"/> that belong to the frame.</param>
+        /// <param name="blockCount">The frame's block count.</param>
+        /// <param name="blockSize">The bytes of one compressed block.</param>
+        /// <param name="runs">
+        /// Receives <see cref="IntsPerRun"/> ints per run. Replaced with a larger array when the runs don't fit, so a caller can keep one array per frame buffer. Left as it is, even null, for a frame with no stored block.
+        /// </param>
+        /// <param name="storedStart">Receives where the stored blocks start in <paramref name="frameData"/>: the end of the block map.</param>
+        public static int GetStoredRuns(byte[] frameData, int frameDataLength, int blockCount, int blockSize, ref int[] runs, out int storedStart)
+        {
+            int mapEnd = Read(frameData, frameDataLength, blockCount, null);
+            int cursor = 0;
+            int block = 0;
+            int storedBlocks = 0;
+            int runCount = 0;
+            bool runIsStored = false;
+
+            while (block < blockCount)
+            {
+                int run = VariableLengthInteger.Read(frameData, ref cursor, mapEnd);
+                bool isStoredRun = runIsStored && run > 0;
+
+                if (isStoredRun)
+                {
+                    int needed = (runCount + 1) * IntsPerRun;
+                    if (runs == null || runs.Length < needed)
+                        Array.Resize(ref runs, Math.Max(needed, runs == null ? 0 : runs.Length * 2));
+
+                    runs[runCount * IntsPerRun] = block;
+                    runs[runCount * IntsPerRun + 1] = run;
+                    runs[runCount * IntsPerRun + 2] = storedBlocks;
+                    runCount++;
+                    storedBlocks += run;
+                }
+
+                block += run;
+                runIsStored = !runIsStored;
+            }
+
+            long storedEnd = mapEnd + (long)storedBlocks * blockSize;
+            if (storedEnd != frameDataLength)
+                throw new InvalidDataException($"The frame's block map and stored blocks take {storedEnd} bytes, but the frame holds {frameDataLength}.");
+
+            storedStart = mapEnd;
+            return runCount;
+        }
+
         static void CheckBlockAligned(int width, int height)
         {
             bool isBlockAligned = width > 0 && height > 0 && width % BlockPixels == 0 && height % BlockPixels == 0;

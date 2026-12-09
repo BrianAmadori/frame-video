@@ -8,8 +8,9 @@ namespace Brian.FrameVideo
     /// Playing forward, a step to the next frame swaps the two frame textures, so each stored frame uploads once. A seek uploads both.
     /// </summary>
     /// <remarks>
-    /// Every frame upload goes through <see cref="UploadFrame"/>, so a change to how frames reach the GPU, such as uploading only stored blocks,
-    /// replaces that one method.
+    /// Every frame upload goes through <see cref="UploadFrame"/>. On the GPU path it uploads only the frame's stored blocks, which
+    /// <see cref="FrameVideoGpuScatter"/> places on the GPU. On the CPU path it uploads the full frame the reader rebuilt.
+    /// The motion field isn't made of compressed blocks, so it uploads the same way on both paths.
     /// </remarks>
     sealed class FrameVideoFrameTextures
     {
@@ -32,6 +33,13 @@ namespace Brian.FrameVideo
         Texture2D nextTexture;
         Texture2D motionTexture;
         Color32[] motionPixels;
+
+        /// <summary>Places frames on the GPU while the textures take the GPU path. Null until the first GPU upload.</summary>
+        FrameVideoGpuScatter scatter;
+
+        /// <summary>True when frames upload as stored blocks placed on the GPU, false when they upload as full frames.</summary>
+        bool placesOnGpu;
+
         FrameVideoStreamHeader header;
         string streamPath;
         int currentFrame = -1;
@@ -87,11 +95,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Makes the textures fit <paramref name="streamHeader"/>, and forgets what they held when the stream changed.
+        /// Makes the textures fit <paramref name="streamHeader"/>, and forgets what they held when the stream or the path changed.
         /// </summary>
-        public void Prepare(FrameVideoStreamHeader streamHeader, string path, string name)
+        /// <param name="onGpu">
+        /// True when frames will come through <see cref="ShowStoredFrame"/> to be placed on the GPU. Those textures keep no CPU copy,
+        /// which the CPU path's textures do, so a change of path makes new textures.
+        /// </param>
+        public void Prepare(FrameVideoStreamHeader streamHeader, string path, string name, bool onGpu)
         {
-            if (path != streamPath || streamHeader != header)
+            if (path != streamPath || streamHeader != header || onGpu != placesOnGpu)
             {
                 currentFrame = -1;
                 nextFrame = -1;
@@ -101,9 +113,10 @@ namespace Brian.FrameVideo
 
             header = streamHeader;
             streamPath = path;
+            placesOnGpu = onGpu;
 
             TextureFormat format = (TextureFormat)header.textureFormat;
-            Fit(ref currentTexture, header.width, header.height, format, false, name);
+            FitFrame(ref currentTexture, format, name);
 
             if (!header.hasMotion)
             {
@@ -112,31 +125,45 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            Fit(ref nextTexture, header.width, header.height, format, false, name);
+            FitFrame(ref nextTexture, format, name);
             Fit(ref motionTexture, header.motionGridWidth, header.motionGridHeight, TextureFormat.RGBA32, true, name + " (motion)");
             if (motionPixels == null || motionPixels.Length != header.motionGridWidth * header.motionGridHeight)
                 motionPixels = new Color32[header.motionGridWidth * header.motionGridHeight];
         }
 
         /// <summary>
-        /// Shows <paramref name="frame"/> as the current frame. When it is the next frame already uploaded, as when playing forward, the two
-        /// frame textures swap and nothing uploads; otherwise <paramref name="pixels"/> upload.
+        /// Shows <paramref name="frame"/> as the current frame, from the full frame <see cref="FrameVideoReader.Take"/> rebuilt, on the CPU path.
+        /// When it is the next frame already uploaded, as when playing forward, the two frame textures swap and nothing uploads.
+        /// When it holds the same stored bytes as the current frame, as a held frame does, nothing uploads either.
         /// </summary>
         public void ShowFrame(int frame, byte[] pixels)
+        {
+            Show(frame, pixels, default);
+        }
+
+        /// <summary>Shows <paramref name="frame"/> as <see cref="ShowFrame"/> does, from its stored blocks, on the GPU path.</summary>
+        public void ShowStoredFrame(int frame, FrameVideoStoredFrame stored)
+        {
+            Show(frame, null, stored);
+        }
+
+        void Show(int frame, byte[] pixels, FrameVideoStoredFrame stored)
         {
             if (frame == currentFrame)
                 return;
 
             bool isStepForward = isNextReady && frame == nextFrame;
+            bool isHeld = currentFrame >= 0 && IsSameStoredFrame(header, frame, currentFrame);
+
             if (isStepForward)
             {
                 Texture2D swapped = currentTexture;
                 currentTexture = nextTexture;
                 nextTexture = swapped;
             }
-            else
+            else if (!isHeld)
             {
-                UploadFrame(currentTexture, pixels);
+                UploadFrame(currentTexture, pixels, stored);
             }
 
             currentFrame = frame;
@@ -169,11 +196,13 @@ namespace Brian.FrameVideo
 
             if (!isNextReady)
             {
-                byte[] pixels = reader.PeekOrRequestFrame(following);
-                if (pixels == null)
+                byte[] pixels = null;
+                FrameVideoStoredFrame stored = default;
+                bool isRead = placesOnGpu ? reader.PeekOrRequestStored(following, out stored) : (pixels = reader.PeekOrRequestFrame(following)) != null;
+                if (!isRead)
                     return;
 
-                UploadFrame(nextTexture, pixels);
+                UploadFrame(nextTexture, pixels, stored);
                 nextFrame = following;
                 isNextReady = true;
             }
@@ -189,12 +218,19 @@ namespace Brian.FrameVideo
                 nextTexture.filterMode = filterMode;
         }
 
-        /// <summary>Destroys every texture and forgets the stream.</summary>
+        /// <summary>Destroys every texture and the GPU path's buffers, and forgets the stream.</summary>
         public void Release()
         {
             Destroy(ref currentTexture);
             Destroy(ref nextTexture);
             Destroy(ref motionTexture);
+
+            if (scatter != null)
+            {
+                scatter.Dispose();
+                scatter = null;
+            }
+
             header = null;
             streamPath = null;
             currentFrame = -1;
@@ -203,11 +239,55 @@ namespace Brian.FrameVideo
             isNextReady = false;
         }
 
-        /// <summary>Uploads one whole compressed frame, as <see cref="FrameVideoReader.Take"/> rebuilt it, to <paramref name="texture"/>.</summary>
-        static void UploadFrame(Texture2D texture, byte[] pixels)
+        /// <summary>
+        /// Uploads one frame to <paramref name="texture"/>: its stored blocks, placed on the GPU, on the GPU path,
+        /// or the whole compressed frame <paramref name="pixels"/>, as <see cref="FrameVideoReader.Take"/> rebuilt it, on the CPU path.
+        /// </summary>
+        void UploadFrame(Texture2D texture, byte[] pixels, FrameVideoStoredFrame stored)
         {
-            texture.LoadRawTextureData(pixels);
-            texture.Apply(false);
+            if (!placesOnGpu)
+            {
+                texture.LoadRawTextureData(pixels);
+                texture.Apply(false);
+                return;
+            }
+
+            if (scatter == null)
+                scatter = new FrameVideoGpuScatter();
+
+            scatter.Upload(stored, header, texture);
+        }
+
+        /// <summary>
+        /// True when frames <paramref name="frame"/> and <paramref name="shown"/> of the stream share the same stored bytes, as a held frame
+        /// and the frame before it do, so the texture that shows one already shows the other.
+        /// </summary>
+        internal static bool IsSameStoredFrame(FrameVideoStreamHeader header, int frame, int shown)
+        {
+            bool isInStream = frame >= 0 && frame < header.frameCount && shown >= 0 && shown < header.frameCount;
+
+            return isInStream
+                && header.frameOffsets[frame] == header.frameOffsets[shown]
+                && header.packedFrameSizes[frame] == header.packedFrameSizes[shown]
+                && header.frameSizes[frame] == header.frameSizes[shown];
+        }
+
+        /// <summary>
+        /// Makes a frame texture fit the stream. A texture for the GPU path drops its CPU copy at once, since CopyTexture fills it on the GPU.
+        /// </summary>
+        void FitFrame(ref Texture2D texture, TextureFormat format, string name)
+        {
+            bool hasRightCopy = texture != null && texture.isReadable != placesOnGpu;
+            if (!hasRightCopy)
+                Destroy(ref texture);
+
+            Texture2D before = texture;
+            Fit(ref texture, header.width, header.height, format, false, name);
+
+            // Applying with makeNoLongerReadable frees the CPU copy.
+            bool isNew = texture != before;
+            if (isNew && placesOnGpu)
+                texture.Apply(false, true);
         }
 
         void UploadField(byte[] field)
