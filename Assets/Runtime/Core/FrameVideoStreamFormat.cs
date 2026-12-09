@@ -9,17 +9,28 @@ namespace Brian.FrameVideo
     /// </summary>
     /// <remarks>
     /// Layout, little-endian: the magic "FVST", the format version, width, height, content width, content height,
-    /// frame count (all 32-bit integers), frames per second (32-bit float), texture format, block size (32-bit integers),
-    /// the empty block's bytes, then the frame table (one 64-bit offset and one 32-bit size per frame),
-    /// then each frame's data (its block map, then its stored blocks).
+    /// frame count (all 32-bit integers), frames per second (32-bit float), texture format, block size, compression (32-bit integers),
+    /// the empty block's bytes, then the frame table (per frame, a 64-bit offset, the 32-bit size the frame takes in the file
+    /// and its 32-bit size unpacked), then each frame's data. A frame's data, unpacked, is its block map, then its stored blocks.
+    /// With LZ4 compression, a frame's data is one LZ4 block, or the unpacked data when packing didn't make it smaller.
+    /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked.
     /// </remarks>
     public static class FrameVideoStreamFormat
     {
         /// <summary>The first four bytes of every stream file, "FVST" read as a little-endian integer.</summary>
         public const int Magic = 0x54535646;
 
-        /// <summary>The stream format version this code writes and reads.</summary>
-        public const int Version = 1;
+        /// <summary>The stream format version this code writes.</summary>
+        public const int Version = 2;
+
+        /// <summary>The oldest stream format version this code still reads. Version 1 has no compression field and 12-byte table entries.</summary>
+        public const int OldestReadVersion = 1;
+
+        /// <summary>A <see cref="FrameVideoStreamHeader.compression"/> value: every frame is stored unpacked.</summary>
+        public const int CompressionNone = 0;
+
+        /// <summary>A <see cref="FrameVideoStreamHeader.compression"/> value: a frame is one LZ4 block, or stored unpacked when packing didn't make it smaller.</summary>
+        public const int CompressionLz4 = 1;
 
         /// <summary>The extension of a stream file.</summary>
         public const string FileExtension = ".fvstream";
@@ -30,7 +41,6 @@ namespace Brian.FrameVideo
         /// <summary>The numeric value of Unity's <c>TextureFormat.BC7</c>.</summary>
         public const int Bc7TextureFormat = 25;
 
-        const int TableEntrySize = sizeof(long) + sizeof(int);
 
         /// <summary>
         /// Reads the header and the frame table from the start of <paramref name="stream"/>.
@@ -48,8 +58,9 @@ namespace Brian.FrameVideo
                 FrameVideoStreamHeader header = new FrameVideoStreamHeader();
                 header.version = reader.ReadInt32();
 
-                if (header.version != Version)
-                    throw new InvalidDataException($"The stream has format version {header.version}, but this code reads version {Version}. Bake the frame video again.");
+                bool isReadableVersion = header.version >= OldestReadVersion && header.version <= Version;
+                if (!isReadableVersion)
+                    throw new InvalidDataException($"The stream has format version {header.version}, but this code reads versions {OldestReadVersion} to {Version}. Reimport the video file.");
 
                 header.width = reader.ReadInt32();
                 header.height = reader.ReadInt32();
@@ -59,6 +70,7 @@ namespace Brian.FrameVideo
                 header.framesPerSecond = reader.ReadSingle();
                 header.textureFormat = reader.ReadInt32();
                 header.blockSize = reader.ReadInt32();
+                header.compression = header.version >= 2 ? reader.ReadInt32() : CompressionNone;
 
                 bool isBlockAligned = header.width > 0 && header.height > 0 && header.width % FrameVideoBlockMap.BlockPixels == 0 && header.height % FrameVideoBlockMap.BlockPixels == 0;
                 if (!isBlockAligned)
@@ -68,31 +80,50 @@ namespace Brian.FrameVideo
                 if (!hasKnownBlockSize)
                     throw new InvalidDataException($"The stream's texture format {header.textureFormat} doesn't match its block size {header.blockSize}.");
 
+                bool hasKnownCompression = header.compression == CompressionNone || header.compression == CompressionLz4;
+                if (!hasKnownCompression)
+                    throw new InvalidDataException($"The stream's compression {header.compression} isn't one this code reads.");
+
                 bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
                 if (!fitsFrameTable)
                     throw new InvalidDataException($"The stream's frame count {header.frameCount} doesn't fit its {stream.Length}-byte file.");
 
                 header.emptyBlock = reader.ReadBytes(header.blockSize);
                 header.frameOffsets = new long[header.frameCount];
+                header.packedFrameSizes = new int[header.frameCount];
                 header.frameSizes = new int[header.frameCount];
 
                 for (int i = 0; i < header.frameCount; i++)
                 {
                     header.frameOffsets[i] = reader.ReadInt64();
-                    header.frameSizes[i] = reader.ReadInt32();
+                    header.packedFrameSizes[i] = reader.ReadInt32();
+                    header.frameSizes[i] = header.version >= 2 ? reader.ReadInt32() : header.packedFrameSizes[i];
                 }
 
                 header.frameDataStart = stream.Position;
                 long frameDataLength = stream.Length - header.frameDataStart;
 
+                // A block map takes at most 5 bytes per run, and a frame has at most one more run than blocks.
+                long largestPossibleFrameSize = (long)header.expandedFrameSize + 5L * (header.blockCount + 1);
+
                 for (int i = 0; i < header.frameCount; i++)
                 {
                     long offset = header.frameOffsets[i];
-                    int size = header.frameSizes[i];
-                    bool fitsFile = offset >= 0 && size > 0 && offset + size <= frameDataLength;
+                    int packedSize = header.packedFrameSizes[i];
+                    int frameSize = header.frameSizes[i];
 
+                    bool fitsFile = offset >= 0 && packedSize > 0 && offset + packedSize <= frameDataLength;
                     if (!fitsFile)
-                        throw new InvalidDataException($"Frame {i}'s table entry (offset {offset}, size {size}) falls outside the file.");
+                        throw new InvalidDataException($"Frame {i}'s table entry (offset {offset}, size {packedSize}) falls outside the file.");
+
+                    // A damaged size must not make a reader allocate gigabytes.
+                    bool hasPossibleSize = frameSize <= largestPossibleFrameSize;
+                    if (!hasPossibleSize)
+                        throw new InvalidDataException($"Frame {i}'s size {frameSize} is larger than a frame of {header.blockCount} blocks can be.");
+
+                    bool hasMatchingSizes = header.compression == CompressionNone ? packedSize == frameSize : packedSize <= frameSize;
+                    if (!hasMatchingSizes)
+                        throw new InvalidDataException($"Frame {i} takes {packedSize} bytes in the file but {frameSize} unpacked, which compression {header.compression} doesn't allow.");
                 }
 
                 return header;
@@ -115,13 +146,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads one frame's data (its block map, then its stored blocks) into <paramref name="destination"/> and returns its size.
-        /// Pass the result to <see cref="FrameVideoBlockMap.Expand"/> to rebuild the full frame.
+        /// Reads one frame's data as the file stores it into <paramref name="destination"/> and returns its size.
+        /// Pass the result to <see cref="UnpackFrame"/>, then to <see cref="FrameVideoBlockMap.Expand"/> to rebuild the full frame.
         /// </summary>
         /// <param name="stream">The open stream file.</param>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for that file.</param>
         /// <param name="frame">The index of the frame to read.</param>
-        /// <param name="destination">Receives the frame's data. Must hold <see cref="FrameVideoStreamHeader.largestFrameSize"/> bytes.</param>
+        /// <param name="destination">Receives the frame's stored data. Must hold <see cref="FrameVideoStreamHeader.largestPackedFrameSize"/> bytes.</param>
         public static int ReadFrame(Stream stream, FrameVideoStreamHeader header, int frame, byte[] destination)
         {
             bool isInStream = frame >= 0 && frame < header.frameCount;
@@ -130,7 +161,7 @@ namespace Brian.FrameVideo
                 throw new ArgumentOutOfRangeException(nameof(frame), frame, $"The stream has {header.frameCount} frames.");
             }
 
-            int size = header.frameSizes[frame];
+            int size = header.packedFrameSizes[frame];
             stream.Position = header.frameDataStart + header.frameOffsets[frame];
 
             int read = 0;
@@ -148,7 +179,38 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Writes the header and the frame table to <paramref name="writer"/> at its current position.
+        /// Unpacks frame <paramref name="frame"/>'s stored data, as <see cref="ReadFrame"/> returned it, into <paramref name="frameData"/>,
+        /// and returns the frame's size: its block map plus its stored blocks. Copies a frame the file stores unpacked.
+        /// Throws <see cref="InvalidDataException"/> when the packed data is damaged.
+        /// </summary>
+        /// <param name="header">The header <see cref="ReadHeader"/> returned for the file.</param>
+        /// <param name="frame">The index of the frame.</param>
+        /// <param name="packed">The frame's stored data.</param>
+        /// <param name="packedSize">The size <see cref="ReadFrame"/> returned.</param>
+        /// <param name="frameData">
+        /// Receives the frame's data. Must hold <see cref="FrameVideoStreamHeader.largestFrameSize"/> bytes. Holding <see cref="FrameVideoLz4Decoder.Slack"/>
+        /// more lets the decoder copy in whole moves, and leaves the bytes past the frame undefined.
+        /// </param>
+        public static int UnpackFrame(FrameVideoStreamHeader header, int frame, byte[] packed, int packedSize, byte[] frameData)
+        {
+            int frameSize = header.frameSizes[frame];
+
+            bool isStoredUnpacked = packedSize == frameSize;
+            if (isStoredUnpacked)
+            {
+                Buffer.BlockCopy(packed, 0, frameData, 0, frameSize);
+                return frameSize;
+            }
+
+            int written = FrameVideoLz4Decoder.Decode(packed, packedSize, frameData, frameSize, frameData.Length);
+            if (written != frameSize)
+                throw new InvalidDataException($"Frame {frame}'s packed data unpacks to {written} bytes instead of {frameSize}.");
+
+            return frameSize;
+        }
+
+        /// <summary>
+        /// Writes the header and the frame table to <paramref name="writer"/> at its current position, in the current format version.
         /// </summary>
         internal static void WriteHeader(BinaryWriter writer, FrameVideoStreamHeader header)
         {
@@ -162,22 +224,28 @@ namespace Brian.FrameVideo
             writer.Write(header.framesPerSecond);
             writer.Write(header.textureFormat);
             writer.Write(header.blockSize);
+            writer.Write(header.compression);
             writer.Write(header.emptyBlock);
 
             for (int i = 0; i < header.frameCount; i++)
             {
                 writer.Write(header.frameOffsets[i]);
+                writer.Write(header.packedFrameSizes[i]);
                 writer.Write(header.frameSizes[i]);
             }
         }
 
         /// <summary>
-        /// Returns the size in bytes of the header and the frame table for <paramref name="header"/>.
+        /// Returns the size in bytes of the header and the frame table for <paramref name="header"/>, in its format version.
         /// </summary>
         internal static long HeaderSize(FrameVideoStreamHeader header)
         {
-            const int FixedFieldsSize = 10 * sizeof(int);
-            return FixedFieldsSize + header.blockSize + (long)header.frameCount * TableEntrySize;
+            // Version 2 added the compression field and each frame's unpacked size.
+            bool isVersion1 = header.version < 2;
+            int fixedFieldsSize = (isVersion1 ? 10 : 11) * sizeof(int);
+            int tableEntrySize = sizeof(long) + (isVersion1 ? 1 : 2) * sizeof(int);
+
+            return fixedFieldsSize + header.blockSize + (long)header.frameCount * tableEntrySize;
         }
     }
 }
