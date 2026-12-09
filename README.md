@@ -139,15 +139,15 @@ Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a l
 
 | Video | Before LZ4 | With LZ4 | Unpacking a frame, with Burst |
 |---|---|---|---|
-| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.02 ms |
-| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.19 ms |
-| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.12 ms |
+| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.012 ms |
+| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.15 to 0.17 ms |
+| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.09 to 0.12 ms |
 
-Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Times are from a desktop CPU on a worker thread.
+Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Native liblz4 unpacks 1.1 to 1.6 times faster than the package's decoder. Times are from a desktop CPU on a worker thread, and vary between runs.
 
 ## Burst
 
-The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono that takes about 0.45 ms for a 960x540 frame, and in the editor's Debug mode about 2.5 times that. A seek, and a video's first frame, unpack on the main thread.
+The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono that takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. A seek, and a video's first frame, unpack on the main thread.
 
 ## Upgrading from 0.1
 
