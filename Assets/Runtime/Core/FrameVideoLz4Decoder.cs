@@ -20,6 +20,9 @@ namespace Brian.FrameVideo
 
         const int MinMatch = 4;
 
+        /// <summary>The longest literal run or match the decoder accepts, a billion bytes, so a damaged length can't overflow.</summary>
+        const int MaxLength = 1 << 30;
+
         /// <summary>
         /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block into <paramref name="destination"/>, copying exactly.
         /// Returns the bytes written, or -1 when the block is malformed or doesn't fit <paramref name="destinationLength"/>.
@@ -53,18 +56,47 @@ namespace Brian.FrameVideo
             {
                 int token = *input++;
 
+                // A nibble of 15 continues in extra bytes: each 255 continues, any other byte ends.
+                // The helpers are written into the loop, because Mono's JIT doesn't inline them and the calls cost 10 to 20% there.
                 int literalLength = token >> 4;
-                if (literalLength == 15 && !ReadLength(ref input, inputEnd, ref literalLength))
-                    return -1;
+                if (literalLength == 15)
+                {
+                    int extra;
+                    do
+                    {
+                        if (input >= inputEnd)
+                            return -1;
+
+                        extra = *input++;
+                        literalLength += extra;
+                        if (literalLength > MaxLength)
+                            return -1;
+                    }
+                    while (extra == 255);
+                }
 
                 if (literalLength > inputEnd - input || literalLength > outputEnd - output)
                     return -1;
 
                 // The 16-byte steps read up to 15 bytes past the literals and write up to 15 past them, into the slack at worst.
                 if (hasSlack && inputEnd - input >= literalLength + 16)
-                    CopyStepsOf16(input, output, literalLength);
+                {
+                    byte* from = input;
+                    byte* to = output;
+                    byte* end = output + literalLength;
+                    do
+                    {
+                        ((ulong*)to)[0] = ((ulong*)from)[0];
+                        ((ulong*)to)[1] = ((ulong*)from)[1];
+                        to += 16;
+                        from += 16;
+                    }
+                    while (to < end);
+                }
                 else
+                {
                     Copy(input, output, literalLength);
+                }
 
                 input += literalLength;
                 output += literalLength;
@@ -82,8 +114,21 @@ namespace Brian.FrameVideo
                     return -1;
 
                 int matchLength = token & 15;
-                if (matchLength == 15 && !ReadLength(ref input, inputEnd, ref matchLength))
-                    return -1;
+                if (matchLength == 15)
+                {
+                    int extra;
+                    do
+                    {
+                        if (input >= inputEnd)
+                            return -1;
+
+                        extra = *input++;
+                        matchLength += extra;
+                        if (matchLength > MaxLength)
+                            return -1;
+                    }
+                    while (extra == 255);
+                }
 
                 matchLength += MinMatch;
                 if (matchLength > outputEnd - output)
@@ -94,7 +139,15 @@ namespace Brian.FrameVideo
                 {
                     // Each 8-byte read lies wholly before the write it feeds, so a match that overlaps itself stays correct.
                     // The last step writes up to 7 bytes past the match, into the slack at worst.
-                    CopyStepsOf8(match, output, matchLength);
+                    byte* to = output;
+                    byte* end = output + matchLength;
+                    do
+                    {
+                        *(ulong*)to = *(ulong*)match;
+                        to += 8;
+                        match += 8;
+                    }
+                    while (to < end);
                 }
                 else if (offset >= matchLength)
                 {
@@ -149,30 +202,6 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Adds the extra length bytes after a nibble of 15 to <paramref name="length"/>: each 255 continues, any other byte ends.
-        /// Returns false when the input ends first or the length passes a billion bytes.
-        /// </summary>
-        static bool ReadLength(ref byte* input, byte* inputEnd, ref int length)
-        {
-            const int MaxLength = 1 << 30;
-
-            while (true)
-            {
-                if (input >= inputEnd)
-                    return false;
-
-                int extra = *input++;
-                length += extra;
-
-                if (length > MaxLength)
-                    return false;
-
-                if (extra != 255)
-                    return true;
-            }
-        }
-
-        /// <summary>
         /// Copies <paramref name="count"/> bytes forward, 8 at a time while at least 8 remain, then one at a time.
         /// Never touches a byte past <paramref name="count"/>. The two ranges must not overlap.
         /// </summary>
@@ -189,38 +218,6 @@ namespace Brian.FrameVideo
             {
                 to[i] = from[i];
             }
-        }
-
-        /// <summary>Copies <paramref name="count"/> bytes in whole 16-byte steps, reading and writing up to 15 bytes past them.</summary>
-        static void CopyStepsOf16(byte* from, byte* to, int count)
-        {
-            byte* end = to + count;
-
-            do
-            {
-                ((ulong*)to)[0] = ((ulong*)from)[0];
-                ((ulong*)to)[1] = ((ulong*)from)[1];
-                to += 16;
-                from += 16;
-            }
-            while (to < end);
-        }
-
-        /// <summary>
-        /// Copies <paramref name="count"/> bytes in whole 8-byte steps, writing up to 7 bytes past them.
-        /// <paramref name="from"/> must lie at least 8 bytes before <paramref name="to"/> when the ranges overlap.
-        /// </summary>
-        static void CopyStepsOf8(byte* from, byte* to, int count)
-        {
-            byte* end = to + count;
-
-            do
-            {
-                *(ulong*)to = *(ulong*)from;
-                to += 8;
-                from += 8;
-            }
-            while (to < end);
         }
     }
 }

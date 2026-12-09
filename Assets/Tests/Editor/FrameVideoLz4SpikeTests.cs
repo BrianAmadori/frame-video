@@ -172,7 +172,7 @@ namespace Brian.FrameVideo.Tests
             bool hasNativeLz4 = FrameVideoNativeCodecs.Lz4 != null;
             bool hasSnappy = FrameVideoNativeCodecs.HasSnappy;
 
-            report.AppendLine($"P4: Burst installed {FrameVideoFrameUnpacker.HasBurst}. Times are microseconds per frame, average over passes 2 to 6, on a worker thread.");
+            report.AppendLine($"P4: Burst installed {FrameVideoFrameUnpacker.HasBurst}. Times are microseconds per frame, average over passes 2 to 6, on a worker thread. A worst reads \"raw worst (slowest frame's best pass)\".");
             report.AppendLine($"Native LZ4: {FrameVideoNativeCodecs.Lz4Path ?? "n/a (Git for Windows' msys-lz4-1.dll not found)"}. Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a (no snappy.dll at FRAME_VIDEO_SNAPPY_DLL or %LOCALAPPDATA%\\FrameVideoBench\\snappy)"}.");
             report.AppendLine("video | size | frames | raw bytes | L09_HC bytes (%) | L12_MAX bytes (%) | Burst exact avg | Burst fast avg | Burst fast worst | managed exact avg | managed fast avg | managed fast worst | native LZ4 avg | native LZ4 worst | Snappy bytes (%) | native Snappy avg | native Snappy worst | main thread largest frame, Burst fast | main thread largest frame, managed fast");
 
@@ -206,7 +206,7 @@ namespace Brian.FrameVideo.Tests
                 {
                     AssertNativeLz4UnpacksAll(frames, packed09, output);
                     Timing nativeLz4 = TimeOnWorkerThread(frames.Count, i => DecodeNativeLz4(packed09[i], output, frames[i].Length));
-                    nativeLz4Columns = $"{nativeLz4.averageMicros:F1} | {nativeLz4.worstMicros:F1}";
+                    nativeLz4Columns = $"{nativeLz4.averageMicros:F1} | {nativeLz4.Worst}";
                 }
 
                 string snappyColumns = "n/a | n/a | n/a";
@@ -216,7 +216,7 @@ namespace Brian.FrameVideo.Tests
                     long sizeSnappy = packedSnappy.Sum(frame => (long)frame.Length);
                     AssertSnappyUnpacksAll(frames, packedSnappy, output);
                     Timing nativeSnappy = TimeOnWorkerThread(frames.Count, i => DecodeSnappy(packedSnappy[i], output, frames[i].Length));
-                    snappyColumns = $"{sizeSnappy} ({100.0 * sizeSnappy / raw:F1}%) | {nativeSnappy.averageMicros:F1} | {nativeSnappy.worstMicros:F1}";
+                    snappyColumns = $"{sizeSnappy} ({100.0 * sizeSnappy / raw:F1}%) | {nativeSnappy.averageMicros:F1} | {nativeSnappy.Worst}";
                 }
 
                 int largest = frames.IndexOf(frames.OrderByDescending(frame => frame.Length).First());
@@ -228,7 +228,7 @@ namespace Brian.FrameVideo.Tests
                     worstLargeFrameMicros = Math.Max(worstLargeFrameMicros, burstFast.averageMicros);
 
                 report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {header.width}x{header.height} | {frames.Count} | {raw} | {size09} ({100.0 * size09 / raw:F1}%) | {size12} ({100.0 * size12 / raw:F1}%) | "
-                                  + $"{burstExact.averageMicros:F1} | {burstFast.averageMicros:F1} | {burstFast.worstMicros:F1} | {managedExact.averageMicros:F1} | {managedFast.averageMicros:F1} | {managedFast.worstMicros:F1} | {nativeLz4Columns} | {snappyColumns} | {mainBurst:F1} | {mainManaged:F1}");
+                                  + $"{burstExact.averageMicros:F1} | {burstFast.averageMicros:F1} | {burstFast.Worst} | {managedExact.averageMicros:F1} | {managedFast.averageMicros:F1} | {managedFast.Worst} | {nativeLz4Columns} | {snappyColumns} | {mainBurst:F1} | {mainManaged:F1}");
             }
 
             Log(report.ToString());
@@ -247,7 +247,15 @@ namespace Brian.FrameVideo.Tests
         struct Timing
         {
             public double averageMicros;
+
+            /// <summary>The single slowest decode, which includes any time the OS took the thread away.</summary>
             public double worstMicros;
+
+            /// <summary>The slowest frame's fastest pass: a worst case for the frame's content, without scheduling noise.</summary>
+            public double slowestFrameMicros;
+
+            /// <summary>The worst as "raw worst (slowest frame's best pass)".</summary>
+            public string Worst => $"{worstMicros:F1} ({slowestFrameMicros:F1})";
         }
 
         /// <summary>
@@ -321,6 +329,12 @@ namespace Brian.FrameVideo.Tests
                     const int Passes = 6;
                     double total = 0;
                     double worst = 0;
+                    double[] best = new double[frameCount];
+                    for (int i = 0; i < frameCount; i++)
+                    {
+                        best[i] = double.MaxValue;
+                    }
+
                     Stopwatch watch = new Stopwatch();
 
                     for (int pass = 0; pass < Passes; pass++)
@@ -338,11 +352,13 @@ namespace Brian.FrameVideo.Tests
                             double micros = watch.Elapsed.TotalMilliseconds * 1000;
                             total += micros;
                             worst = Math.Max(worst, micros);
+                            best[i] = Math.Min(best[i], micros);
                         }
                     }
 
                     timing.averageMicros = total / ((Passes - 1) * frameCount);
                     timing.worstMicros = worst;
+                    timing.slowestFrameMicros = frameCount > 0 ? best.Max() : 0;
                 }
                 catch (Exception exception)
                 {
