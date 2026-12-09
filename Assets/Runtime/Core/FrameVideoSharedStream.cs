@@ -6,9 +6,9 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// One stream file that several readers share. A thread-pool thread loads it whole once enough readers acquire it.
-    /// Get one from <see cref="FrameVideoStreamCache.Acquire"/>, and give it back with <see cref="FrameVideoStreamCache.Release"/>.
+    /// <see cref="FrameVideoStreamCache.Open"/> acquires one per stream it opens, and the stream's Dispose gives it back.
     /// </summary>
-    public sealed class FrameVideoSharedStream
+    internal sealed class FrameVideoSharedStream
     {
         readonly ManualResetEventSlim loadEnded = new ManualResetEventSlim(false);
         byte[] bytesValue;

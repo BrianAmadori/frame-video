@@ -6,8 +6,8 @@ using System.Threading;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Shares stream files between the readers that read them: one copy in memory per file, loaded off the main thread.
-    /// Call <see cref="Acquire"/> and <see cref="Release"/> from the main thread.
+    /// Shares small streams between the readers that read them: one copy in memory per stream, loaded off the main thread.
+    /// Open a stream with <see cref="Open"/> and dispose it when done.
     /// </summary>
     public static class FrameVideoStreamCache
     {
@@ -59,12 +59,44 @@ namespace Brian.FrameVideo
         public static long heldBytes { get { lock (Gate) return heldBytesValue; } }
 
         /// <summary>
+        /// Opens the stream at <paramref name="path"/> for reading. Once a second reader opens the same small stream, both read it from memory.
+        /// A stream larger than <see cref="maxStreamSize"/> opens as a plain file. Throws the IO exceptions a file open throws.
+        /// Dispose the result when done, from one thread at a time, like any <see cref="Stream"/>.
+        /// </summary>
+        public static Stream Open(string path)
+        {
+            FrameVideoSharedStream shared = Acquire(path);
+            if (shared == null)
+                return OpenFile(path);
+
+            try
+            {
+                // A stream opened after the load reads the shared bytes at once and never opens the file.
+                Stream bytes = shared.OpenStream();
+                if (bytes != null)
+                    return new SharedStream(shared, bytes, true);
+
+                return new SharedStream(shared, OpenFile(path), false);
+            }
+            catch
+            {
+                Release(shared);
+                throw;
+            }
+        }
+
+        static FileStream OpenFile(string path)
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        /// <summary>
         /// Returns the shared handle for the stream file at <paramref name="path"/>, or null when the file is larger than
         /// <see cref="maxStreamSize"/>. Starts the file's load once it has <see cref="minReadersToLoad"/> readers and fits
         /// <see cref="maxHeldBytes"/>. Never reads the file's contents on the calling thread.
         /// Throws the IO exceptions a file open throws. Call <see cref="Release"/> once per non-null result.
         /// </summary>
-        public static FrameVideoSharedStream Acquire(string path)
+        internal static FrameVideoSharedStream Acquire(string path)
         {
             FileInfo info = new FileInfo(path);
             long length = info.Length;                  // throws FileNotFoundException for a missing file
@@ -111,7 +143,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>Gives back a handle <see cref="Acquire"/> returned. The last reader's release drops the file from the table.</summary>
-        public static void Release(FrameVideoSharedStream shared)
+        internal static void Release(FrameVideoSharedStream shared)
         {
             lock (Gate)
             {
@@ -134,6 +166,115 @@ namespace Brian.FrameVideo
             {
                 heldBytesValue -= shared.length;
                 shared.isCounted = false;
+            }
+        }
+
+        /// <summary>
+        /// Reads from its own file until the shared load ends, then from the shared bytes, at the same position.
+        /// Like a <see cref="FileStream"/>, it serves one thread at a time. The swap needs no lock of its own.
+        /// </summary>
+        internal sealed class SharedStream : Stream
+        {
+            readonly FrameVideoSharedStream shared;
+            Stream current;
+            bool isOnSharedBytes;
+            bool isDisposed;
+
+            internal SharedStream(FrameVideoSharedStream shared, Stream current, bool isOnSharedBytes)
+            {
+                this.shared = shared;
+                this.current = current;
+                this.isOnSharedBytes = isOnSharedBytes;
+            }
+
+            /// <summary>The handle this stream holds a count on, for tests.</summary>
+            internal FrameVideoSharedStream sharedStream => shared;
+
+            /// <summary>True once this stream reads the shared bytes instead of its file, for tests.</summary>
+            internal bool isReadingSharedBytes => isOnSharedBytes;
+
+            public override bool CanRead => !isDisposed;
+            public override bool CanSeek => !isDisposed;
+            public override bool CanWrite => false;
+
+            public override long Length
+            {
+                get
+                {
+                    ThrowIfDisposed();
+                    return current.Length;
+                }
+            }
+
+            public override long Position
+            {
+                get
+                {
+                    ThrowIfDisposed();
+                    return current.Position;
+                }
+                set => Seek(value, SeekOrigin.Begin);
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                ThrowIfDisposed();
+                MoveToSharedBytes();
+                return current.Read(buffer, offset, count);
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                ThrowIfDisposed();
+                MoveToSharedBytes();
+                return current.Seek(offset, origin);
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException("A frame video stream is read-only.");
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                throw new NotSupportedException("A frame video stream is read-only.");
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && !isDisposed)
+                {
+                    isDisposed = true;
+                    current.Dispose();
+                    Release(shared);
+                }
+
+                base.Dispose(disposing);
+            }
+
+            void MoveToSharedBytes()
+            {
+                if (isOnSharedBytes)
+                    return;
+
+                Stream bytes = shared.OpenStream();
+                if (bytes == null)
+                    return;
+
+                bytes.Position = current.Position;
+                current.Dispose();
+                current = bytes;
+                isOnSharedBytes = true;
+            }
+
+            void ThrowIfDisposed()
+            {
+                if (isDisposed)
+                    throw new ObjectDisposedException(nameof(SharedStream));
             }
         }
     }

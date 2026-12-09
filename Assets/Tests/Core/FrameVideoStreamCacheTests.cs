@@ -13,6 +13,7 @@ namespace Brian.FrameVideo.Tests
         const int LoadTimeout = 5000;
 
         readonly List<FrameVideoSharedStream> held = new List<FrameVideoSharedStream>();
+        readonly List<Stream> opened = new List<Stream>();
         string folder;
         int loadCountAtStart;
         long heldBytesAtStart;
@@ -29,6 +30,10 @@ namespace Brian.FrameVideo.Tests
         [TearDown]
         public void TearDown()
         {
+            foreach (Stream stream in opened)
+                stream.Dispose();
+
+            opened.Clear();
             foreach (FrameVideoSharedStream shared in held)
                 FrameVideoStreamCache.Release(shared);
 
@@ -257,6 +262,181 @@ namespace Brian.FrameVideo.Tests
 
             Assert.Throws<FileNotFoundException>(() => FrameVideoStreamCache.Acquire(path));
             Assert.AreEqual(0, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Read_AfterTheLoadEnds_MovesToTheSharedBytesAtTheSamePosition()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            byte[] bytes = File.ReadAllBytes(path);
+            FrameVideoStreamCache.minReadersToLoad = 3;
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            OpenShared(path);
+            byte[] start = ReadBytes(first, 10);
+            Assert.IsFalse(first.isReadingSharedBytes);
+
+            OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+            byte[] next = ReadBytes(first, 10);
+
+            Assert.IsTrue(first.isReadingSharedBytes);
+            Assert.AreEqual(20, first.Position);
+            CollectionAssert.AreEqual(Slice(bytes, 0, 10), start);
+            CollectionAssert.AreEqual(Slice(bytes, 10, 10), next);
+        }
+
+        [Test]
+        public void Seek_AfterTheLoadEnds_MovesToTheSharedBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            byte[] bytes = File.ReadAllBytes(path);
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+
+            first.Position = 100;
+
+            Assert.IsTrue(first.isReadingSharedBytes);
+            CollectionAssert.AreEqual(Slice(bytes, 100, 5), ReadBytes(first, 5));
+        }
+
+        [Test]
+        public void Open_AfterTheLoad_ReadsTheSharedBytesAtOnce()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+
+            FrameVideoStreamCache.SharedStream third = OpenShared(path);
+
+            Assert.IsTrue(third.isReadingSharedBytes);
+            Assert.AreSame(first.sharedStream, third.sharedStream);
+            Assert.AreEqual(1, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Dispose_ByEveryReader_ReleasesTheBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            FrameVideoStreamCache.SharedStream second = OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+
+            first.Dispose();
+            first.Dispose();
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+
+            second.Dispose();
+            Assert.AreEqual(0, HeldBytesSinceStart());
+            Assert.Throws<ObjectDisposedException>(() => first.ReadByte());
+        }
+
+        [Test]
+        public void Dispose_AfterAFailedHeaderRead_ReleasesTheBytes()
+        {
+            // The reader disposes a stream whose header fails to read, which must give its count back.
+            string path = WriteFile("damaged.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            FrameVideoStreamCache.SharedStream second = OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+
+            foreach (Stream stream in new Stream[] { first, second })
+            {
+                Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
+                stream.Dispose();
+            }
+
+            Assert.AreEqual(0, HeldBytesSinceStart());
+
+            FrameVideoStreamCache.SharedStream again = OpenShared(path);
+            Assert.AreNotSame(first.sharedStream, again.sharedStream);
+        }
+
+        [Test]
+        public void Open_MissingFile_ThrowsAndHoldsNothing()
+        {
+            string path = Path.Combine(folder, "missing.fvstream");
+
+            Assert.Throws<FileNotFoundException>(() => FrameVideoStreamCache.Open(path));
+            Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, HeldBytesSinceStart());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Read_StreamFile_ReadsLikeTheFile(bool isPacked)
+        {
+            // One stream reads from its file, then moves to the shared bytes. One opens after the load. Both read like a FileStream.
+            string path = Path.Combine(folder, "three.fvstream");
+            File.WriteAllBytes(path, FrameVideoStreamFormatTests.WriteThreeFramesToBytes(isPacked ? FrameVideoStreamFormatTests.TablePacker : (FrameVideoFramePacker)null));
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            FrameVideoStreamHeader firstHeader = FrameVideoStreamFormat.ReadHeader(first);
+            OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+            FrameVideoStreamCache.SharedStream third = OpenShared(path);
+
+            FrameVideoStreamFormatTests.AssertFramesExpand(first, firstHeader);
+            FrameVideoStreamFormatTests.AssertFramesExpand(third, FrameVideoStreamFormat.ReadHeader(third));
+
+            Assert.IsTrue(first.isReadingSharedBytes);
+            Assert.IsTrue(third.isReadingSharedBytes);
+
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read))
+            {
+                FrameVideoStreamHeader fileHeader = FrameVideoStreamFormat.ReadHeader(file);
+                Assert.AreEqual(fileHeader.compression, firstHeader.compression);
+                CollectionAssert.AreEqual(fileHeader.frameOffsets, firstHeader.frameOffsets);
+                CollectionAssert.AreEqual(fileHeader.frameSizes, firstHeader.frameSizes);
+                Assert.AreEqual(fileHeader.frameDataStart, firstHeader.frameDataStart);
+            }
+        }
+
+        [Test]
+        public void Open_StreamOverTheLimit_ReadsTheFileAndHoldsNothing()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.maxStreamSize = FirstFileSize - 1;
+            FrameVideoStreamCache.minReadersToLoad = 1;
+
+            Stream stream = FrameVideoStreamCache.Open(path);
+            opened.Add(stream);
+
+            Assert.IsNotInstanceOf<FrameVideoStreamCache.SharedStream>(stream);
+            CollectionAssert.AreEqual(File.ReadAllBytes(path), ReadBytes(stream, FirstFileSize));
+            stream.Dispose();
+            Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, HeldBytesSinceStart());
+        }
+
+        FrameVideoStreamCache.SharedStream OpenShared(string path)
+        {
+            Stream stream = FrameVideoStreamCache.Open(path);
+            opened.Add(stream);
+            Assert.IsInstanceOf<FrameVideoStreamCache.SharedStream>(stream);
+            return (FrameVideoStreamCache.SharedStream)stream;
+        }
+
+        static byte[] ReadBytes(Stream stream, int count)
+        {
+            byte[] bytes = new byte[count];
+            int read = 0;
+            while (read < count)
+            {
+                int got = stream.Read(bytes, read, count - read);
+                Assert.Greater(got, 0, "The stream ended early.");
+                read += got;
+            }
+
+            return bytes;
+        }
+
+        static byte[] Slice(byte[] bytes, int start, int count)
+        {
+            byte[] slice = new byte[count];
+            Buffer.BlockCopy(bytes, start, slice, 0, count);
+            return slice;
         }
 
         FrameVideoSharedStream Acquire(string path)
