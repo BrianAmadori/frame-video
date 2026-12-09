@@ -144,6 +144,95 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
+        [Test]
+        public void Decode_WithSlack_GivesTheSameBytesAsCopyingExactly()
+        {
+            // Token F4: 15 + 255 + 0 = 270 literals, and a match of 4 + 4 = 8 bytes at offset 8, which repeats bytes 262 to 269.
+            // Token F0 with extra 05: 15 + 5 = 20 final literals. 24 bytes follow the first literals, so they take the 16-byte steps.
+            byte[] firstLiterals = Counting(270);
+            byte[] lastLiterals = new byte[20];
+            for (int i = 0; i < 20; i++)
+            {
+                lastLiterals[i] = (byte)(0xA0 + i);
+            }
+
+            byte[] block = Concat(Concat(Concat(new byte[] { 0xF4, 0xFF, 0x00 }, firstLiterals), new byte[] { 0x08, 0x00, 0xF0, 0x05 }), lastLiterals);
+            byte[] expected = Concat(Concat(firstLiterals, new byte[] { 6, 7, 8, 9, 10, 11, 12, 13 }), lastLiterals);
+
+            byte[][] blocks = { block, FourRepeatedBlocks, new byte[] { 0x1F, 0xAA, 0x01, 0x00, 0x00, 0x50, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA } };
+            int[] sizes = { 298, 34, 25 };
+
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                byte[] exact = new byte[sizes[b]];
+                Assert.AreEqual(sizes[b], FrameVideoLz4Decoder.Decode(blocks[b], blocks[b].Length, exact, sizes[b]), $"block {b}, exact");
+
+                // Capacity is the frame plus Slack, and 8 guard bytes follow it.
+                byte[] fast = new byte[sizes[b] + FrameVideoLz4Decoder.Slack + 8];
+                for (int i = 0; i < fast.Length; i++)
+                {
+                    fast[i] = 0xCD;
+                }
+
+                Assert.AreEqual(sizes[b], FrameVideoLz4Decoder.Decode(blocks[b], blocks[b].Length, fast, sizes[b], sizes[b] + FrameVideoLz4Decoder.Slack), $"block {b}, with slack");
+
+                for (int i = 0; i < sizes[b]; i++)
+                {
+                    Assert.AreEqual(exact[i], fast[i], $"block {b}, byte {i}");
+                }
+
+                for (int i = sizes[b] + FrameVideoLz4Decoder.Slack; i < fast.Length; i++)
+                {
+                    Assert.AreEqual(0xCD, fast[i], $"block {b} wrote guard byte {i}");
+                }
+            }
+
+            CollectionAssert.AreEqual(expected, Slice(DecodeWithSlack(block, 298), 298));
+        }
+
+        [Test]
+        public void Decode_RandomBytesWithSlack_NeverWritePastTheCapacity()
+        {
+            Random random = new Random(4321);
+            byte[] block = new byte[64];
+            const int Length = 48;
+            const int Capacity = Length + FrameVideoLz4Decoder.Slack;
+            byte[] output = new byte[Capacity + 16];
+
+            for (int run = 0; run < 10000; run++)
+            {
+                int length = random.Next(1, 65);
+                random.NextBytes(block);
+
+                for (int i = 0; i < output.Length; i++)
+                {
+                    output[i] = 0xCD;
+                }
+
+                int written = FrameVideoLz4Decoder.Decode(block, length, output, Length, Capacity);
+
+                Assert.IsTrue(written == -1 || (written >= 0 && written <= Length), $"run {run} returned {written}");
+                for (int i = Capacity; i < output.Length; i++)
+                {
+                    Assert.AreEqual(0xCD, output[i], $"run {run} wrote byte {i}");
+                }
+            }
+        }
+
+        static byte[] DecodeWithSlack(byte[] block, int size)
+        {
+            byte[] output = new byte[size + FrameVideoLz4Decoder.Slack];
+            Assert.AreEqual(size, FrameVideoLz4Decoder.Decode(block, block.Length, output, size, output.Length));
+            return output;
+        }
+
+        static byte[] Slice(byte[] bytes, int count)
+        {
+            byte[] slice = new byte[count];
+            Buffer.BlockCopy(bytes, 0, slice, 0, count);
+            return slice;
+        }
+
         static byte[] Filled(int count, byte value)
         {
             byte[] bytes = new byte[count];

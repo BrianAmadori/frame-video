@@ -17,20 +17,24 @@ namespace Brian.FrameVideo
 #endif
 
         /// <summary>
-        /// Decodes one LZ4 block, as <see cref="FrameVideoLz4Decoder.Decode(byte*, int, byte*, int)"/> does.
+        /// Decodes one LZ4 block, as <see cref="FrameVideoLz4Decoder.Decode(byte*, int, byte*, int, int)"/> does.
         /// Returns the bytes written, or -1 when the block is malformed or doesn't fit.
+        /// A <paramref name="destinationCapacity"/> at least <see cref="FrameVideoLz4Decoder.Slack"/> bytes past <paramref name="destinationLength"/>
+        /// turns on the fast whole-step copies.
         /// </summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int Decode(byte* source, int sourceLength, byte* destination, int destinationLength)
+        public static int Decode(byte* source, int sourceLength, byte* destination, int destinationLength, int destinationCapacity)
         {
-            return FrameVideoLz4Decoder.Decode(source, sourceLength, destination, destinationLength);
+            return FrameVideoLz4Decoder.Decode(source, sourceLength, destination, destinationLength, destinationCapacity);
         }
 
         /// <summary>
         /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block from <paramref name="source"/> into the first
-        /// <paramref name="destinationLength"/> bytes of <paramref name="destination"/>, through <see cref="Decode(byte*, int, byte*, int)"/>.
+        /// <paramref name="destinationLength"/> bytes of <paramref name="destination"/>, through <see cref="Decode(byte*, int, byte*, int, int)"/>.
+        /// The rest of the array serves as slack, so an array <see cref="FrameVideoLz4Decoder.Slack"/> bytes longer than the frame decodes fastest,
+        /// and the bytes past <paramref name="destinationLength"/> are left undefined.
         /// </summary>
         public static int Decode(byte[] source, int sourceLength, byte[] destination, int destinationLength)
         {
@@ -42,7 +46,7 @@ namespace Brian.FrameVideo
             {
                 fixed (byte* to = destination)
                 {
-                    return Decode(from, sourceLength, to, destinationLength);
+                    return Decode(from, sourceLength, to, destinationLength, destination.Length);
                 }
             }
         }

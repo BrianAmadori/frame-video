@@ -54,6 +54,13 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(frame.Length, FrameVideoFrameUnpacker.Decode(packed, packedSize, unpacked, unpacked.Length));
                 CollectionAssert.AreEqual(frame, unpacked, "FrameVideoFrameUnpacker unpacked different bytes.");
 
+                // With slack past the frame, both decoders take the fast whole-step copies.
+                byte[] withSlack = new byte[frame.Length + FrameVideoLz4Decoder.Slack];
+                Assert.AreEqual(frame.Length, FrameVideoFrameUnpacker.Decode(packed, packedSize, withSlack, frame.Length));
+                AssertStartsWith(frame, withSlack, "FrameVideoFrameUnpacker with slack");
+                Assert.AreEqual(frame.Length, FrameVideoLz4Decoder.Decode(packed, packedSize, withSlack, frame.Length, withSlack.Length));
+                AssertStartsWith(frame, withSlack, "The Core decoder with slack");
+
                 rawBytes += frame.Length;
                 packedBytes += packedSize;
             }
@@ -163,7 +170,7 @@ namespace Brian.FrameVideo.Tests
 
             StringBuilder report = new StringBuilder();
             report.AppendLine($"P4: Burst installed {FrameVideoFrameUnpacker.HasBurst}. Times are microseconds per frame, average over passes 2 to 6, on a worker thread.");
-            report.AppendLine("video | size | frames | raw bytes | L09_HC bytes (%) | L12_MAX bytes (%) | unpacker avg | unpacker worst | managed avg | managed worst | main thread largest frame, unpacker | main thread largest frame, managed");
+            report.AppendLine("video | size | frames | raw bytes | L09_HC bytes (%) | L12_MAX bytes (%) | Burst exact avg | Burst fast avg | Burst fast worst | managed exact avg | managed fast avg | managed fast worst | main thread largest frame, Burst fast | main thread largest frame, managed fast");
 
             double worstLargeFrameMicros = 0;
 
@@ -181,22 +188,25 @@ namespace Brian.FrameVideo.Tests
                 long size09 = packed09.Sum(frame => (long)frame.Length);
                 long size12 = packed12.Sum(frame => (long)frame.Length);
 
-                byte[] output = new byte[frames.Max(frame => frame.Length)];
-                AssertUnpacksAll(frames, packed09, output);
+                byte[] output = new byte[frames.Max(frame => frame.Length) + FrameVideoLz4Decoder.Slack];
+                AssertUnpacksAll(frames, packed09, output, false);
+                AssertUnpacksAll(frames, packed09, output, true);
 
-                Timing unpacker = TimeOnWorkerThread(frames, packed09, output, true);
-                Timing managed = TimeOnWorkerThread(frames, packed09, output, false);
+                Timing burstExact = TimeOnWorkerThread(frames, packed09, output, true, false);
+                Timing burstFast = TimeOnWorkerThread(frames, packed09, output, true, true);
+                Timing managedExact = TimeOnWorkerThread(frames, packed09, output, false, false);
+                Timing managedFast = TimeOnWorkerThread(frames, packed09, output, false, true);
 
                 int largest = frames.IndexOf(frames.OrderByDescending(frame => frame.Length).First());
-                double mainUnpacker = TimeOne(frames[largest], packed09[largest], output, true);
+                double mainBurst = TimeOne(frames[largest], packed09[largest], output, true);
                 double mainManaged = TimeOne(frames[largest], packed09[largest], output, false);
 
                 bool isLargeFrame = header.width * header.height >= 960 * 540;
                 if (isLargeFrame)
-                    worstLargeFrameMicros = Math.Max(worstLargeFrameMicros, unpacker.averageMicros);
+                    worstLargeFrameMicros = Math.Max(worstLargeFrameMicros, burstFast.averageMicros);
 
                 report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {header.width}x{header.height} | {frames.Count} | {raw} | {size09} ({100.0 * size09 / raw:F1}%) | {size12} ({100.0 * size12 / raw:F1}%) | "
-                                  + $"{unpacker.averageMicros:F1} | {unpacker.worstMicros:F1} | {managed.averageMicros:F1} | {managed.worstMicros:F1} | {mainUnpacker:F1} | {mainManaged:F1}");
+                                  + $"{burstExact.averageMicros:F1} | {burstFast.averageMicros:F1} | {burstFast.worstMicros:F1} | {managedExact.averageMicros:F1} | {managedFast.averageMicros:F1} | {managedFast.worstMicros:F1} | {mainBurst:F1} | {mainManaged:F1}");
             }
 
             Log(report.ToString());
@@ -271,7 +281,7 @@ namespace Brian.FrameVideo.Tests
             return result;
         }
 
-        static Timing TimeOnWorkerThread(List<byte[]> frames, List<byte[]> packed, byte[] output, bool throughUnpacker)
+        static Timing TimeOnWorkerThread(List<byte[]> frames, List<byte[]> packed, byte[] output, bool throughUnpacker, bool useSlack)
         {
             Timing timing = new Timing();
             Exception failure = null;
@@ -290,7 +300,7 @@ namespace Brian.FrameVideo.Tests
                         for (int i = 0; i < frames.Count; i++)
                         {
                             watch.Restart();
-                            Decode(packed[i], output, frames[i].Length, throughUnpacker);
+                            Decode(packed[i], output, frames[i].Length, throughUnpacker, useSlack);
                             watch.Stop();
 
                             // The first pass warms up, and may still run managed code while Burst compiles.
@@ -327,36 +337,55 @@ namespace Brian.FrameVideo.Tests
 
         static double TimeOne(byte[] frame, byte[] packed, byte[] output, bool throughUnpacker)
         {
-            Decode(packed, output, frame.Length, throughUnpacker);
+            Decode(packed, output, frame.Length, throughUnpacker, true);
 
             Stopwatch watch = Stopwatch.StartNew();
-            Decode(packed, output, frame.Length, throughUnpacker);
+            Decode(packed, output, frame.Length, throughUnpacker, true);
             watch.Stop();
 
             return watch.Elapsed.TotalMilliseconds * 1000;
         }
 
-        static void Decode(byte[] packed, byte[] output, int frameSize, bool throughUnpacker)
+        /// <summary>Decodes through Burst or the managed Core decoder, with the slack past the frame (fast copies) or none (exact copies).</summary>
+        static unsafe void Decode(byte[] packed, byte[] output, int frameSize, bool throughUnpacker, bool useSlack)
         {
-            int written = throughUnpacker
-                ? FrameVideoFrameUnpacker.Decode(packed, packed.Length, output, frameSize)
-                : FrameVideoLz4Decoder.Decode(packed, packed.Length, output, frameSize);
+            int capacity = useSlack ? output.Length : frameSize;
+            int written;
+
+            fixed (byte* from = packed)
+            {
+                fixed (byte* to = output)
+                {
+                    written = throughUnpacker
+                        ? FrameVideoFrameUnpacker.Decode(from, packed.Length, to, frameSize, capacity)
+                        : FrameVideoLz4Decoder.Decode(from, packed.Length, to, frameSize, capacity);
+                }
+            }
 
             if (written != frameSize)
                 throw new InvalidDataException($"A frame unpacked to {written} bytes instead of {frameSize}.");
         }
 
-        static void AssertUnpacksAll(List<byte[]> frames, List<byte[]> packed, byte[] output)
+        static void AssertUnpacksAll(List<byte[]> frames, List<byte[]> packed, byte[] output, bool useSlack)
         {
             for (int i = 0; i < frames.Count; i++)
             {
-                Decode(packed[i], output, frames[i].Length, true);
+                Decode(packed[i], output, frames[i].Length, true, useSlack);
 
                 for (int b = 0; b < frames[i].Length; b++)
                 {
                     if (output[b] != frames[i][b])
                         Assert.Fail($"Frame {i} unpacked differently at byte {b}.");
                 }
+            }
+        }
+
+        static void AssertStartsWith(byte[] expected, byte[] actual, string what)
+        {
+            for (int i = 0; i < expected.Length; i++)
+            {
+                if (actual[i] != expected[i])
+                    Assert.Fail($"{what} unpacked differently at byte {i}.");
             }
         }
 
