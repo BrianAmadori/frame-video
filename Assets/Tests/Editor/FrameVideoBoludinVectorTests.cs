@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    public class FrameVideoWordCodeVectorTests
+    public class FrameVideoBoludinVectorTests
     {
         /// <summary>
         /// Packs frames of every small stored count, odd and even, and checks both vector decoders give the same bytes as the scalar one.
@@ -50,22 +50,22 @@ namespace Brian.FrameVideo.Tests
 
             // Every frame three times, so most words reach the 3 uses a 2-byte position needs.
             List<byte[]> bakeFrames = frames.Concat(frames).Concat(frames).ToList();
-            FrameVideoWordTables tables = FrameVideoWordTables.Build(bakeFrames, bakeFrames.Select(frame => frame.Length).ToList(), blockCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(bakeFrames, bakeFrames.Select(frame => frame.Length).ToList(), blockCount);
             Assert.AreEqual(0, tables.flags);
 
-            byte* lookup = FrameVideoWordCodeVectors.Lookup;
+            byte* lookup = FrameVideoBoludinSsse3.Lookup;
             byte[] packed = null;
 
             foreach (byte[] frame in frames)
             {
-                int size = FrameVideoWordCodes.Encode(frame, frame.Length, blockCount, tables, ref packed);
-                byte[] source = new byte[size + FrameVideoWordCodes.Slack];
+                int size = FrameVideoBoludin.Encode(frame, frame.Length, blockCount, tables, ref packed);
+                byte[] source = new byte[size + FrameVideoBoludin.Slack];
                 Buffer.BlockCopy(packed, 0, source, 0, size);
 
                 byte[] scalar = new byte[frame.Length];
                 byte[] vector = new byte[frame.Length];
                 byte[] neon = new byte[frame.Length];
-                Assert.AreEqual(frame.Length, FrameVideoWordCodes.Decode(source, size, scalar, frame.Length, blockCount, tables));
+                Assert.AreEqual(frame.Length, FrameVideoBoludin.Decode(source, size, scalar, frame.Length, blockCount, tables));
 
                 int written;
                 int neonWritten;
@@ -75,8 +75,8 @@ namespace Brian.FrameVideo.Tests
                 fixed (uint* endpointTable = tables.endpointTable)
                 fixed (uint* selectorTable = tables.selectorTable)
                 {
-                    written = FrameVideoWordCodeVectors.Unpack(from, size, to, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
-                    neonWritten = FrameVideoWordCodeNeon.Unpack(from, size, toNeon, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    written = FrameVideoBoludinSsse3.Unpack(from, size, to, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    neonWritten = FrameVideoBoludinNeon.Unpack(from, size, toNeon, frame.Length, blockCount, endpointTable, selectorTable, tables.flags, lookup);
                 }
 
                 Assert.AreEqual(frame.Length, written);

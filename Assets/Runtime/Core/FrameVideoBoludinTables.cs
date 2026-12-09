@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// A BC1 video's word tables for <see cref="FrameVideoWordCodes"/>: one table of endpoint words and one of selector words, for the whole video.
+    /// A BC1 video's word tables for <see cref="FrameVideoBoludin"/>: one table of endpoint words and one of selector words, for the whole video.
     /// </summary>
     /// <remarks>
     /// Without lookback, a kind's table holds the 256 most used words, at the positions code 1 reads, then up to 65,536 more words
@@ -12,15 +12,15 @@ namespace Brian.FrameVideo
     /// instead, so the table holds up to 65,536 words, all at the positions code 2 reads. A use is a word that differs from the
     /// word before it in its frame, because code 0 covers a repeat.
     /// </remarks>
-    public sealed class FrameVideoWordTables
+    public sealed class FrameVideoBoludinTables
     {
         /// <summary>The fewest uses that earn a word a 2-byte position: it saves 2 bytes per use, and costs 4 in the table.</summary>
         public const int MinimumUses = 3;
 
         /// <summary>The most words a kind's stored table holds.</summary>
-        public const int MaxStoredWords = FrameVideoWordCodes.TableLength;
+        public const int MaxStoredWords = FrameVideoBoludin.TableLength;
 
-        /// <summary><see cref="FrameVideoWordCodes.EndpointLookback"/> and <see cref="FrameVideoWordCodes.SelectorLookback"/>.</summary>
+        /// <summary><see cref="FrameVideoBoludin.EndpointLookback"/> and <see cref="FrameVideoBoludin.SelectorLookback"/>.</summary>
         public readonly int flags;
 
         /// <summary>The endpoint table as the stream file stores it.</summary>
@@ -29,10 +29,10 @@ namespace Brian.FrameVideo
         /// <summary>The selector table as the stream file stores it.</summary>
         public readonly uint[] selectorWords;
 
-        /// <summary>The endpoint table as the decoder reads it: <see cref="FrameVideoWordCodes.TableLength"/> words.</summary>
+        /// <summary>The endpoint table as the decoder reads it: <see cref="FrameVideoBoludin.TableLength"/> words.</summary>
         public readonly uint[] endpointTable;
 
-        /// <summary>The selector table as the decoder reads it: <see cref="FrameVideoWordCodes.TableLength"/> words.</summary>
+        /// <summary>The selector table as the decoder reads it: <see cref="FrameVideoBoludin.TableLength"/> words.</summary>
         public readonly uint[] selectorTable;
 
         readonly Dictionary<uint, int>[] positions = new Dictionary<uint, int>[2];
@@ -40,9 +40,9 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Makes the tables from the words a stream file stores. A lookback kind's words start at position 256, past the 1-byte positions.
         /// </summary>
-        public FrameVideoWordTables(int flags, uint[] endpointWords, uint[] selectorWords)
+        public FrameVideoBoludinTables(int flags, uint[] endpointWords, uint[] selectorWords)
         {
-            bool hasKnownFlags = (flags & ~(FrameVideoWordCodes.EndpointLookback | FrameVideoWordCodes.SelectorLookback)) == 0;
+            bool hasKnownFlags = (flags & ~(FrameVideoBoludin.EndpointLookback | FrameVideoBoludin.SelectorLookback)) == 0;
             if (!hasKnownFlags)
                 throw new ArgumentException($"The word table flags {flags} hold an unknown bit.", nameof(flags));
 
@@ -59,7 +59,7 @@ namespace Brian.FrameVideo
         /// <summary>The longest stored table a kind can have with or without lookback.</summary>
         public static int LongestStoredTable(bool isLookback)
         {
-            return isLookback ? FrameVideoWordCodes.TableLength - FrameVideoWordCodes.HotWordCount : FrameVideoWordCodes.TableLength;
+            return isLookback ? FrameVideoBoludin.TableLength - FrameVideoBoludin.HotWordCount : FrameVideoBoludin.TableLength;
         }
 
         /// <summary>
@@ -72,7 +72,7 @@ namespace Brian.FrameVideo
         /// <param name="allowLookback">
         /// True to let a kind use lookback. Only the scalar decoder reads lookback, so tables built for the vector decoder leave it off.
         /// </param>
-        public static FrameVideoWordTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, bool allowLookback = false)
+        public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, bool allowLookback = false)
         {
             int[] mapLengths = new int[frames.Count];
             for (int i = 0; i < frames.Count; i++)
@@ -99,10 +99,10 @@ namespace Brian.FrameVideo
                 bool isLookback = lookbackSize < plainSize;
                 words[kind] = isLookback ? lookback : plain;
                 if (isLookback)
-                    flags |= kind == 0 ? FrameVideoWordCodes.EndpointLookback : FrameVideoWordCodes.SelectorLookback;
+                    flags |= kind == 0 ? FrameVideoBoludin.EndpointLookback : FrameVideoBoludin.SelectorLookback;
             }
 
-            return new FrameVideoWordTables(flags, words[0], words[1]);
+            return new FrameVideoBoludinTables(flags, words[0], words[1]);
         }
 
         /// <summary>Returns each table word's position in the decoder's table, for kind 0 (endpoints) or 1 (selectors). The first position wins.</summary>
@@ -116,12 +116,12 @@ namespace Brian.FrameVideo
 
         static bool IsLookback(int flags, int kind)
         {
-            return (flags & (kind == 0 ? FrameVideoWordCodes.EndpointLookback : FrameVideoWordCodes.SelectorLookback)) != 0;
+            return (flags & (kind == 0 ? FrameVideoBoludin.EndpointLookback : FrameVideoBoludin.SelectorLookback)) != 0;
         }
 
         static Dictionary<uint, int> PositionsOf(uint[] words, bool isLookback)
         {
-            int start = isLookback ? FrameVideoWordCodes.HotWordCount : 0;
+            int start = isLookback ? FrameVideoBoludin.HotWordCount : 0;
             Dictionary<uint, int> result = new Dictionary<uint, int>(words.Length);
 
             for (int i = 0; i < words.Length; i++)
@@ -141,8 +141,8 @@ namespace Brian.FrameVideo
             if (words.Length > LongestStoredTable(isLookback))
                 throw new ArgumentException($"A word table holds at most {LongestStoredTable(isLookback)} words, but got {words.Length}.", nameof(words));
 
-            uint[] table = new uint[FrameVideoWordCodes.TableLength];
-            Array.Copy(words, 0, table, isLookback ? FrameVideoWordCodes.HotWordCount : 0, words.Length);
+            uint[] table = new uint[FrameVideoBoludin.TableLength];
+            Array.Copy(words, 0, table, isLookback ? FrameVideoBoludin.HotWordCount : 0, words.Length);
             return table;
         }
 
@@ -150,13 +150,13 @@ namespace Brian.FrameVideo
         static uint[] PlainTable(List<uint> order, Dictionary<uint, int> uses)
         {
             List<uint> table = new List<uint>();
-            int hot = Math.Min(order.Count, FrameVideoWordCodes.HotWordCount);
+            int hot = Math.Min(order.Count, FrameVideoBoludin.HotWordCount);
             for (int i = 0; i < hot; i++)
             {
                 table.Add(order[i]);
             }
 
-            int warmEnd = Math.Min(order.Count, FrameVideoWordCodes.TableLength);
+            int warmEnd = Math.Min(order.Count, FrameVideoBoludin.TableLength);
             List<uint> warm = new List<uint>();
             for (int i = hot; i < warmEnd; i++)
             {
@@ -167,7 +167,7 @@ namespace Brian.FrameVideo
             if (warm.Count > 0)
             {
                 // Padding repeats the first word, so a padded position never wins a word's first position.
-                while (table.Count < FrameVideoWordCodes.HotWordCount)
+                while (table.Count < FrameVideoBoludin.HotWordCount)
                 {
                     table.Add(table[0]);
                 }
@@ -184,9 +184,9 @@ namespace Brian.FrameVideo
             List<uint> table = new List<uint>();
             int longest = LongestStoredTable(true);
 
-            for (int i = 0; i < order.Count && i < FrameVideoWordCodes.TableLength && table.Count < longest; i++)
+            for (int i = 0; i < order.Count && i < FrameVideoBoludin.TableLength && table.Count < longest; i++)
             {
-                if (i < FrameVideoWordCodes.HotWordCount || uses[order[i]] >= MinimumUses)
+                if (i < FrameVideoBoludin.HotWordCount || uses[order[i]] >= MinimumUses)
                     table.Add(order[i]);
             }
 
@@ -203,7 +203,7 @@ namespace Brian.FrameVideo
                 byte[] frame = frames[f];
                 uint previous = 0;
 
-                for (int offset = mapLengths[f] + 4 * kind; offset < frameSizes[f]; offset += FrameVideoWordCodes.BlockSize)
+                for (int offset = mapLengths[f] + 4 * kind; offset < frameSizes[f]; offset += FrameVideoBoludin.BlockSize)
                 {
                     uint word = BitConverter.ToUInt32(frame, offset);
                     if (word != previous)
@@ -234,11 +234,11 @@ namespace Brian.FrameVideo
             for (int f = 0; f < frames.Count; f++)
             {
                 byte[] frame = frames[f];
-                FrameVideoWordCodes.WordCoder coder = new FrameVideoWordCodes.WordCoder(tablePositions, isLookback);
+                FrameVideoBoludin.BoludinEncoder coder = new FrameVideoBoludin.BoludinEncoder(tablePositions, isLookback);
                 int cursor = 0;
                 int block = 0;
 
-                for (int offset = mapLengths[f] + 4 * kind; offset < frameSizes[f]; offset += FrameVideoWordCodes.BlockSize)
+                for (int offset = mapLengths[f] + 4 * kind; offset < frameSizes[f]; offset += FrameVideoBoludin.BlockSize)
                 {
                     coder.Code(BitConverter.ToUInt32(frame, offset), block, null, ref cursor);
                     block++;

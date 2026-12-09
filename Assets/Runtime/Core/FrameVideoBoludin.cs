@@ -5,11 +5,11 @@ using System.Runtime.CompilerServices;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Packs a BC1 frame with per-video word tables and a 2-bit code per word, and unpacks it.
+    /// Boludin, the package's lossless compressor for BC1 frames: per-video word tables with a 2-bit code per word. Packs a frame and unpacks it.
     /// </summary>
     /// <remarks>
     /// A BC1 block is two 4-byte words: an endpoint word, then a selector word. Each word kind has its own table for the whole video,
-    /// held in <see cref="FrameVideoWordTables"/>. Every word in a frame gets a 2-bit code:
+    /// held in <see cref="FrameVideoBoludinTables"/>. Every word in a frame gets a 2-bit code:
     /// <list type="bullet">
     /// <item>0: the previous block's word of the same kind, with no data bytes. Before the frame's first block, that word is 0.</item>
     /// <item>1: one data byte. It is a position in the 256 most used words, or, when the kind uses lookback, it reads the word 2 to 257 blocks back in the same frame.</item>
@@ -22,7 +22,7 @@ namespace Brian.FrameVideo
     /// The decoder uses pointers and no managed objects, so Burst compiles it when a Burst-compiled method calls it, as
     /// <c>FrameVideoFrameUnpacker</c> does. Its loop has no branch that depends on a code, so mixed codes cost the same as uniform ones.
     /// </remarks>
-    public static unsafe class FrameVideoWordCodes
+    public static unsafe class FrameVideoBoludin
     {
         /// <summary>
         /// The spare bytes past a packed frame a decoder needs. The scalar decoder reads 4 bytes for every word, whatever its code,
@@ -36,13 +36,13 @@ namespace Brian.FrameVideo
         /// <summary>The words a 1-byte position reaches.</summary>
         public const int HotWordCount = 256;
 
-        /// <summary>A <see cref="FrameVideoWordTables.flags"/> bit: code 1 reads an earlier endpoint word of the frame, instead of the table.</summary>
+        /// <summary>A <see cref="FrameVideoBoludinTables.flags"/> bit: code 1 reads an earlier endpoint word of the frame, instead of the table.</summary>
         public const int EndpointLookback = 1;
 
-        /// <summary>A <see cref="FrameVideoWordTables.flags"/> bit: code 1 reads an earlier selector word of the frame, instead of the table.</summary>
+        /// <summary>A <see cref="FrameVideoBoludinTables.flags"/> bit: code 1 reads an earlier selector word of the frame, instead of the table.</summary>
         public const int SelectorLookback = 2;
 
-        /// <summary>The block size of BC1, the only format the word codes pack.</summary>
+        /// <summary>The block size of BC1, the only format Boludin packs.</summary>
         public const int BlockSize = 8;
 
         /// <summary>
@@ -294,7 +294,7 @@ namespace Brian.FrameVideo
         /// <param name="frameSize">The frame's unpacked size.</param>
         /// <param name="blockCount">The frame's block count.</param>
         /// <param name="tables">The video's tables.</param>
-        public static int Decode(byte[] source, int sourceLength, byte[] destination, int frameSize, int blockCount, FrameVideoWordTables tables)
+        public static int Decode(byte[] source, int sourceLength, byte[] destination, int frameSize, int blockCount, FrameVideoBoludinTables tables)
         {
             bool fits = sourceLength > 0 && (long)sourceLength + Slack <= source.Length && frameSize > 0 && frameSize <= destination.Length;
             if (!fits)
@@ -315,9 +315,9 @@ namespace Brian.FrameVideo
         /// <param name="frame">The frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameSize">The frame's size in bytes.</param>
         /// <param name="blockCount">The frame's block count.</param>
-        /// <param name="tables">The video's tables, from <see cref="FrameVideoWordTables.Build"/>.</param>
+        /// <param name="tables">The video's tables, from <see cref="FrameVideoBoludinTables.Build"/>.</param>
         /// <param name="destination">Receives the packed frame. Grows when it is too small.</param>
-        public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoWordTables tables, ref byte[] destination)
+        public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination)
         {
             int mapLength = FrameVideoBlockMap.Read(frame, frameSize, blockCount, null);
             int storedCount = (frameSize - mapLength) / BlockSize;
@@ -332,8 +332,8 @@ namespace Brian.FrameVideo
             Buffer.BlockCopy(frame, 0, destination, 0, mapLength);
             Array.Clear(destination, mapLength, codeLength);
 
-            WordCoder endpoints = new WordCoder(tables.PositionsOf(0), (tables.flags & EndpointLookback) != 0);
-            WordCoder selectors = new WordCoder(tables.PositionsOf(1), (tables.flags & SelectorLookback) != 0);
+            BoludinEncoder endpoints = new BoludinEncoder(tables.PositionsOf(0), (tables.flags & EndpointLookback) != 0);
+            BoludinEncoder selectors = new BoludinEncoder(tables.PositionsOf(1), (tables.flags & SelectorLookback) != 0);
             int cursor = mapLength + codeLength;
 
             for (int block = 0; block < storedCount; block++)
@@ -351,7 +351,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>Picks each word's code and writes its data bytes, for one word kind of one frame.</summary>
-        internal struct WordCoder
+        internal struct BoludinEncoder
         {
             readonly Dictionary<uint, int> positions;
             readonly bool isLookback;
@@ -360,7 +360,7 @@ namespace Brian.FrameVideo
 
             /// <param name="positions">Each table word's position in the decoder's table.</param>
             /// <param name="isLookback">True when code 1 reads an earlier word of the frame instead of the table.</param>
-            public WordCoder(Dictionary<uint, int> positions, bool isLookback)
+            public BoludinEncoder(Dictionary<uint, int> positions, bool isLookback)
             {
                 this.positions = positions;
                 this.isLookback = isLookback;

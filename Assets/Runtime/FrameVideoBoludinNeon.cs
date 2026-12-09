@@ -6,8 +6,8 @@ using static Unity.Burst.Intrinsics.Arm.Neon;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoWordCodes"/> two blocks at a time with NEON on 64-bit ARM,
-    /// as <see cref="FrameVideoWordCodeVectors"/> does with SSSE3 on x86. Other CPUs and managed code take the scalar loop.
+    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> two blocks at a time with NEON on 64-bit ARM,
+    /// as <see cref="FrameVideoBoludinSsse3"/> does with SSSE3 on x86. Other CPUs and managed code take the scalar loop.
     /// </summary>
     /// <remarks>
     /// It has its own class because Burst compiles every Burst entry of a class as one group. In an x86 editor, Burst rejected NEON calls that
@@ -17,12 +17,12 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
 #endif
-    public static unsafe class FrameVideoWordCodeNeon
+    public static unsafe class FrameVideoBoludinNeon
     {
         /// <summary>
-        /// Unpacks one packed frame through Burst, as <see cref="FrameVideoWordCodeVectors.Unpack"/> does, with NEON where the CPU has it.
+        /// Unpacks one packed frame through Burst, as <see cref="FrameVideoBoludinSsse3.Unpack"/> does, with NEON where the CPU has it.
         /// </summary>
-        /// <param name="lookup">The table from <see cref="FrameVideoWordCodeVectors.Lookup"/>.</param>
+        /// <param name="lookup">The table from <see cref="FrameVideoBoludinSsse3.Lookup"/>.</param>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -32,22 +32,22 @@ namespace Brian.FrameVideo
             if (flags == 0 && IsNeonSupported)
                 return DecodeNeon(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, lookup);
 #endif
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
         }
 
         /// <summary>
-        /// Sets <paramref name="path"/> to <see cref="FrameVideoWordCodeVectors.NeonPath"/> when <see cref="Unpack"/> takes NEON,
-        /// else to <see cref="FrameVideoWordCodeVectors.ScalarPath"/>. Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code.
+        /// Sets <paramref name="path"/> to <see cref="FrameVideoBoludinSsse3.NeonPath"/> when <see cref="Unpack"/> takes NEON,
+        /// else to <see cref="FrameVideoBoludinSsse3.ScalarPath"/>. Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code.
         /// </summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
         public static void ReadPath(ref int path, ref int isBurst)
         {
-            path = FrameVideoWordCodeVectors.ScalarPath;
+            path = FrameVideoBoludinSsse3.ScalarPath;
 #if FRAME_VIDEO_BURST
             if (IsNeonSupported)
-                path = FrameVideoWordCodeVectors.NeonPath;
+                path = FrameVideoBoludinSsse3.NeonPath;
 #endif
             isBurst = 1;
             MarkManaged(ref isBurst);
@@ -70,7 +70,7 @@ namespace Brian.FrameVideo
         {
             if (IsNeonSupported)
             {
-                int mapLength = FrameVideoWordCodes.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
+                int mapLength = FrameVideoBoludin.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
                 if (mapLength < 0)
                     return -1;
 
@@ -78,13 +78,13 @@ namespace Brian.FrameVideo
                 byte* data = codes + ((storedCount + 1) >> 1);
                 byte* output = destination + mapLength;
                 int pairCount = storedCount >> 1;
-                byte* lengths = lookup + FrameVideoWordCodeVectors.LengthsOffset;
+                byte* lengths = lookup + FrameVideoBoludinSsse3.LengthsOffset;
                 v128 carry = new v128(0u);
 
                 v128 two = vdupq_n_u32(2u);
                 v128 three = vdupq_n_u32(3u);
                 v128 zero = vdupq_n_u32(0u);
-                v128 secondPart = vdupq_n_u32((uint)FrameVideoWordCodes.HotWordCount);
+                v128 secondPart = vdupq_n_u32((uint)FrameVideoBoludin.HotWordCount);
 
                 for (int pair = 0; pair < pairCount; pair++)
                 {
@@ -92,7 +92,7 @@ namespace Brian.FrameVideo
                     if (IsNeonSupported)
                     {
                         int codeByte = codes[pair];
-                        byte* entry = lookup + codeByte * FrameVideoWordCodeVectors.EntrySize;
+                        byte* entry = lookup + codeByte * FrameVideoBoludinSsse3.EntrySize;
                         v128 values = vqtbl1q_u8(vld1q_u8(data), vld1q_u8(entry));
                         v128 laneCodes = vld1q_u8(entry + 16);
                         data += lengths[codeByte];
@@ -116,12 +116,12 @@ namespace Brian.FrameVideo
 
                 // An odd count leaves one block, which the scalar loop finishes from the carried words.
                 if ((storedCount & 1) != 0)
-                    FrameVideoWordCodes.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
+                    FrameVideoBoludin.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
 
                 return frameSize;
             }
 
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
         }
 #endif
     }

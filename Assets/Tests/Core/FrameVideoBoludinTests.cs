@@ -7,7 +7,7 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    public class FrameVideoWordCodesTests
+    public class FrameVideoBoludinTests
     {
         /// <summary>Endpoint table words: 0xE0000000 + i at the 256 1-byte positions, then 0xE1000000 at 2-byte position 0.</summary>
         static uint[] EndpointWords()
@@ -28,7 +28,7 @@ namespace Brian.FrameVideo.Tests
 
         static byte[] WithSlack(params byte[] packed)
         {
-            return packed.Concat(new byte[FrameVideoWordCodes.Slack]).ToArray();
+            return packed.Concat(new byte[FrameVideoBoludin.Slack]).ToArray();
         }
 
         // A 4-block frame whose map stores blocks 0 to 2: runs 0 empty, 3 stored, 1 empty.
@@ -36,10 +36,10 @@ namespace Brian.FrameVideo.Tests
         const int BlockCount = 4;
         const int FrameSize = 3 + 3 * 8;
 
-        static byte[] Decode(byte[] packed, FrameVideoWordTables tables)
+        static byte[] Decode(byte[] packed, FrameVideoBoludinTables tables)
         {
             byte[] output = new byte[FrameSize];
-            int written = FrameVideoWordCodes.Decode(packed, packed.Length - FrameVideoWordCodes.Slack, output, FrameSize, BlockCount, tables);
+            int written = FrameVideoBoludin.Decode(packed, packed.Length - FrameVideoBoludin.Slack, output, FrameSize, BlockCount, tables);
             Assert.AreEqual(FrameSize, written);
             return output;
         }
@@ -47,7 +47,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_EachCode_GivesItsWord()
         {
-            FrameVideoWordTables tables = new FrameVideoWordTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
 
             // Block 0: endpoint code 1 (position 5), selector code 3 (the word itself).
             // Block 1: endpoint code 0 (block 0's word), selector code 2 (2-byte position 0).
@@ -63,7 +63,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_CodeZeroAtTheFirstBlock_GivesZero()
         {
-            FrameVideoWordTables tables = new FrameVideoWordTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
             byte[] packed = WithSlack(Map.Concat(new byte[] { 0x00, 0x00 }).ToArray());
 
             byte[] expected = Map.Concat(new byte[3 * 8]).ToArray();
@@ -74,7 +74,7 @@ namespace Brian.FrameVideo.Tests
         public void Decode_EndpointLookback_ReadsTheWordTwoBlocksBack()
         {
             // With lookback, the stored table starts at 2-byte position 0: the endpoint table holds 0xE1000000 there.
-            FrameVideoWordTables tables = new FrameVideoWordTables(FrameVideoWordCodes.EndpointLookback, new[] { 0xE1000000u }, SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(FrameVideoBoludin.EndpointLookback, new[] { 0xE1000000u }, SelectorWords());
 
             // Block 0: endpoint code 3 (0x11111111). Block 1: endpoint code 2 (position 0). Block 2: endpoint code 1, byte 0, 2 blocks back.
             // Every selector is code 1 (position 7) or code 0.
@@ -89,20 +89,20 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_DataLengthNotMatchingTheCodes_Fails()
         {
-            FrameVideoWordTables tables = new FrameVideoWordTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
             byte[] output = new byte[FrameSize];
 
             // Codes that ask for 1 byte, followed by 2.
             byte[] packed = WithSlack(Map.Concat(new byte[] { 0x01, 0x00, 0x05, 0x06 }).ToArray());
-            Assert.AreEqual(-1, FrameVideoWordCodes.Decode(packed, packed.Length - FrameVideoWordCodes.Slack, output, FrameSize, BlockCount, tables));
+            Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length - FrameVideoBoludin.Slack, output, FrameSize, BlockCount, tables));
 
             // An odd count's last code byte asks for data for a block that isn't there.
             packed = WithSlack(Map.Concat(new byte[] { 0x00, 0x10, 0x05 }).ToArray());
-            Assert.AreEqual(-1, FrameVideoWordCodes.Decode(packed, packed.Length - FrameVideoWordCodes.Slack, output, FrameSize, BlockCount, tables));
+            Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length - FrameVideoBoludin.Slack, output, FrameSize, BlockCount, tables));
 
             // No spare bytes after the frame.
             packed = Map.Concat(new byte[] { 0x00, 0x00 }).ToArray();
-            Assert.AreEqual(-1, FrameVideoWordCodes.Decode(packed, packed.Length, output, FrameSize, BlockCount, tables));
+            Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length, output, FrameSize, BlockCount, tables));
         }
 
         /// <summary>
@@ -147,7 +147,7 @@ namespace Brian.FrameVideo.Tests
             const int blockCount = 300;
             List<byte[]> frames = MixedFrames(12, blockCount, 7);
             List<int> sizes = frames.Select(frame => frame.Length).ToList();
-            FrameVideoWordTables tables = FrameVideoWordTables.Build(frames, sizes, blockCount, allowLookback);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, allowLookback);
 
             if (!allowLookback)
                 Assert.AreEqual(0, tables.flags);
@@ -155,12 +155,12 @@ namespace Brian.FrameVideo.Tests
             byte[] packed = null;
             foreach (byte[] frame in frames)
             {
-                int size = FrameVideoWordCodes.Encode(frame, frame.Length, blockCount, tables, ref packed);
-                byte[] source = new byte[size + FrameVideoWordCodes.Slack];
+                int size = FrameVideoBoludin.Encode(frame, frame.Length, blockCount, tables, ref packed);
+                byte[] source = new byte[size + FrameVideoBoludin.Slack];
                 Buffer.BlockCopy(packed, 0, source, 0, size);
 
                 byte[] output = new byte[frame.Length];
-                Assert.AreEqual(frame.Length, FrameVideoWordCodes.Decode(source, size, output, frame.Length, blockCount, tables));
+                Assert.AreEqual(frame.Length, FrameVideoBoludin.Decode(source, size, output, frame.Length, blockCount, tables));
                 CollectionAssert.AreEqual(frame, output);
             }
         }
@@ -180,10 +180,10 @@ namespace Brian.FrameVideo.Tests
             }
 
             byte[] bytes = frame.ToArray();
-            FrameVideoWordTables tables = new FrameVideoWordTables(0, new[] { 0xE0000001u, 0xE0000002u }, new[] { 0x50000000u });
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, new[] { 0xE0000001u, 0xE0000002u }, new[] { 0x50000000u });
 
             byte[] packed = null;
-            int size = FrameVideoWordCodes.Encode(bytes, bytes.Length, blockCount, tables, ref packed);
+            int size = FrameVideoBoludin.Encode(bytes, bytes.Length, blockCount, tables, ref packed);
             int mapLength = bytes.Length - 4 * 8;
 
             // Block 0: endpoint code 1, selector code 1. Block 1: endpoint code 3, selector code 0.
@@ -206,7 +206,7 @@ namespace Brian.FrameVideo.Tests
             }
 
             byte[] bytes = frame.ToArray();
-            FrameVideoWordTables tables = FrameVideoWordTables.Build(new List<byte[]> { bytes }, new List<int> { bytes.Length }, blockCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(new List<byte[]> { bytes }, new List<int> { bytes.Length }, blockCount);
 
             CollectionAssert.AreEqual(new uint[] { 7, 9, 8 }, tables.endpointWords);
             CollectionAssert.AreEqual(new uint[] { 1 }, tables.selectorWords);

@@ -7,8 +7,8 @@ using static Unity.Burst.Intrinsics.X86;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoWordCodes"/> two blocks at a time with SSSE3 vector instructions on x86.
-    /// <see cref="FrameVideoWordCodeNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code take the scalar loop in <see cref="FrameVideoWordCodes"/>.
+    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> two blocks at a time with SSSE3 vector instructions on x86.
+    /// <see cref="FrameVideoBoludinNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code take the scalar loop in <see cref="FrameVideoBoludin"/>.
     /// </summary>
     /// <remarks>
     /// One code byte covers two blocks: four words and at most 16 data bytes. A table indexed by the code byte gives a byte shuffle that spreads
@@ -21,7 +21,7 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
 #endif
-    public static unsafe class FrameVideoWordCodeVectors
+    public static unsafe class FrameVideoBoludinSsse3
     {
         /// <summary>A <see cref="Path"/> value: the scalar loop.</summary>
         public const int ScalarPath = 0;
@@ -29,7 +29,7 @@ namespace Brian.FrameVideo
         /// <summary>A <see cref="Path"/> value: SSSE3, from this class.</summary>
         public const int Ssse3Path = 1;
 
-        /// <summary>A path value: NEON, from <see cref="FrameVideoWordCodeNeon"/>.</summary>
+        /// <summary>A path value: NEON, from <see cref="FrameVideoBoludinNeon"/>.</summary>
         public const int NeonPath = 2;
 
         /// <summary>The bytes of one code byte's entry in <see cref="Lookup"/>.</summary>
@@ -99,8 +99,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Unpacks one packed frame, as <see cref="FrameVideoWordCodes.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
-        /// Needs <see cref="FrameVideoWordCodes.Slack"/> readable bytes after the packed frame.
+        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
+        /// Needs <see cref="FrameVideoBoludin.Slack"/> readable bytes after the packed frame.
         /// </summary>
         /// <param name="lookup">The table from <see cref="Lookup"/>.</param>
         public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
@@ -109,7 +109,7 @@ namespace Brian.FrameVideo
             if (flags == 0 && Ssse3.IsSsse3Supported)
                 return DecodeSsse3(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, lookup);
 #endif
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
         }
 
 #if FRAME_VIDEO_BURST
@@ -120,7 +120,7 @@ namespace Brian.FrameVideo
         {
             if (Ssse3.IsSsse3Supported)
             {
-                int mapLength = FrameVideoWordCodes.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
+                int mapLength = FrameVideoBoludin.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
                 if (mapLength < 0)
                     return -1;
 
@@ -134,7 +134,7 @@ namespace Brian.FrameVideo
                 v128 zero = new v128(0u);
                 v128 two = new v128(2u);
                 v128 three = new v128(3u);
-                v128 secondPart = new v128((uint)FrameVideoWordCodes.HotWordCount);
+                v128 secondPart = new v128((uint)FrameVideoBoludin.HotWordCount);
 
                 for (int pair = 0; pair < pairCount; pair++)
                 {
@@ -166,12 +166,12 @@ namespace Brian.FrameVideo
 
                 // An odd count leaves one block, which the scalar loop finishes from the carried words.
                 if ((storedCount & 1) != 0)
-                    FrameVideoWordCodes.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
+                    FrameVideoBoludin.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
 
                 return frameSize;
             }
 
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
         }
 #endif
 

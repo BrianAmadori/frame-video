@@ -76,14 +76,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Unpacks one frame packed with word codes, as <see cref="FrameVideoWordCodes.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
+        /// Unpacks one frame packed with Boludin, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
         /// </summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int DecodeWords(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags)
+        public static int DecodeBoludin(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags)
         {
-            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
         }
 
         /// <summary>
