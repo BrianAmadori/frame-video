@@ -169,8 +169,12 @@ namespace Brian.FrameVideo.Tests
                 Assert.Ignore("No frame videos in this project. This measurement runs in the game's project.");
 
             StringBuilder report = new StringBuilder();
+            bool hasNativeLz4 = FrameVideoNativeCodecs.Lz4 != null;
+            bool hasSnappy = FrameVideoNativeCodecs.HasSnappy;
+
             report.AppendLine($"P4: Burst installed {FrameVideoFrameUnpacker.HasBurst}. Times are microseconds per frame, average over passes 2 to 6, on a worker thread.");
-            report.AppendLine("video | size | frames | raw bytes | L09_HC bytes (%) | L12_MAX bytes (%) | Burst exact avg | Burst fast avg | Burst fast worst | managed exact avg | managed fast avg | managed fast worst | main thread largest frame, Burst fast | main thread largest frame, managed fast");
+            report.AppendLine($"Native LZ4: {FrameVideoNativeCodecs.Lz4Path ?? "n/a (Git for Windows' msys-lz4-1.dll not found)"}. Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a (no snappy.dll at FRAME_VIDEO_SNAPPY_DLL or %LOCALAPPDATA%\\FrameVideoBench\\snappy)"}.");
+            report.AppendLine("video | size | frames | raw bytes | L09_HC bytes (%) | L12_MAX bytes (%) | Burst exact avg | Burst fast avg | Burst fast worst | managed exact avg | managed fast avg | managed fast worst | native LZ4 avg | native LZ4 worst | Snappy bytes (%) | native Snappy avg | native Snappy worst | main thread largest frame, Burst fast | main thread largest frame, managed fast");
 
             double worstLargeFrameMicros = 0;
 
@@ -197,6 +201,24 @@ namespace Brian.FrameVideo.Tests
                 Timing managedExact = TimeOnWorkerThread(frames, packed09, output, false, false);
                 Timing managedFast = TimeOnWorkerThread(frames, packed09, output, false, true);
 
+                string nativeLz4Columns = "n/a | n/a";
+                if (hasNativeLz4)
+                {
+                    AssertNativeLz4UnpacksAll(frames, packed09, output);
+                    Timing nativeLz4 = TimeOnWorkerThread(frames.Count, i => DecodeNativeLz4(packed09[i], output, frames[i].Length));
+                    nativeLz4Columns = $"{nativeLz4.averageMicros:F1} | {nativeLz4.worstMicros:F1}";
+                }
+
+                string snappyColumns = "n/a | n/a | n/a";
+                if (hasSnappy)
+                {
+                    List<byte[]> packedSnappy = frames.Select(FrameVideoNativeCodecs.SnappyPack).ToList();
+                    long sizeSnappy = packedSnappy.Sum(frame => (long)frame.Length);
+                    AssertSnappyUnpacksAll(frames, packedSnappy, output);
+                    Timing nativeSnappy = TimeOnWorkerThread(frames.Count, i => DecodeSnappy(packedSnappy[i], output, frames[i].Length));
+                    snappyColumns = $"{sizeSnappy} ({100.0 * sizeSnappy / raw:F1}%) | {nativeSnappy.averageMicros:F1} | {nativeSnappy.worstMicros:F1}";
+                }
+
                 int largest = frames.IndexOf(frames.OrderByDescending(frame => frame.Length).First());
                 double mainBurst = TimeOne(frames[largest], packed09[largest], output, true);
                 double mainManaged = TimeOne(frames[largest], packed09[largest], output, false);
@@ -206,7 +228,7 @@ namespace Brian.FrameVideo.Tests
                     worstLargeFrameMicros = Math.Max(worstLargeFrameMicros, burstFast.averageMicros);
 
                 report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {header.width}x{header.height} | {frames.Count} | {raw} | {size09} ({100.0 * size09 / raw:F1}%) | {size12} ({100.0 * size12 / raw:F1}%) | "
-                                  + $"{burstExact.averageMicros:F1} | {burstFast.averageMicros:F1} | {burstFast.worstMicros:F1} | {managedExact.averageMicros:F1} | {managedFast.averageMicros:F1} | {managedFast.worstMicros:F1} | {mainBurst:F1} | {mainManaged:F1}");
+                                  + $"{burstExact.averageMicros:F1} | {burstFast.averageMicros:F1} | {burstFast.worstMicros:F1} | {managedExact.averageMicros:F1} | {managedFast.averageMicros:F1} | {managedFast.worstMicros:F1} | {nativeLz4Columns} | {snappyColumns} | {mainBurst:F1} | {mainManaged:F1}");
             }
 
             Log(report.ToString());
@@ -283,6 +305,12 @@ namespace Brian.FrameVideo.Tests
 
         static Timing TimeOnWorkerThread(List<byte[]> frames, List<byte[]> packed, byte[] output, bool throughUnpacker, bool useSlack)
         {
+            return TimeOnWorkerThread(frames.Count, i => Decode(packed[i], output, frames[i].Length, throughUnpacker, useSlack));
+        }
+
+        /// <summary>Times <paramref name="decodeFrame"/> over every frame on a new thread, 6 passes, the first thrown away as a warm-up.</summary>
+        static Timing TimeOnWorkerThread(int frameCount, Action<int> decodeFrame)
+        {
             Timing timing = new Timing();
             Exception failure = null;
 
@@ -297,10 +325,10 @@ namespace Brian.FrameVideo.Tests
 
                     for (int pass = 0; pass < Passes; pass++)
                     {
-                        for (int i = 0; i < frames.Count; i++)
+                        for (int i = 0; i < frameCount; i++)
                         {
                             watch.Restart();
-                            Decode(packed[i], output, frames[i].Length, throughUnpacker, useSlack);
+                            decodeFrame(i);
                             watch.Stop();
 
                             // The first pass warms up, and may still run managed code while Burst compiles.
@@ -313,7 +341,7 @@ namespace Brian.FrameVideo.Tests
                         }
                     }
 
-                    timing.averageMicros = total / ((Passes - 1) * frames.Count);
+                    timing.averageMicros = total / ((Passes - 1) * frameCount);
                     timing.worstMicros = worst;
                 }
                 catch (Exception exception)
@@ -377,6 +405,57 @@ namespace Brian.FrameVideo.Tests
                     if (output[b] != frames[i][b])
                         Assert.Fail($"Frame {i} unpacked differently at byte {b}.");
                 }
+            }
+        }
+
+        static unsafe void DecodeNativeLz4(byte[] packed, byte[] output, int frameSize)
+        {
+            int written;
+
+            fixed (byte* from = packed)
+            {
+                fixed (byte* to = output)
+                {
+                    written = FrameVideoNativeCodecs.Lz4(from, to, packed.Length, frameSize);
+                }
+            }
+
+            if (written != frameSize)
+                throw new InvalidDataException($"Native LZ4 unpacked a frame to {written} bytes instead of {frameSize}.");
+        }
+
+        static unsafe void DecodeSnappy(byte[] packed, byte[] output, int frameSize)
+        {
+            int written;
+
+            fixed (byte* from = packed)
+            {
+                fixed (byte* to = output)
+                {
+                    written = FrameVideoNativeCodecs.SnappyUnpack(from, packed.Length, to, frameSize);
+                }
+            }
+
+            if (written != frameSize)
+                throw new InvalidDataException($"Snappy unpacked a frame to {written} bytes instead of {frameSize}.");
+        }
+
+        /// <summary>Native liblz4 unpacks every K4os-packed frame to the same bytes as the frame, which the hand-written decoder also gives.</summary>
+        static void AssertNativeLz4UnpacksAll(List<byte[]> frames, List<byte[]> packed, byte[] output)
+        {
+            for (int i = 0; i < frames.Count; i++)
+            {
+                DecodeNativeLz4(packed[i], output, frames[i].Length);
+                AssertStartsWith(frames[i], output, $"Native LZ4, frame {i},");
+            }
+        }
+
+        static void AssertSnappyUnpacksAll(List<byte[]> frames, List<byte[]> packed, byte[] output)
+        {
+            for (int i = 0; i < frames.Count; i++)
+            {
+                DecodeSnappy(packed[i], output, frames[i].Length);
+                AssertStartsWith(frames[i], output, $"Snappy, frame {i},");
             }
         }
 
