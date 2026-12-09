@@ -14,7 +14,7 @@ Frame Video sits between the two:
 
 - **Frames stay on disk.** Memory per playing video is one texture plus a few read buffers, whatever the video's length.
 - **Any frame shows at once.** Showing a frame is one small read and one texture upload, done synchronously.
-- **No decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware.
+- **No video decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware. A lossless LZ4 pass shrinks each frame on disk, and unpacking a frame takes a fraction of a millisecond.
 
 ## How it works
 
@@ -127,18 +127,36 @@ Android and WebGL builds stop when the project has frame videos: their Streaming
 
 ## How the bake runs
 
-A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step.
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level.
 
 ## How the format works
 
 The GPU's compressed formats split a frame into 4x4-pixel blocks and store each block on its own, in a fixed number of bytes. The bake keeps only the blocks with content and a short map of which blocks it kept. Black or transparent blocks are dropped. At playback, the kept blocks go back into their slots and one prepared empty block fills the gaps. Then the rebuilt frame is uploaded and the GPU decodes it.
 
-Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty, and its baked frames take 6.2 MB on disk instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
+Effects that are mostly black or transparent shrink a lot. In one 231-frame spark effect at 1136x768, 94.8% of blocks are empty, and its kept blocks take 6.2 MB instead of about 100 MB. A video that fills the whole frame gains nothing from this and stays roughly the size of its compressed textures.
+
+Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a lossless compressor, so a seek still reads one frame. The GPU gets the same blocks as before, byte for byte. A frame that wouldn't get smaller is stored as it is. Measured on three videos:
+
+| Video | Before LZ4 | With LZ4 | Unpacking a frame, with Burst |
+|---|---|---|---|
+| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.02 ms |
+| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.19 ms |
+| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.12 ms |
+
+Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Times are from a desktop CPU on a worker thread.
+
+## Burst
+
+The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono that takes about 0.45 ms for a 960x540 frame, and in the editor's Debug mode about 2.5 times that. A seek, and a video's first frame, unpack on the main thread.
+
+## Upgrading from 0.1
+
+Version 0.2 writes stream format version 2, with packed frames. Unity bakes every frame video again on the first import after the upgrade, so each machine that pulls it needs ffmpeg then. Without ffmpeg the import leaves the frame video unbaked, as any import does. The reader still reads version 1 streams.
 
 ## Limits
 
 - BC1 and BC7 only: PC, PlayStation and Xbox GPUs read them. Other platforms would need another format.
-- Large files for full-frame videos.
+- Large files for full-frame videos: LZ4 saves 24 to 42%, far from a video codec's ratio.
 - The automatic ffmpeg install is Windows only. On macOS and Linux, ffmpeg comes from your package manager.
 - No audio. Play sound through your audio system.
 
@@ -163,6 +181,8 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 - [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
 - [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
+- [LZ4](https://github.com/lz4/lz4) by Yann Collet, the lossless format each frame is packed in. The package's decoder is written from the format's description.
+- [K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4) by Milosz Krajewski (MIT), which packs the frames during the bake, with Microsoft's System.Runtime.CompilerServices.Unsafe (MIT). Both run in the editor only and never ship in a game build. Their licenses sit beside them in `Assets/Editor/Plugins/K4os`.
 
 ## License
 
