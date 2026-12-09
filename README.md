@@ -139,9 +139,9 @@ Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a l
 
 | Video | Before LZ4 | With LZ4 | Unpacking a frame, with Burst |
 |---|---|---|---|
-| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.018 ms |
-| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.160 ms |
-| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.104 ms |
+| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.015 ms |
+| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.183 ms |
+| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.100 ms |
 
 Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Times are from a desktop CPU on a worker thread, in one run. In an earlier run, native liblz4 unpacked 1.1 to 1.6 times faster than the package's decoder. They vary between runs by up to a third.
 
@@ -164,11 +164,11 @@ Measured on the same three videos, in the same run as the LZ4 table above, on a 
 
 | Video | With LZ4 | With Boludin | Unpacking, LZ4 | Unpacking, Boludin | Unpacking, native Snappy |
 |---|---|---|---|---|---|
-| Spark effect | 3.56 MB (57.4%) | 2.94 MB (47.4%) | 0.018 ms | 0.014 ms | 0.026 ms |
-| Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.160 ms | 0.084 ms | 0.250 ms |
-| Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.104 ms | 0.059 ms | 0.067 ms |
+| Spark effect | 3.56 MB (57.4%) | 2.94 MB (47.4%) | 0.015 ms | 0.011 ms | 0.021 ms |
+| Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.183 ms | 0.113 ms | 0.278 ms |
+| Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.100 ms | 0.050 ms | 0.058 ms |
 
-The bake's Boludin step reads the written stream again and packs it. It took 0.2 to 3.5 s on these videos in a .NET release build, and the editor's Debug mode runs it slower.
+The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect and 17.4 s on the 721-frame filmed clip.
 
 ## Burst
 
