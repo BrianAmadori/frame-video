@@ -150,8 +150,9 @@ namespace Brian.FrameVideo
                     carry = Sse2.shuffle_epi32(result, 0xEE);
                 }
             }
-            else
+            else if (IsNeonSupported)
             {
+                // Burst accepts a NEON call only inside a test of IsNeonSupported in the same method, so this branch tests it again.
                 v128 two = vdupq_n_u32(2u);
                 v128 three = vdupq_n_u32(3u);
                 v128 zero = vdupq_n_u32(0u);
