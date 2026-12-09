@@ -76,6 +76,17 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Unpacks one frame packed with word codes, as <see cref="FrameVideoWordCodes.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
+        /// </summary>
+#if FRAME_VIDEO_BURST
+        [Unity.Burst.BurstCompile(CompileSynchronously = true)]
+#endif
+        public static int DecodeWords(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags)
+        {
+            return FrameVideoWordCodes.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+        }
+
+        /// <summary>
         /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code,
         /// so a test can check that Burst takes the calls. An int, so the flag crosses to native code with no conversion.
         /// </summary>

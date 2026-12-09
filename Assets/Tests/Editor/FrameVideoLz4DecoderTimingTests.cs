@@ -115,7 +115,7 @@ namespace Brian.FrameVideo.Tests
                 Assert.Less(worstLargeFrameMicros, 1000.0, "A 960x540 or larger frame took 1 ms or more on average to unpack through Burst.");
         }
 
-        struct Timing
+        internal struct Timing
         {
             public double averageMicros;
 
@@ -124,7 +124,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Reads every frame of a stream file as stored and unpacked, and checks they match.</summary>
-        static void ReadFrames(string streamPath, out FrameVideoStreamHeader header, out List<byte[]> frames, out List<byte[]> packed)
+        internal static void ReadFrames(string streamPath, out FrameVideoStreamHeader header, out List<byte[]> frames, out List<byte[]> packed)
         {
             frames = new List<byte[]>();
             packed = new List<byte[]>();
@@ -146,7 +146,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Times <paramref name="unpackFrame"/> over every frame on a new thread, the first pass thrown away as a warm-up.</summary>
-        static Timing Time(int frameCount, Action<int> unpackFrame)
+        internal static Timing Time(int frameCount, Action<int> unpackFrame)
         {
             Timing timing = new Timing();
             Exception failure = null;
@@ -233,7 +233,7 @@ namespace Brian.FrameVideo.Tests
                 throw new InvalidDataException($"Native LZ4 unpacked frame {frame} to {written} bytes instead of {frameSize}.");
         }
 
-        static unsafe void UnpackSnappy(byte[] packed, byte[] output, int frameSize)
+        internal static unsafe void UnpackSnappy(byte[] packed, byte[] output, int frameSize)
         {
             int written;
             fixed (byte* from = packed)
@@ -248,7 +248,7 @@ namespace Brian.FrameVideo.Tests
                 throw new InvalidDataException($"Snappy unpacked a frame to {written} bytes instead of {frameSize}.");
         }
 
-        static void AssertStartsWith(byte[] expected, byte[] actual, string what)
+        internal static void AssertStartsWith(byte[] expected, byte[] actual, string what)
         {
             for (int i = 0; i < expected.Length; i++)
             {
