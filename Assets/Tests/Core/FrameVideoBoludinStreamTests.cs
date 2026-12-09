@@ -14,27 +14,25 @@ namespace Brian.FrameVideo.Tests
         const int BlockCount = Width / 4 * (Height / 4);
         const int FrameCount = 10;
 
-        [TestCase(FrameVideoLosslessPass.Auto, true, 400, 500, FrameVideoLosslessPass.Boludin)]
-        [TestCase(FrameVideoLosslessPass.Auto, true, 500, 500, FrameVideoLosslessPass.Lz4)]
-        [TestCase(FrameVideoLosslessPass.Auto, true, 600, 500, FrameVideoLosslessPass.Lz4)]
-        [TestCase(FrameVideoLosslessPass.Auto, false, 400, 500, FrameVideoLosslessPass.Lz4)]
-        [TestCase(FrameVideoLosslessPass.Boludin, true, 600, 500, FrameVideoLosslessPass.Boludin)]
-        [TestCase(FrameVideoLosslessPass.Boludin, false, 400, 500, FrameVideoLosslessPass.Lz4)]
-        [TestCase(FrameVideoLosslessPass.Lz4, true, 400, 500, FrameVideoLosslessPass.Lz4)]
-        [TestCase(FrameVideoLosslessPass.None, true, 400, 500, FrameVideoLosslessPass.None)]
-        public void Pick_KeepsTheRequestedOrTheSmallerPass(FrameVideoLosslessPass requested, bool isBc1, long boludinBytes, long lz4Bytes, FrameVideoLosslessPass expected)
+        // The same rule holds for BC1 and BC7: on BC7's EmberAlpha, Boludin packed to 70.9% against LZ4's 78.9%, and on ShockingBG to 27.5% against 26.1%.
+        [TestCase(FrameVideoLosslessPass.Auto, 709, 789, FrameVideoLosslessPass.Boludin)]
+        [TestCase(FrameVideoLosslessPass.Auto, 275, 261, FrameVideoLosslessPass.Lz4)]
+        [TestCase(FrameVideoLosslessPass.Auto, 500, 500, FrameVideoLosslessPass.Lz4)]
+        [TestCase(FrameVideoLosslessPass.Boludin, 600, 500, FrameVideoLosslessPass.Boludin)]
+        [TestCase(FrameVideoLosslessPass.Lz4, 400, 500, FrameVideoLosslessPass.Lz4)]
+        [TestCase(FrameVideoLosslessPass.None, 400, 500, FrameVideoLosslessPass.None)]
+        public void Pick_KeepsTheRequestedOrTheSmallerPass(FrameVideoLosslessPass requested, long boludinBytes, long lz4Bytes, FrameVideoLosslessPass expected)
         {
-            Assert.AreEqual(expected, FrameVideoLosslessChoice.Pick(requested, isBc1, boludinBytes, lz4Bytes));
+            Assert.AreEqual(expected, FrameVideoLosslessChoice.Pick(requested, boludinBytes, lz4Bytes));
         }
 
         [Test]
-        public void TriesBoludin_OnlyForAutoOrBoludinOnBc1()
+        public void TriesBoludin_OnlyForAutoOrBoludin()
         {
-            Assert.IsTrue(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Auto, true));
-            Assert.IsTrue(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Boludin, true));
-            Assert.IsFalse(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Boludin, false));
-            Assert.IsFalse(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Lz4, true));
-            Assert.IsFalse(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.None, true));
+            Assert.IsTrue(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Auto));
+            Assert.IsTrue(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Boludin));
+            Assert.IsFalse(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.Lz4));
+            Assert.IsFalse(FrameVideoLosslessChoice.TriesBoludin(FrameVideoLosslessPass.None));
         }
 
         [Test]
@@ -48,7 +46,7 @@ namespace Brian.FrameVideo.Tests
         /// Frames of <see cref="BlockCount"/> blocks, about four in five stored, whose words repeat often enough to earn table positions,
         /// with some words used once.
         /// </summary>
-        static List<bool[]> StoredFlags(out List<byte[]> blocks)
+        static List<bool[]> StoredFlags(out List<byte[]> blocks, int blockSize = 8)
         {
             Random random = new Random(11);
             List<bool[]> flags = new List<bool[]>();
@@ -64,10 +62,13 @@ namespace Brian.FrameVideo.Tests
                     if (!stored[i])
                         continue;
 
-                    uint endpoints = random.Next(10) == 0 ? (uint)random.Next() : 0xE0000000u + (uint)random.Next(300);
-                    uint selectors = random.Next(5) == 0 ? (uint)random.Next() : 0x50000000u + (uint)random.Next(30);
-                    data.Write(BitConverter.GetBytes(endpoints), 0, 4);
-                    data.Write(BitConverter.GetBytes(selectors), 0, 4);
+                    for (int pair = 0; pair < blockSize / 8; pair++)
+                    {
+                        uint endpoints = random.Next(10) == 0 ? (uint)random.Next() : 0xE0000000u + (uint)random.Next(300);
+                        uint selectors = random.Next(5) == 0 ? (uint)random.Next() : 0x50000000u + (uint)random.Next(30);
+                        data.Write(BitConverter.GetBytes(endpoints), 0, 4);
+                        data.Write(BitConverter.GetBytes(selectors), 0, 4);
+                    }
                 }
 
                 flags.Add(stored);
@@ -77,8 +78,8 @@ namespace Brian.FrameVideo.Tests
             return flags;
         }
 
-        /// <summary>Writes the frames as an unpacked BC1 stream file, in the current version.</summary>
-        static byte[] UnpackedStream(List<bool[]> flags, List<byte[]> blocks)
+        /// <summary>Writes the frames as an unpacked BC1 or BC7 stream file, in the current version.</summary>
+        static byte[] UnpackedStream(List<bool[]> flags, List<byte[]> blocks, int blockSize = 8)
         {
             FrameVideoStreamHeader header = new FrameVideoStreamHeader
             {
@@ -88,9 +89,9 @@ namespace Brian.FrameVideo.Tests
                 contentHeight = Height,
                 frameCount = flags.Count,
                 framesPerSecond = 30,
-                textureFormat = FrameVideoStreamFormat.Bc1TextureFormat,
-                blockSize = 8,
-                emptyBlock = new byte[8],
+                textureFormat = blockSize == 8 ? FrameVideoStreamFormat.Bc1TextureFormat : FrameVideoStreamFormat.Bc7TextureFormat,
+                blockSize = blockSize,
+                emptyBlock = new byte[blockSize],
             };
 
             using (MemoryStream stream = new MemoryStream())
@@ -155,8 +156,9 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(3, read.version);
                 Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, read.compression);
                 Assert.AreEqual(0, read.boludinTables.flags);
-                CollectionAssert.AreEqual(packer.header.boludinTables.endpointWords, read.boludinTables.endpointWords);
-                CollectionAssert.AreEqual(packer.header.boludinTables.selectorWords, read.boludinTables.selectorWords);
+                Assert.AreEqual(2, read.boludinTables.kindCount);
+                CollectionAssert.AreEqual(packer.header.boludinTables.words[0], read.boludinTables.words[0]);
+                CollectionAssert.AreEqual(packer.header.boludinTables.words[1], read.boludinTables.words[1]);
                 Assert.AreEqual(boludin.Length - read.frameDataStart, packer.packedBytes - read.boludinTables.storedSize);
 
                 List<byte[]> frames = ReadAllFrames(stream, read);
@@ -253,30 +255,39 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Pack_Bc7Stream_Throws()
+        public void PackThenRead_Bc7Version3_GivesBackEveryFrameWithFourWordTables()
         {
-            FrameVideoStreamHeader header = new FrameVideoStreamHeader
-            {
-                width = 4,
-                height = 4,
-                contentWidth = 4,
-                contentHeight = 4,
-                frameCount = 1,
-                framesPerSecond = 30,
-                textureFormat = FrameVideoStreamFormat.Bc7TextureFormat,
-                blockSize = 16,
-                emptyBlock = new byte[16],
-            };
+            List<bool[]> flags = StoredFlags(out List<byte[]> blocks, 16);
+            byte[] source = UnpackedStream(flags, blocks, 16);
+            byte[] boludin = BoludinStream(source, out FrameVideoBoludinPacker packer);
 
-            using (MemoryStream stream = new MemoryStream())
-            using (MemoryStream scratch = new MemoryStream())
+            List<byte[]> expected;
+            using (MemoryStream stream = new MemoryStream(source))
             {
-                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, header);
-                writer.WriteFrame(new[] { true }, new byte[16], 0);
-                writer.Finish();
-
-                Assert.Throws<ArgumentException>(() => FrameVideoBoludinPacker.Pack(stream, scratch));
+                expected = ReadAllFrames(stream, FrameVideoStreamFormat.ReadHeader(stream));
             }
+
+            using (MemoryStream stream = new MemoryStream(boludin))
+            {
+                FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
+
+                Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, read.compression);
+                Assert.AreEqual(16, read.blockSize);
+                Assert.AreEqual(4, read.boludinTables.kindCount);
+                Assert.AreEqual(4 * FrameVideoBoludin.TableLength, read.boludinTables.table.Length);
+                for (int kind = 0; kind < 4; kind++)
+                {
+                    CollectionAssert.AreEqual(packer.header.boludinTables.words[kind], read.boludinTables.words[kind], $"kind {kind}");
+                }
+
+                List<byte[]> frames = ReadAllFrames(stream, read);
+                for (int i = 0; i < FrameCount; i++)
+                {
+                    CollectionAssert.AreEqual(expected[i], frames[i], $"frame {i}");
+                }
+            }
+
+            Assert.Less(packer.packedBytes, packer.sourceBytes);
         }
 
         /// <summary>A read-only memory stream that counts the bytes read from it.</summary>

@@ -14,7 +14,7 @@ Frame Video sits between the two:
 
 - **Frames stay on disk.** Memory per playing video is one texture plus a few read buffers, whatever the video's length.
 - **Any frame shows at once.** Showing a frame is one small read and one texture upload, done synchronously.
-- **No video decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware. A lossless pass shrinks each frame on disk, and unpacking a frame takes a fraction of a millisecond. The pass is Boludin, the package's own compressor for BC1, or LZ4.
+- **No video decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware. A lossless pass shrinks each frame on disk, and unpacking a frame takes a fraction of a millisecond. The pass is Boludin, the package's own compressor, or LZ4.
 
 ## How it works
 
@@ -147,7 +147,7 @@ Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13
 
 ### Boludin
 
-Boludin is the package's own lossless compressor for BC1 frames. A BC1 block is two 4-byte words: an endpoint word with the block's two colors, and a selector word with its 16 pixel indices. For each word kind, the bake builds two tables for the whole video: the 256 most used words, then up to 65,536 more words used at least 3 times. Each word in a frame then gets a 2-bit code:
+Boludin is the package's own lossless compressor for BC1 and BC7 frames. It splits each block into 4-byte words. A BC1 block is two words: an endpoint word with the block's two colors, and a selector word with its 16 pixel indices. A BC7 block is four words, one per 32-bit position, whatever the block's mode. Each word kind, a word's place in its block, gets two tables for the whole video: the 256 most used words, then up to 65,536 more words used at least 3 times. Each word in a frame then gets a 2-bit code:
 
 | Code | Meaning | Bytes in the frame |
 |---|---|---|
@@ -156,11 +156,11 @@ Boludin is the package's own lossless compressor for BC1 frames. A BC1 block is 
 | 2 | a position in the larger table | 2 |
 | 3 | the word itself | 4 |
 
-A packed frame holds its block map, one code byte per two stored blocks, then the data bytes. The tables load once when the video opens, so a seek still reads one frame. A word outside both tables is stored as itself, so a video with millions of distinct words never overflows. On x86 the frames unpack two blocks at a time with SSSE3: a 256-entry table indexed by the code byte gives the byte shuffle that spreads the data bytes into four words, so the loop has no branch per word.
+A packed frame holds its block map, the codes, four to a byte, then the data bytes. One code byte covers two BC1 blocks or one BC7 block. The tables load once when the video opens, so a seek still reads one frame: about 526 KB for a BC1 video and 1.05 MB for a BC7 video. A word outside both tables is stored as itself, so a video with millions of distinct words never overflows. On x86 the frames unpack one code byte at a time with SSSE3: a 256-entry table indexed by the code byte gives the byte shuffle that spreads the data bytes into four words, so the loop has no branch per word.
 
-The *Lossless Pass* option, under *Advanced* in the video's inspector, picks the pass. *Auto*, the default, packs a BC1 video with both Boludin, tables included, and LZ4, and keeps the smaller. BC7 videos always use LZ4. *Boludin*, *LZ4* and *None* force a pass, and a forced Boludin on a BC7 video uses LZ4 with a warning. The bake log and the inspector's *Lossless Pass Result* say what the bake kept and the size it compared, for example "Boludin, 42.9% (LZ4: 58.4%)".
+The *Lossless Pass* option, under *Advanced* in the video's inspector, picks the pass. *Auto*, the default, packs the video with both Boludin, tables included, and LZ4, and keeps the smaller. *Boludin*, *LZ4* and *None* force a pass. The bake log and the inspector's *Lossless Pass Result* say what the bake kept and the size it compared, for example "Boludin, 42.9% (LZ4: 58.4%)".
 
-Measured on the same three videos, in the same run as the LZ4 table above, on a worker thread, in the editor:
+Measured on the same three BC1 videos, in the same run as the LZ4 table above, on a worker thread, in the editor:
 
 | Video | With LZ4 | With Boludin | Unpacking, LZ4 | Unpacking, Boludin | Unpacking, native Snappy |
 |---|---|---|---|---|---|
@@ -168,11 +168,13 @@ Measured on the same three videos, in the same run as the LZ4 table above, on a 
 | Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.183 ms | 0.113 ms | 0.278 ms |
 | Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.100 ms | 0.050 ms | 0.058 ms |
 
+On BC7, Boludin packed a detailed fire effect with luma as alpha to 70.9%, against LZ4's 78.9%. It packed a flat soft-alpha effect to 27.5%, where LZ4 packs 26.1% and Auto keeps LZ4.
+
 The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect and 17.4 s on the 721-frame filmed clip.
 
 ## Burst
 
-The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Boludin's vector decoders need Burst: SSSE3 on x86, and NEON on 64-bit ARM, which hasn't run on an ARM CPU yet. Elsewhere, and without Burst, Boludin unpacks with a scalar loop about twice as slow. Under Mono that takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. A seek, and a video's first frame, unpack on the main thread.
+The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono, LZ4 takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. Boludin's vector decoders need Burst: SSSE3 on x86, and NEON on 64-bit ARM, which hasn't run on an ARM CPU yet. Elsewhere, and without Burst, Boludin unpacks with a scalar loop about twice as slow. A seek, and a video's first frame, unpack on the main thread.
 
 ## Upgrading from 0.2
 
@@ -185,7 +187,7 @@ Version 0.2 writes stream format version 2, with packed frames. Unity bakes ever
 ## Limits
 
 - BC1 and BC7 only: PC, PlayStation and Xbox GPUs read them. Other platforms would need another format.
-- Large files for full-frame videos: Boludin saves 39 to 57% on BC1, and LZ4 24 to 42%, far from a video codec's ratio.
+- Large files for full-frame videos: Boludin saves 39 to 57% on the BC1 test videos, and LZ4 24 to 42%, far from a video codec's ratio.
 - The automatic ffmpeg install is Windows only. On macOS and Linux, ffmpeg comes from your package manager.
 - No audio. Play sound through your audio system.
 

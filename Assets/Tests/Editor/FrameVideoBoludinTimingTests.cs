@@ -12,7 +12,7 @@ using Debug = UnityEngine.Debug;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Measures how small and how fast the project's BC1 frame videos pack with <see cref="FrameVideoBoludin"/>, next to the LZ4 pass
+    /// Measures how small and how fast the project's BC1 and BC7 frame videos pack with <see cref="FrameVideoBoludin"/>, next to the LZ4 pass
     /// and native Snappy on the same frames, thread and timer. Run it by name: it takes minutes, and it needs frame videos in the project.
     /// </summary>
     public class FrameVideoBoludinTimingTests
@@ -48,17 +48,11 @@ namespace Brian.FrameVideo.Tests
             report.AppendLine($"The vector decoder's path in Burst: {pathName}. The NEON class: Burst took the call: {neonIsBurst == 1}, NEON here: {neonPath == FrameVideoBoludinSsse3.NeonPath}.");
             report.AppendLine("Tables without lookback. Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
             report.AppendLine($"Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a"}. Sizes are % of the frames unpacked (block maps + stored blocks), tables included.");
-            report.AppendLine("video | distinct frames | stored blocks per frame | tables | LZ4 % | Boludin % | Snappy % | LZ4 Burst avg | scalar Burst avg | vector Burst avg | scalar managed avg | Snappy avg | scalar / LZ4 | vector / LZ4 | vector ns per block | LZ4 ns per block | codes 0/1/2/3 endpoints | codes 0/1/2/3 selectors | table build ms");
+            report.AppendLine("video | distinct frames | stored blocks per frame | tables | LZ4 % | Boludin % | Snappy % | LZ4 Burst avg | scalar Burst avg | vector Burst avg | scalar managed avg | Snappy avg | scalar / LZ4 | vector / LZ4 | vector ns per block | LZ4 ns per block | codes 0/1/2/3 per word kind | table build ms");
 
             foreach (FrameVideo video in videos)
             {
                 FrameVideoLz4DecoderTimingTests.ReadFrames(video.streamPath, out FrameVideoStreamHeader header, out List<byte[]> allFrames, out List<byte[]> allPacked);
-
-                if (header.textureFormat != FrameVideoStreamFormat.Bc1TextureFormat)
-                {
-                    report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | not BC1, skipped");
-                    continue;
-                }
 
                 // A held frame shares its stored data with an earlier frame, so each stored frame counts once.
                 List<byte[]> frames = new List<byte[]>();
@@ -74,16 +68,16 @@ namespace Brian.FrameVideo.Tests
                 }
 
                 int blockCount = header.blockCount;
+                int blockSize = header.blockSize;
                 List<int> sizes = frames.Select(frame => frame.Length).ToList();
 
                 Stopwatch build = Stopwatch.StartNew();
-                FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount);
+                FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, blockSize);
                 double buildMillis = build.Elapsed.TotalMilliseconds;
 
                 // Each packed frame keeps the decoder's spare bytes after it. A frame that doesn't get smaller stays as it is, as the LZ4 pass does.
                 List<byte[]> words = new List<byte[]>();
-                long[] endpointCodes = new long[4];
-                long[] selectorCodes = new long[4];
+                long[][] kindCodes = Enumerable.Range(0, tables.kindCount).Select(kind => new long[4]).ToArray();
                 long storedBlocks = 0;
                 for (int i = 0; i < frames.Count; i++)
                 {
@@ -92,7 +86,7 @@ namespace Brian.FrameVideo.Tests
                     byte[] withSlack = new byte[size + FrameVideoBoludin.Slack];
                     Buffer.BlockCopy(packed, 0, withSlack, 0, size);
                     words.Add(withSlack);
-                    storedBlocks += CountCodes(frames[i], blockCount, withSlack, endpointCodes, selectorCodes);
+                    storedBlocks += CountCodes(frames[i], blockCount, blockSize, withSlack, kindCodes);
                 }
 
                 long unpackedBytes = sizes.Sum(size => (long)size);
@@ -139,11 +133,11 @@ namespace Brian.FrameVideo.Tests
                 }
 
                 double blocksPerFrame = Math.Max(1.0, (double)storedBlocks / frames.Count);
-                report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {frames.Count} | {storedBlocks / frames.Count} | {tables.endpointWords.Length}+{tables.selectorWords.Length} words | "
+                report.AppendLine($"{AssetDatabase.GetAssetPath(video)} | {frames.Count} | {storedBlocks / frames.Count} | {string.Join("+", tables.words.Select(kind => kind.Length))} words | "
                                   + $"{100.0 * lz4Bytes / unpackedBytes:F1} | {100.0 * wordBytes / unpackedBytes:F1} | {snappySize} | "
                                   + $"{lz4Time.averageMicros:F1} | {scalarTime.averageMicros:F1} | {vectorTime.averageMicros:F1} | {managedTime.averageMicros:F1} | {snappyTime} | "
                                   + $"{scalarTime.averageMicros / lz4Time.averageMicros:F2} | {vectorTime.averageMicros / lz4Time.averageMicros:F2} | "
-                                  + $"{1000.0 * vectorTime.averageMicros / blocksPerFrame:F2} | {1000.0 * lz4Time.averageMicros / blocksPerFrame:F2} | {Shares(endpointCodes)} | {Shares(selectorCodes)} | {buildMillis:F0}");
+                                  + $"{1000.0 * vectorTime.averageMicros / blocksPerFrame:F2} | {1000.0 * lz4Time.averageMicros / blocksPerFrame:F2} | {string.Join(" ; ", kindCodes.Select(Shares))} | {buildMillis:F0}");
             }
 
             report.AppendLine();
@@ -168,9 +162,10 @@ namespace Brian.FrameVideo.Tests
             Random random = new Random(1);
             uint[] tableWords = Enumerable.Range(0, FrameVideoBoludin.TableLength).Select(i => (uint)random.Next()).ToArray();
 
+            foreach (int blockSize in new[] { FrameVideoBoludin.Bc1BlockSize, FrameVideoBoludin.Bc7BlockSize })
             foreach (BoludinDecoder decoder in new[] { BoludinDecoder.VectorBurst, BoludinDecoder.ScalarBurst })
             {
-                FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, tableWords, tableWords);
+                FrameVideoBoludinTables tables = new FrameVideoBoludinTables(blockSize, 0, Enumerable.Repeat(tableWords, blockSize >> 2).ToArray());
 
                 foreach (string mix in new[] { "all 0", "all 1", "all 2", "all 3", "random", "random 1/2/3" })
                 {
@@ -178,7 +173,7 @@ namespace Brian.FrameVideo.Tests
                     int frameSize = 0;
                     for (int f = 0; f < 16; f++)
                     {
-                        packed.Add(SyntheticFrame(mix, random, out frameSize));
+                        packed.Add(SyntheticFrame(mix, random, blockSize, out frameSize));
                     }
 
                     byte[] output = new byte[frameSize + FrameVideoLz4Decoder.Slack];
@@ -188,7 +183,7 @@ namespace Brian.FrameVideo.Tests
                     }
 
                     FrameVideoLz4DecoderTimingTests.Timing timing = FrameVideoLz4DecoderTimingTests.Time(packed.Count, f => DecodeBoludin(packed[f], frameSize, SyntheticBlocks, tables, output, decoder));
-                    lines.AppendLine($"  {decoder}, codes {mix}: {timing.averageMicros:F1} us, {1000.0 * timing.averageMicros / SyntheticBlocks:F2} ns per block");
+                    lines.AppendLine($"  {(blockSize == FrameVideoBoludin.Bc1BlockSize ? "BC1" : "BC7")} {decoder}, codes {mix}: {timing.averageMicros:F1} us, {1000.0 * timing.averageMicros / SyntheticBlocks:F2} ns per block");
                 }
             }
 
@@ -196,34 +191,29 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>A frame whose block map stores every block, with codes picked by <paramref name="mix"/> and random data bytes.</summary>
-        static byte[] SyntheticFrame(string mix, Random random, out int frameSize)
+        static byte[] SyntheticFrame(string mix, Random random, int blockSize, out int frameSize)
         {
             MemoryStream map = new MemoryStream();
             VariableLengthInteger.Write(0, map);
             VariableLengthInteger.Write(SyntheticBlocks, map);
             int mapLength = (int)map.Length;
-            frameSize = mapLength + SyntheticBlocks * FrameVideoBoludin.BlockSize;
+            frameSize = mapLength + SyntheticBlocks * blockSize;
 
-            byte[] codes = new byte[(SyntheticBlocks + 1) / 2];
+            int wordCount = SyntheticBlocks * (blockSize >> 2);
+            byte[] codes = new byte[FrameVideoBoludin.CodeLength(SyntheticBlocks, blockSize)];
             long dataLength = 0;
-            for (int block = 0; block < SyntheticBlocks; block++)
+            for (int word = 0; word < wordCount; word++)
             {
-                uint blockCodes = 0;
-                for (int kind = 0; kind < 2; kind++)
-                {
-                    uint code;
-                    if (mix == "random")
-                        code = (uint)random.Next(4);
-                    else if (mix == "random 1/2/3")
-                        code = (uint)random.Next(1, 4);
-                    else
-                        code = (uint)(mix[4] - '0');
+                uint code;
+                if (mix == "random")
+                    code = (uint)random.Next(4);
+                else if (mix == "random 1/2/3")
+                    code = (uint)random.Next(1, 4);
+                else
+                    code = (uint)(mix[4] - '0');
 
-                    blockCodes |= code << (2 * kind);
-                    dataLength += code + (code & (code >> 1));
-                }
-
-                codes[block >> 1] |= (byte)(blockCodes << ((block & 1) << 2));
+                codes[word >> 2] |= (byte)(code << ((word & 3) << 1));
+                dataLength += code + (code & (code >> 1));
             }
 
             byte[] packed = new byte[mapLength + codes.Length + dataLength + FrameVideoBoludin.Slack];
@@ -279,15 +269,16 @@ namespace Brian.FrameVideo.Tests
         }
 #endif
 
-        static int CountCodes(byte[] frame, int blockCount, byte[] packed, long[] endpointCodes, long[] selectorCodes)
+        /// <summary>Counts each word kind's codes in a packed frame, and returns its stored block count.</summary>
+        static int CountCodes(byte[] frame, int blockCount, int blockSize, byte[] packed, long[][] kindCodes)
         {
+            int kindCount = blockSize >> 2;
             int mapLength = FrameVideoBlockMap.Read(frame, frame.Length, blockCount, null);
-            int storedCount = (frame.Length - mapLength) / FrameVideoBoludin.BlockSize;
-            for (int block = 0; block < storedCount; block++)
+            int storedCount = (frame.Length - mapLength) / blockSize;
+            for (int word = 0; word < storedCount * kindCount; word++)
             {
-                int blockCodes = (packed[mapLength + (block >> 1)] >> ((block & 1) << 2)) & 15;
-                endpointCodes[blockCodes & 3]++;
-                selectorCodes[blockCodes >> 2]++;
+                int code = (packed[mapLength + (word >> 2)] >> ((word & 3) << 1)) & 3;
+                kindCodes[word % kindCount][code]++;
             }
 
             return storedCount;
@@ -333,16 +324,15 @@ namespace Brian.FrameVideo.Tests
             byte* lookup = FrameVideoBoludinSsse3.Lookup;
             fixed (byte* from = packed)
             fixed (byte* to = output)
-            fixed (uint* endpointTable = tables.endpointTable)
-            fixed (uint* selectorTable = tables.selectorTable)
+            fixed (uint* table = tables.table)
             {
                 int packedSize = packed.Length - FrameVideoBoludin.Slack;
                 if (decoder == BoludinDecoder.VectorBurst)
-                    written = FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags, lookup);
+                    written = FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags, lookup);
                 else if (decoder == BoludinDecoder.ScalarBurst)
-                    written = FrameVideoFrameUnpacker.DecodeBoludin(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
+                    written = FrameVideoFrameUnpacker.DecodeBoludin(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags);
                 else
-                    written = FrameVideoBoludin.Decode(from, packedSize, to, frameSize, blockCount, endpointTable, selectorTable, tables.flags);
+                    written = FrameVideoBoludin.Decode(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags);
             }
 
             if (written != frameSize)

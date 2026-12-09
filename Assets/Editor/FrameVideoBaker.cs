@@ -221,7 +221,7 @@ namespace Brian.FrameVideo
             if (result != FrameVideoBakeResult.Baked)
                 return result;
 
-            string losslessPassResult = ApplyLosslessPass(video, settings.hasAlpha, streamPath, ref header);
+            string losslessPassResult = ApplyLosslessPass(video, streamPath, ref header);
             ApplyResult(video, header);
             video.losslessPassResult = losslessPassResult;
             return result;
@@ -229,24 +229,19 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Settles the stream file's lossless pass after the frames are written, as LZ4 or unpacked, and returns what it kept, for example
-        /// "Boludin, 42.9% (LZ4: 58.4%)". For Auto or Boludin on a BC1 video, it packs the stream with Boludin, and replaces the file
-        /// when Boludin is kept: always when forced, and when it is smaller with Auto. A forced Boludin on BC7 stays on LZ4, with a warning.
+        /// "Boludin, 42.9% (LZ4: 58.4%)". For Auto or Boludin, it packs the stream with Boludin, BC1 or BC7, and replaces the file
+        /// when Boludin is kept: always when forced, and when it is smaller with Auto.
         /// </summary>
         /// <param name="video">The frame video being baked, whose <see cref="FrameVideo.losslessPass"/> asks for the pass.</param>
-        /// <param name="hasAlpha">True for a BC7 bake, false for BC1.</param>
         /// <param name="streamPath">The written stream file, which this may replace.</param>
         /// <param name="header">The written stream's header, replaced by the Boludin stream's header when Boludin is kept.</param>
-        static string ApplyLosslessPass(FrameVideo video, bool hasAlpha, string streamPath, ref FrameVideoStreamHeader header)
+        static string ApplyLosslessPass(FrameVideo video, string streamPath, ref FrameVideoStreamHeader header)
         {
-            bool isBc1 = !hasAlpha;
             FrameVideoLosslessPass requested = video.losslessPass;
             FrameVideoLosslessChoice.MeasureFrames(header, out long writtenBytes, out long unpackedBytes);
             double writtenShare = (double)writtenBytes / Math.Max(1, unpackedBytes);
 
-            if (requested == FrameVideoLosslessPass.Boludin && !isBc1)
-                Debug.LogWarning($"Frame video '{video.name}' asks for the Boludin lossless pass, which packs BC1 only. Its BC7 frames use LZ4.", video);
-
-            if (!FrameVideoLosslessChoice.TriesBoludin(requested, isBc1))
+            if (!FrameVideoLosslessChoice.TriesBoludin(requested))
             {
                 FrameVideoLosslessPass written = header.compression == FrameVideoStreamFormat.CompressionNone ? FrameVideoLosslessPass.None : FrameVideoLosslessPass.Lz4;
                 return FrameVideoLosslessChoice.Describe(written, writtenShare, FrameVideoLosslessPass.Auto, 0);
@@ -267,7 +262,7 @@ namespace Brian.FrameVideo
                     using (FileStream scratch = CreateTempFile(scratchPath, FileAccess.ReadWrite))
                     {
                         packer = FrameVideoBoludinPacker.Pack(source, scratch);
-                        kept = FrameVideoLosslessChoice.Pick(requested, true, packer.packedBytes, writtenBytes);
+                        kept = FrameVideoLosslessChoice.Pick(requested, packer.packedBytes, writtenBytes);
 
                         if (kept == FrameVideoLosslessPass.Boludin)
                         {

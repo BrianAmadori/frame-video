@@ -2,17 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 using Random = System.Random;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>The bake's lossless pass: what Auto keeps, the forced passes, and Boludin on BC7 falling back to LZ4.</summary>
+    /// <summary>The bake's lossless pass: what Auto keeps on BC1 and BC7, and the forced passes.</summary>
     public class FrameVideoLosslessPassTests
     {
         const int Size = 64;
@@ -127,14 +125,16 @@ namespace Brian.FrameVideo.Tests
             return frames;
         }
 
-        [TestCase("flat")]
-        [TestCase("palette")]
-        public void Bake_Auto_KeepsTheSmallerOfBoludinAndLz4(string content)
+        [TestCase("flat", false)]
+        [TestCase("palette", false)]
+        [TestCase("flat", true)]
+        [TestCase("palette", true)]
+        public void Bake_Auto_KeepsTheSmallerOfBoludinAndLz4(string content, bool hasAlpha)
         {
-            List<byte[]> frames = Frames(content, false);
-            long lz4 = StoredBytes(Bake("Lz4", frames, false, FrameVideoLosslessPass.Lz4));
-            long boludin = StoredBytes(Bake("Boludin", frames, false, FrameVideoLosslessPass.Boludin));
-            FrameVideo auto = Bake("Auto", frames, false, FrameVideoLosslessPass.Auto);
+            List<byte[]> frames = Frames(content, hasAlpha);
+            long lz4 = StoredBytes(Bake("Lz4", frames, hasAlpha, FrameVideoLosslessPass.Lz4));
+            long boludin = StoredBytes(Bake("Boludin", frames, hasAlpha, FrameVideoLosslessPass.Boludin));
+            FrameVideo auto = Bake("Auto", frames, hasAlpha, FrameVideoLosslessPass.Auto);
 
             bool keepsBoludin = boludin < lz4;
             int expected = keepsBoludin ? FrameVideoStreamFormat.CompressionBoludin : FrameVideoStreamFormat.CompressionLz4;
@@ -146,14 +146,17 @@ namespace Brian.FrameVideo.Tests
             StringAssert.IsMatch(pattern, auto.losslessPassResult);
         }
 
-        [Test]
-        public void Bake_Boludin_WritesABoludinStreamOfTheSameFrames()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Bake_Boludin_WritesABoludinStreamOfTheSameFrames(bool hasAlpha)
         {
-            List<byte[]> frames = Frames("palette", false);
-            FrameVideo none = Bake("None", frames, false, FrameVideoLosslessPass.None);
-            FrameVideo boludin = Bake("Boludin", frames, false, FrameVideoLosslessPass.Boludin);
+            List<byte[]> frames = Frames("palette", hasAlpha);
+            FrameVideo none = Bake("None", frames, hasAlpha, FrameVideoLosslessPass.None);
+            FrameVideo boludin = Bake("Boludin", frames, hasAlpha, FrameVideoLosslessPass.Boludin);
 
             FrameVideoStreamHeader header = HeaderOf(boludin);
+            Assert.AreEqual(hasAlpha ? FrameVideoStreamFormat.Bc7TextureFormat : FrameVideoStreamFormat.Bc1TextureFormat, header.textureFormat);
+            Assert.AreEqual(hasAlpha ? 4 : 2, header.boludinTables.kindCount);
             Assert.AreEqual(FrameVideoStreamFormat.Version, header.version);
             Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, header.compression);
             StringAssert.StartsWith("Boludin, ", boludin.losslessPassResult);
@@ -173,18 +176,6 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreEqual(FrameVideoStreamFormat.CompressionNone, HeaderOf(none).compression);
             Assert.AreEqual("None, 100.0%", none.losslessPassResult);
-        }
-
-        [Test]
-        public void Bake_BoludinOnBc7_FallsBackToLz4WithAWarning()
-        {
-            LogAssert.Expect(LogType.Warning, new Regex("Boludin lossless pass, which packs BC1 only"));
-            FrameVideo video = Bake("Alpha", Frames("palette", true), true, FrameVideoLosslessPass.Boludin);
-
-            FrameVideoStreamHeader header = HeaderOf(video);
-            Assert.AreEqual(FrameVideoStreamFormat.Bc7TextureFormat, header.textureFormat);
-            Assert.AreEqual(FrameVideoStreamFormat.CompressionLz4, header.compression);
-            StringAssert.IsMatch(@"^LZ4, [\d.]+%$", video.losslessPassResult);
         }
 
         [Test]

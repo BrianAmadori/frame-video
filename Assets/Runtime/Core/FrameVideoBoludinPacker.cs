@@ -6,7 +6,7 @@ using System.IO;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Packs a baked BC1 stream file with <see cref="FrameVideoBoludin"/>: it reads the stream's frames, builds the video's word tables, packs each frame,
+    /// Packs a baked BC1 or BC7 stream file with <see cref="FrameVideoBoludin"/>: it reads the stream's frames, builds the video's word tables, packs each frame,
     /// and writes a stream file of the same frames with Boludin compression. The bake runs it after the LZ4 pass, and keeps whichever stream is smaller.
     /// </summary>
     /// <remarks>
@@ -42,13 +42,13 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Packs every frame of the stream file in <paramref name="source"/> into <paramref name="scratch"/>, and returns the packer that writes them.
         /// </summary>
-        /// <param name="source">A BC1 stream file, in any compression, positioned anywhere.</param>
+        /// <param name="source">A BC1 or BC7 stream file, in any compression, positioned anywhere.</param>
         /// <param name="scratch">A writable, readable, seekable stream, empty and positioned at its start, which holds the packed frames.</param>
         public static FrameVideoBoludinPacker Pack(Stream source, Stream scratch)
         {
             FrameVideoStreamHeader sourceHeader = FrameVideoStreamFormat.ReadHeader(source);
-            if (sourceHeader.blockSize != FrameVideoBoludin.BlockSize)
-                throw new ArgumentException($"Boludin packs BC1's {FrameVideoBoludin.BlockSize}-byte blocks, but the stream holds {sourceHeader.blockSize}-byte blocks.", nameof(source));
+            if (!FrameVideoBoludin.PacksBlockSize(sourceHeader.blockSize))
+                throw new ArgumentException($"Boludin packs 8- or 16-byte blocks, but the stream holds {sourceHeader.blockSize}-byte blocks.", nameof(source));
 
             // Each stored frame once, in file order of first use.
             List<int> distinctFrames = new List<int>();
@@ -64,7 +64,7 @@ namespace Brian.FrameVideo
 
             SourceFrames frames = new SourceFrames(source, sourceHeader, distinctFrames);
             List<int> frameSizes = distinctFrames.ConvertAll(frame => sourceHeader.frameSizes[frame]);
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, frameSizes, sourceHeader.blockCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, frameSizes, sourceHeader.blockCount, sourceHeader.blockSize);
 
             long[] offsets = new long[distinctFrames.Count];
             int[] packedSizes = new int[distinctFrames.Count];

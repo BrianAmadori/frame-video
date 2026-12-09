@@ -35,7 +35,7 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
-        [Tooltip("How the bake packs each frame without loss. Auto tries every pass the format supports and keeps the smallest.")]
+        [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
         [Header("Bake result")]

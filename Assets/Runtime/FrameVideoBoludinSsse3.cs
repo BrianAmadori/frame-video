@@ -7,14 +7,16 @@ using static Unity.Burst.Intrinsics.X86;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> two blocks at a time with SSSE3 vector instructions on x86.
+    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> one code byte at a time with SSSE3 vector instructions on x86: two BC1 blocks, or one BC7 block.
     /// <see cref="FrameVideoBoludinNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code take the scalar loop in <see cref="FrameVideoBoludin"/>.
     /// </summary>
     /// <remarks>
-    /// One code byte covers two blocks: four words and at most 16 data bytes. A table indexed by the code byte gives a byte shuffle that spreads
+    /// One code byte covers four words and at most 16 data bytes. A table indexed by the code byte gives a byte shuffle that spreads
     /// those data bytes into four 32-bit lanes, the code of each lane, and the bytes the code byte consumes. So one 16-byte load and one shuffle
-    /// replace the scalar loop's four serial reads. The four table reads are independent loads, and code 0 becomes two lane selects that carry the
-    /// previous block's words. The vector loop reads no lookback, so a video whose tables use lookback takes the scalar loop.
+    /// replace the scalar loop's four serial reads, and the four table reads are independent loads. The table is the same for BC1 and BC7.
+    /// In BC1, the lanes are two blocks' endpoint and selector words, so code 0 takes two lane selects: block 0 from the carried words, then block 1
+    /// from block 0. In BC7, the lanes are one block's four positions, so code 0 takes one select from the previous block's lanes.
+    /// The vector loops read no lookback, so a video whose tables use lookback takes the scalar loop.
     /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code.
     /// So <see cref="Unpack"/> and <see cref="ReadPath"/> sit apart from <see cref="FrameVideoFrameUnpacker"/>, and the NEON loop sits in its own class.
     /// </remarks>
@@ -76,7 +78,7 @@ namespace Brian.FrameVideo
                 uint* laneCodes = (uint*)(shuffle + 16);
                 int offset = 0;
 
-                // Lanes in data order: block 0's endpoint word, block 0's selector word, block 1's endpoint word, block 1's selector word.
+                // Lanes in data order: four consecutive words of the frame, whatever block or position each is.
                 for (int lane = 0; lane < 4; lane++)
                 {
                     int code = (codeByte >> (2 * lane)) & 3;
@@ -99,36 +101,41 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, uint*, uint*, int)"/> does.
+        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, int, uint*, int)"/> does.
         /// Needs <see cref="FrameVideoBoludin.Slack"/> readable bytes after the packed frame.
         /// </summary>
         /// <param name="lookup">The table from <see cref="Lookup"/>.</param>
-        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
+        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags, byte* lookup)
         {
 #if FRAME_VIDEO_BURST
-            if (flags == 0 && Ssse3.IsSsse3Supported)
-                return DecodeSsse3(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, lookup);
+            if (flags == 0 && blockSize == FrameVideoBoludin.Bc1BlockSize && Ssse3.IsSsse3Supported)
+                return DecodeBc1(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
+
+            if (flags == 0 && blockSize == FrameVideoBoludin.Bc7BlockSize && Ssse3.IsSsse3Supported)
+                return DecodeBc7(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
 #endif
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, flags);
         }
 
 #if FRAME_VIDEO_BURST
         /// <summary>
-        /// The SSSE3 loop. Burst accepts a SSSE3 intrinsic only inside a test of Ssse3.IsSsse3Supported in the same method, so the whole body sits in that test.
+        /// The SSSE3 loop for BC1. Burst accepts a SSSE3 intrinsic only inside a test of Ssse3.IsSsse3Supported in the same method, so the whole body sits in that test.
         /// </summary>
-        static int DecodeSsse3(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, byte* lookup)
+        static int DecodeBc1(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
         {
             if (Ssse3.IsSsse3Supported)
             {
-                int mapLength = FrameVideoBoludin.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, out int storedCount);
+                int mapLength = FrameVideoBoludin.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, out int storedCount);
                 if (mapLength < 0)
                     return -1;
 
                 byte* codes = source + mapLength;
-                byte* data = codes + ((storedCount + 1) >> 1);
+                byte* data = codes + FrameVideoBoludin.CodeLength(storedCount, FrameVideoBoludin.Bc1BlockSize);
                 byte* output = destination + mapLength;
                 int pairCount = storedCount >> 1;
                 byte* lengths = lookup + LengthsOffset;
+                uint* endpointTable = tables;
+                uint* selectorTable = tables + FrameVideoBoludin.TableLength;
                 v128 carry = new v128(0u);
 
                 v128 zero = new v128(0u);
@@ -166,12 +173,66 @@ namespace Brian.FrameVideo
 
                 // An odd count leaves one block, which the scalar loop finishes from the carried words.
                 if ((storedCount & 1) != 0)
-                    FrameVideoBoludin.DecodeBlocks(codes, data, (uint*)output, storedCount - 1, storedCount, endpointTable, selectorTable, carry.UInt0, carry.UInt1);
+                    FrameVideoBoludin.DecodeBc1Blocks(codes, data, (uint*)output, storedCount - 1, storedCount, tables, carry.UInt0, carry.UInt1);
 
                 return frameSize;
             }
 
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables, 0);
+        }
+
+        /// <summary>
+        /// The SSSE3 loop for BC7: one code byte, one block, its four positions in four lanes. The whole body sits in the feature test, as in <see cref="DecodeBc1"/>.
+        /// </summary>
+        static int DecodeBc7(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
+        {
+            if (Ssse3.IsSsse3Supported)
+            {
+                int mapLength = FrameVideoBoludin.PrepareFrame(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, out int storedCount);
+                if (mapLength < 0)
+                    return -1;
+
+                byte* codes = source + mapLength;
+                byte* data = codes + FrameVideoBoludin.CodeLength(storedCount, FrameVideoBoludin.Bc7BlockSize);
+                byte* output = destination + mapLength;
+                byte* lengths = lookup + LengthsOffset;
+                uint* table0 = tables;
+                uint* table1 = tables + FrameVideoBoludin.TableLength;
+                uint* table2 = tables + 2 * FrameVideoBoludin.TableLength;
+                uint* table3 = tables + 3 * FrameVideoBoludin.TableLength;
+                v128 previous = new v128(0u);
+
+                v128 zero = new v128(0u);
+                v128 two = new v128(2u);
+                v128 three = new v128(3u);
+                v128 secondPart = new v128((uint)FrameVideoBoludin.HotWordCount);
+
+                for (int block = 0; block < storedCount; block++)
+                {
+                    int codeByte = codes[block];
+                    byte* entry = lookup + codeByte * EntrySize;
+                    v128 values = Ssse3.shuffle_epi8(Sse2.loadu_si128(data), Sse2.loadu_si128(entry));
+                    v128 laneCodes = Sse2.loadu_si128(entry + 16);
+                    data += lengths[codeByte];
+
+                    v128 isRaw = Sse2.cmpeq_epi32(laneCodes, three);
+                    v128 isPrevious = Sse2.cmpeq_epi32(laneCodes, zero);
+                    v128 positions = Sse2.add_epi32(Sse2.andnot_si128(isRaw, values), Sse2.and_si128(Sse2.cmpeq_epi32(laneCodes, two), secondPart));
+                    ulong low = (ulong)Sse2.cvtsi128_si64(positions);
+                    ulong high = (ulong)Sse2.cvtsi128_si64(Sse2.unpackhi_epi64(positions, positions));
+                    v128 tableWords = new v128(table0[(uint)low], table1[(uint)(low >> 32)], table2[(uint)high], table3[(uint)(high >> 32)]);
+
+                    v128 words = Sse2.or_si128(Sse2.and_si128(isRaw, values), Sse2.andnot_si128(isRaw, tableWords));
+
+                    // Code 0 takes the previous block's word at the same position: the same lane of the previous result.
+                    previous = Sse2.or_si128(Sse2.and_si128(isPrevious, previous), Sse2.andnot_si128(isPrevious, words));
+                    Sse2.storeu_si128(output + block * 16, previous);
+                }
+
+                return frameSize;
+            }
+
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, tables, 0);
         }
 #endif
 
@@ -181,9 +242,9 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* endpointTable, uint* selectorTable, int flags, byte* lookup)
+        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags, byte* lookup)
         {
-            return Decode(source, sourceLength, destination, frameSize, blockCount, endpointTable, selectorTable, flags, lookup);
+            return Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, flags, lookup);
         }
 
         /// <summary>

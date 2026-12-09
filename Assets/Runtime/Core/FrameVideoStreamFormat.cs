@@ -15,7 +15,8 @@ namespace Brian.FrameVideo
     /// A frame's data, unpacked, is its block map, then its stored blocks.
     /// With LZ4 compression, a frame's data is one LZ4 block, or the unpacked data when packing didn't make it smaller.
     /// With Boludin compression, a frame's data is one <see cref="FrameVideoBoludin"/> frame, or the unpacked data when packing didn't make it smaller.
-    /// Its word tables are the lookback flags, the endpoint word count, the endpoint words, the selector word count and the selector words, all 32-bit.
+    /// Its word tables are the lookback flags, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
+    /// two for BC1, endpoint words then selector words, and four for BC7, one per 32-bit position.
     /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
     /// </remarks>
     public static class FrameVideoStreamFormat
@@ -37,7 +38,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// A <see cref="FrameVideoStreamHeader.compression"/> value, from version 3: a frame is one <see cref="FrameVideoBoludin"/> frame,
-        /// or stored unpacked when packing didn't make it smaller. BC1 only.
+        /// or stored unpacked when packing didn't make it smaller. BC1 and BC7.
         /// </summary>
         public const int CompressionBoludin = 2;
 
@@ -94,13 +95,11 @@ namespace Brian.FrameVideo
                 if (!hasKnownCompression)
                     throw new InvalidDataException($"The stream's compression {header.compression} isn't one this code reads in version {header.version}.");
 
-                if (isBoludin && header.blockSize != FrameVideoBoludin.BlockSize)
-                    throw new InvalidDataException($"The stream packs {header.blockSize}-byte blocks with Boludin, which packs only BC1's {FrameVideoBoludin.BlockSize}-byte blocks.");
 
                 header.emptyBlock = reader.ReadBytes(header.blockSize);
 
                 if (isBoludin)
-                    header.boludinTables = ReadBoludinTables(reader, stream.Length - stream.Position);
+                    header.boludinTables = ReadBoludinTables(reader, stream.Length - stream.Position, header.blockSize);
 
                 bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
                 if (!fitsFrameTable)
@@ -147,16 +146,21 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>Reads a Boludin stream's word tables, which must fit the <paramref name="remaining"/> bytes of the file.</summary>
-        static FrameVideoBoludinTables ReadBoludinTables(BinaryReader reader, long remaining)
+        static FrameVideoBoludinTables ReadBoludinTables(BinaryReader reader, long remaining, int blockSize)
         {
             int flags = reader.ReadInt32();
             remaining -= sizeof(int);
-            uint[] endpointWords = ReadWords(reader, ref remaining, (flags & FrameVideoBoludin.EndpointLookback) != 0);
-            uint[] selectorWords = ReadWords(reader, ref remaining, (flags & FrameVideoBoludin.SelectorLookback) != 0);
+
+            // The block size was checked against the texture format, so it is BC1's 8 or BC7's 16 bytes: 2 or 4 word kinds.
+            uint[][] words = new uint[blockSize >> 2][];
+            for (int kind = 0; kind < words.Length; kind++)
+            {
+                words[kind] = ReadWords(reader, ref remaining, (flags & (1 << kind)) != 0);
+            }
 
             try
             {
-                return new FrameVideoBoludinTables(flags, endpointWords, selectorWords);
+                return new FrameVideoBoludinTables(blockSize, flags, words);
             }
             catch (ArgumentException exception)
             {
@@ -286,8 +290,10 @@ namespace Brian.FrameVideo
             if (header.compression == CompressionBoludin)
             {
                 writer.Write(header.boludinTables.flags);
-                WriteWords(writer, header.boludinTables.endpointWords);
-                WriteWords(writer, header.boludinTables.selectorWords);
+                for (int kind = 0; kind < header.boludinTables.kindCount; kind++)
+                {
+                    WriteWords(writer, header.boludinTables.words[kind]);
+                }
             }
 
             for (int i = 0; i < header.frameCount; i++)

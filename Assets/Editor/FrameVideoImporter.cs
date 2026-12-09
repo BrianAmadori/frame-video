@@ -19,7 +19,7 @@ namespace Brian.FrameVideo
         /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
         /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
         /// </summary>
-        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 1;
+        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 2;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
         const string VideoIdentifier = "video";
@@ -45,7 +45,7 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
-        [Tooltip("How the bake packs each frame without loss. Auto tries every pass the format supports and keeps the smallest.")]
+        [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]

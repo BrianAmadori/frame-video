@@ -6,10 +6,10 @@ namespace Brian.FrameVideo
     /// <summary>How the bake packs each frame without loss, an import option of a frame video.</summary>
     public enum FrameVideoLosslessPass
     {
-        /// <summary>Tries every pass the format supports and keeps the smallest: Boludin or LZ4 for BC1, LZ4 for BC7.</summary>
+        /// <summary>Packs with Boludin, tables included, and with LZ4, and keeps the smaller, for BC1 and BC7 alike.</summary>
         Auto,
 
-        /// <summary><see cref="FrameVideoBoludin"/>, BC1 only. A BC7 video falls back to LZ4.</summary>
+        /// <summary><see cref="FrameVideoBoludin"/>.</summary>
         Boludin,
 
         /// <summary>One LZ4 block per frame.</summary>
@@ -22,34 +22,24 @@ namespace Brian.FrameVideo
     /// <summary>Picks the pass a bake keeps, and describes the choice for the bake log and the inspector.</summary>
     public static class FrameVideoLosslessChoice
     {
-        /// <summary>True when the bake packs with Boludin to compare or to keep it: an Auto or Boludin request on a BC1 video.</summary>
-        public static bool TriesBoludin(FrameVideoLosslessPass requested, bool isBc1)
+        /// <summary>True when the bake packs with Boludin to compare or to keep it: an Auto or Boludin request.</summary>
+        public static bool TriesBoludin(FrameVideoLosslessPass requested)
         {
-            return isBc1 && (requested == FrameVideoLosslessPass.Auto || requested == FrameVideoLosslessPass.Boludin);
+            return requested == FrameVideoLosslessPass.Auto || requested == FrameVideoLosslessPass.Boludin;
         }
 
         /// <summary>
-        /// Returns the pass the bake keeps. Auto keeps Boludin on BC1 only when it is smaller than LZ4, tables included, and LZ4 on BC7.
-        /// A forced pass stays, but Boludin on BC7 falls back to LZ4.
+        /// Returns the pass the bake keeps. Auto keeps Boludin only when it is smaller than LZ4, tables included. A forced pass stays.
         /// </summary>
         /// <param name="requested">The import option.</param>
-        /// <param name="isBc1">True for a BC1 video, false for BC7.</param>
         /// <param name="boludinBytes">The Boludin stream's frames and tables, or any value when Boludin wasn't tried.</param>
         /// <param name="lz4Bytes">The LZ4 stream's frames.</param>
-        public static FrameVideoLosslessPass Pick(FrameVideoLosslessPass requested, bool isBc1, long boludinBytes, long lz4Bytes)
+        public static FrameVideoLosslessPass Pick(FrameVideoLosslessPass requested, long boludinBytes, long lz4Bytes)
         {
-            switch (requested)
-            {
-                case FrameVideoLosslessPass.None:
-                case FrameVideoLosslessPass.Lz4:
-                    return requested;
+            if (requested != FrameVideoLosslessPass.Auto)
+                return requested;
 
-                case FrameVideoLosslessPass.Boludin:
-                    return isBc1 ? FrameVideoLosslessPass.Boludin : FrameVideoLosslessPass.Lz4;
-
-                default:
-                    return isBc1 && boludinBytes < lz4Bytes ? FrameVideoLosslessPass.Boludin : FrameVideoLosslessPass.Lz4;
-            }
+            return boludinBytes < lz4Bytes ? FrameVideoLosslessPass.Boludin : FrameVideoLosslessPass.Lz4;
         }
 
         /// <summary>
