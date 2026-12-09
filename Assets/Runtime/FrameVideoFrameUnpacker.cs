@@ -4,8 +4,9 @@ using System.IO;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Unpacks frames with <see cref="FrameVideoLz4Decoder"/>, as Burst-compiled code when com.unity.burst is installed, and as managed code otherwise.
-    /// Burst replaces calls to a <c>[BurstCompile]</c> method with native code (a Burst direct call), from any thread.
+    /// Unpacks frames with <see cref="FrameVideoLz4Decoder"/> or <see cref="FrameVideoBoludin"/>, as Burst-compiled code when com.unity.burst is installed,
+    /// and as managed code otherwise. Burst replaces calls to a <c>[BurstCompile]</c> method with native code (a Burst direct call), from any thread.
+    /// A Boludin frame goes to the fastest decoder the CPU runs: <see cref="FrameVideoBoludinSsse3"/>, <see cref="FrameVideoBoludinNeon"/>, or the scalar loop.
     /// </summary>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
@@ -25,7 +26,7 @@ namespace Brian.FrameVideo
         /// </summary>
         /// <param name="header">The header of the frame's stream file.</param>
         /// <param name="frame">The index of the frame.</param>
-        /// <param name="packed">The frame's stored data, as <see cref="FrameVideoStreamFormat.ReadFrame"/> read it.</param>
+        /// <param name="packed">The frame's stored data, as <see cref="FrameVideoStreamFormat.ReadFrame"/> read it, in a buffer of <see cref="FrameVideoStreamHeader.packedBufferSize"/> bytes.</param>
         /// <param name="packedSize">The size <see cref="FrameVideoStreamFormat.ReadFrame"/> returned.</param>
         /// <param name="frameData">
         /// Receives the frame's data. Its whole length serves as the decoder's capacity, so <see cref="FrameVideoStreamHeader.largestFrameSize"/>
@@ -50,11 +51,22 @@ namespace Brian.FrameVideo
                 throw new InvalidDataException($"Frame {frame}'s packed data ({packedSize} bytes) or its unpacked size ({frameSize} bytes) doesn't fit its buffer.");
 
             int written;
-            fixed (byte* from = packed)
+            if (header.compression == FrameVideoStreamFormat.CompressionBoludin)
             {
-                fixed (byte* to = frameData)
+                bool hasSlack = (long)packedSize + FrameVideoBoludin.Slack <= packed.Length;
+                if (!hasSlack)
+                    throw new InvalidDataException($"Frame {frame}'s buffer holds {packed.Length} bytes, too few for its {packedSize} bytes and the decoder's {FrameVideoBoludin.Slack} spare bytes.");
+
+                written = UnpackBoludin(header, packed, packedSize, frameData, frameSize);
+            }
+            else
+            {
+                fixed (byte* from = packed)
                 {
-                    written = Decode(from, packedSize, to, frameSize, frameData.Length);
+                    fixed (byte* to = frameData)
+                    {
+                        written = Decode(from, packedSize, to, frameSize, frameData.Length);
+                    }
                 }
             }
 
@@ -62,6 +74,54 @@ namespace Brian.FrameVideo
                 throw new InvalidDataException($"Frame {frame}'s packed data unpacks to {written} bytes instead of {frameSize}.");
 
             return frameSize;
+        }
+
+        /// <summary>The Boludin decoder this CPU runs fastest, picked on first use: one of <see cref="FrameVideoBoludinSsse3.Ssse3Path"/>, <see cref="FrameVideoBoludinSsse3.NeonPath"/> or <see cref="FrameVideoBoludinSsse3.ScalarPath"/>.</summary>
+        public static int boludinPath
+        {
+            get
+            {
+                if (boludinPathPlusOne == 0)
+                {
+                    int path = FrameVideoBoludinSsse3.ScalarPath;
+                    FrameVideoBoludinSsse3.ReadPath(ref path);
+                    if (path == FrameVideoBoludinSsse3.ScalarPath)
+                    {
+                        int isBurst = 0;
+                        FrameVideoBoludinNeon.ReadPath(ref path, ref isBurst);
+                    }
+
+                    boludinPathPlusOne = path + 1;
+                }
+
+                return boludinPathPlusOne - 1;
+            }
+        }
+
+        /// <summary>
+        /// <see cref="boludinPath"/> plus one, so 0 means not picked yet. A field with no initializer gives this Burst-compiled class no static constructor.
+        /// </summary>
+        static int boludinPathPlusOne;
+
+        static int UnpackBoludin(FrameVideoStreamHeader header, byte[] packed, int packedSize, byte[] frameData, int frameSize)
+        {
+            FrameVideoBoludinTables tables = header.boludinTables;
+            byte* lookup = FrameVideoBoludinSsse3.Lookup;
+            int path = boludinPath;
+
+            fixed (byte* from = packed)
+            fixed (byte* to = frameData)
+            fixed (uint* endpointTable = tables.endpointTable)
+            fixed (uint* selectorTable = tables.selectorTable)
+            {
+                if (path == FrameVideoBoludinSsse3.Ssse3Path)
+                    return FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, header.blockCount, endpointTable, selectorTable, tables.flags, lookup);
+
+                if (path == FrameVideoBoludinSsse3.NeonPath)
+                    return FrameVideoBoludinNeon.Unpack(from, packedSize, to, frameSize, header.blockCount, endpointTable, selectorTable, tables.flags, lookup);
+
+                return DecodeBoludin(from, packedSize, to, frameSize, header.blockCount, endpointTable, selectorTable, tables.flags);
+            }
         }
 
         /// <summary>

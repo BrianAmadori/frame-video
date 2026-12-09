@@ -76,7 +76,8 @@ namespace Brian.FrameVideo.Tests
         /// from the other frames, at 10 fps into <paramref name="folder"/>, as &lt;name&gt;.fvstream. Every block of a frame compresses alike,
         /// so each frame packs well. Destroy the returned frame video when done.
         /// </summary>
-        public static FrameVideo BakeFlatColors(string folder, string name, int frameCount, int width = 64, int height = 64)
+        /// <param name="losslessPass">The bake's lossless pass.</param>
+        public static FrameVideo BakeFlatColors(string folder, string name, int frameCount, int width = 64, int height = 64, FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto)
         {
             List<byte[]> frames = new List<byte[]>(frameCount);
 
@@ -98,6 +99,7 @@ namespace Brian.FrameVideo.Tests
             video.name = name;
             video.frameRate = 10;
             video.streamId = name + "-id";
+            video.losslessPass = losslessPass;
 
             string streamPath = Path.Combine(folder, name + ".fvstream");
             Assert.AreEqual(FrameVideoBakeResult.Baked, Bake(video, frames, width, height, false, streamPath), $"{name} didn't bake");
@@ -111,7 +113,7 @@ namespace Brian.FrameVideo.Tests
         /// </summary>
         public static int ReadUnpackedFrame(Stream stream, FrameVideoStreamHeader header, int frame, out byte[] frameData)
         {
-            byte[] packed = new byte[header.largestPackedFrameSize];
+            byte[] packed = new byte[header.packedBufferSize];
             frameData = new byte[header.largestFrameSize + FrameVideoLz4Decoder.Slack];
 
             int packedSize = FrameVideoStreamFormat.ReadFrame(stream, header, frame, packed);

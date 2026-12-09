@@ -218,10 +218,91 @@ namespace Brian.FrameVideo
                     FrameVideoFileRetry.DeleteLeftover(streamPath);
             }
 
-            if (result == FrameVideoBakeResult.Baked)
-                ApplyResult(video, header);
+            if (result != FrameVideoBakeResult.Baked)
+                return result;
 
+            string losslessPassResult = ApplyLosslessPass(video, settings.hasAlpha, streamPath, ref header);
+            ApplyResult(video, header);
+            video.losslessPassResult = losslessPassResult;
             return result;
+        }
+
+        /// <summary>
+        /// Settles the stream file's lossless pass after the frames are written, as LZ4 or unpacked, and returns what it kept, for example
+        /// "Boludin, 42.9% (LZ4: 58.4%)". For Auto or Boludin on a BC1 video, it packs the stream with Boludin, and replaces the file
+        /// when Boludin is kept: always when forced, and when it is smaller with Auto. A forced Boludin on BC7 stays on LZ4, with a warning.
+        /// </summary>
+        /// <param name="video">The frame video being baked, whose <see cref="FrameVideo.losslessPass"/> asks for the pass.</param>
+        /// <param name="hasAlpha">True for a BC7 bake, false for BC1.</param>
+        /// <param name="streamPath">The written stream file, which this may replace.</param>
+        /// <param name="header">The written stream's header, replaced by the Boludin stream's header when Boludin is kept.</param>
+        static string ApplyLosslessPass(FrameVideo video, bool hasAlpha, string streamPath, ref FrameVideoStreamHeader header)
+        {
+            bool isBc1 = !hasAlpha;
+            FrameVideoLosslessPass requested = video.losslessPass;
+            FrameVideoLosslessChoice.MeasureFrames(header, out long writtenBytes, out long unpackedBytes);
+            double writtenShare = (double)writtenBytes / Math.Max(1, unpackedBytes);
+
+            if (requested == FrameVideoLosslessPass.Boludin && !isBc1)
+                Debug.LogWarning($"Frame video '{video.name}' asks for the Boludin lossless pass, which packs BC1 only. Its BC7 frames use LZ4.", video);
+
+            if (!FrameVideoLosslessChoice.TriesBoludin(requested, isBc1))
+            {
+                FrameVideoLosslessPass written = header.compression == FrameVideoStreamFormat.CompressionNone ? FrameVideoLosslessPass.None : FrameVideoLosslessPass.Lz4;
+                return FrameVideoLosslessChoice.Describe(written, writtenShare, FrameVideoLosslessPass.Auto, 0);
+            }
+
+            string scratchPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+            string boludinPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
+            Stopwatch time = Stopwatch.StartNew();
+
+            try
+            {
+                EditorUtility.DisplayProgressBar(ProgressTitle, $"{video.name}: packing with Boludin", 1);
+
+                FrameVideoBoludinPacker packer;
+                FrameVideoLosslessPass kept;
+                using (FileStream source = new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    using (FileStream scratch = CreateTempFile(scratchPath, FileAccess.ReadWrite))
+                    {
+                        packer = FrameVideoBoludinPacker.Pack(source, scratch);
+                        kept = FrameVideoLosslessChoice.Pick(requested, true, packer.packedBytes, writtenBytes);
+
+                        if (kept == FrameVideoLosslessPass.Boludin)
+                        {
+                            using (FileStream output = CreateTempFile(boludinPath, FileAccess.Write))
+                            {
+                                packer.Write(output);
+                            }
+                        }
+                    }
+                }
+
+                double boludinShare = (double)packer.packedBytes / Math.Max(1, packer.unpackedBytes);
+                FrameVideoLosslessPass written = header.compression == FrameVideoStreamFormat.CompressionNone ? FrameVideoLosslessPass.None : FrameVideoLosslessPass.Lz4;
+                string description;
+
+                if (kept == FrameVideoLosslessPass.Boludin)
+                {
+                    FrameVideoFileRetry.WhileLocked(() => File.Copy(boludinPath, streamPath, true));
+                    header = packer.header;
+                    description = FrameVideoLosslessChoice.Describe(FrameVideoLosslessPass.Boludin, boludinShare, written, writtenShare);
+                }
+                else
+                {
+                    description = FrameVideoLosslessChoice.Describe(written, writtenShare, FrameVideoLosslessPass.Boludin, boludinShare);
+                }
+
+                Debug.Log($"Frame video '{video.name}' kept the lossless pass {description}, after packing with Boludin in {time.Elapsed.TotalSeconds:0.0} s.", video);
+                return description;
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+                FrameVideoFileRetry.DeleteLeftover(scratchPath);
+                FrameVideoFileRetry.DeleteLeftover(boludinPath);
+            }
         }
 
         /// <summary>
@@ -274,7 +355,9 @@ namespace Brian.FrameVideo
                         {
                             using (FileStream frameData = CreateTempFile(frameDataPath, FileAccess.ReadWrite))
                             {
-                                FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, FrameVideoLz4Encoder.Pack);
+                                // LZ4 packs every pass but None. Boludin, when the lossless pass tries it, packs from the written stream afterwards.
+                                FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
+                                FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
                                 using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName))
                                 {

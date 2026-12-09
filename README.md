@@ -14,7 +14,7 @@ Frame Video sits between the two:
 
 - **Frames stay on disk.** Memory per playing video is one texture plus a few read buffers, whatever the video's length.
 - **Any frame shows at once.** Showing a frame is one small read and one texture upload, done synchronously.
-- **No video decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware. A lossless LZ4 pass shrinks each frame on disk, and unpacking a frame takes a fraction of a millisecond.
+- **No video decoder.** Frames are stored in the format the GPU reads (BC1, or BC7 with alpha), and the GPU decodes them in hardware. A lossless pass shrinks each frame on disk, and unpacking a frame takes a fraction of a millisecond. The pass is Boludin, the package's own compressor for BC1, or LZ4.
 
 ## How it works
 
@@ -24,7 +24,7 @@ Frame Video sits between the two:
 
 In a UI canvas, the surface draws through a *Frame Video Image*. Adding a surface to a UI object with no graphic adds the image too, and *GameObject > UI > Frame Video* makes an object with both. An object that already draws with another graphic, such as an `Image`, shows nothing, and the surface's inspector offers to replace that graphic.
 
-The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
+The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*, and *Lossless Pass* under *Advanced*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
 
 The bake shows a progress bar. Canceling it leaves the frame video unbaked, and later imports skip their bake for the rest of the editor session. A frame video imported while ffmpeg is missing stays unbaked too. Each unbaked frame video says why in its inspector, beside its *Bake* button. Once per editor session, and again once ffmpeg is installed or its path changes, the editor lists the frame videos that aren't baked and offers to bake them.
 
@@ -127,7 +127,7 @@ Android and WebGL builds stop when the project has frame videos: their Streaming
 
 ## How the bake runs
 
-A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level.
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level. Then, for a BC1 video, the bake packs the stream with Boludin too, and keeps the smaller (see below).
 
 ## How the format works
 
@@ -145,9 +145,38 @@ Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a l
 
 Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Native liblz4 unpacks 1.1 to 1.6 times faster than the package's decoder. Times are from a desktop CPU on a worker thread, in one run. They vary between runs by up to a third.
 
+### Boludin
+
+Boludin is the package's own lossless compressor for BC1 frames. A BC1 block is two 4-byte words: an endpoint word with the block's two colors, and a selector word with its 16 pixel indices. For each word kind, the bake builds two tables for the whole video: the 256 most used words, then up to 65,536 more words used at least 3 times. Each word in a frame then gets a 2-bit code:
+
+| Code | Meaning | Bytes in the frame |
+|---|---|---|
+| 0 | the previous block's word of the same kind | 0 |
+| 1 | a position in the 256 most used words | 1 |
+| 2 | a position in the larger table | 2 |
+| 3 | the word itself | 4 |
+
+A packed frame holds its block map, one code byte per two stored blocks, then the data bytes. The tables load once when the video opens, so a seek still reads one frame. A word outside both tables is stored as itself, so a video with millions of distinct words never overflows. On x86 the frames unpack two blocks at a time with SSSE3: a 256-entry table indexed by the code byte gives the byte shuffle that spreads the data bytes into four words, so the loop has no branch per word.
+
+The *Lossless Pass* option, under *Advanced* in the video's inspector, picks the pass. *Auto*, the default, packs a BC1 video with both Boludin, tables included, and LZ4, and keeps the smaller. BC7 videos always use LZ4. *Boludin*, *LZ4* and *None* force a pass, and a forced Boludin on a BC7 video uses LZ4 with a warning. The bake log and the inspector's *Lossless Pass Result* say what the bake kept and the size it compared, for example "Boludin, 42.9% (LZ4: 58.4%)".
+
+Measured on the same three videos, in one run, on a worker thread, in the editor:
+
+| Video | With LZ4 | With Boludin | Unpacking, LZ4 | Unpacking, Boludin | Unpacking, native Snappy |
+|---|---|---|---|---|---|
+| Spark effect | 3.56 MB (57.4%) | 2.94 MB (47.4%) | 0.018 ms | 0.014 ms | 0.026 ms |
+| Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.160 ms | 0.084 ms | 0.250 ms |
+| Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.104 ms | 0.059 ms | 0.067 ms |
+
+The bake's Boludin step takes a few seconds on these videos.
+
 ## Burst
 
-The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono that takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. A seek, and a video's first frame, unpack on the main thread.
+The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Boludin's vector decoders need Burst: SSSE3 on x86, and NEON on 64-bit ARM, which hasn't run on an ARM CPU yet. Elsewhere, and without Burst, Boludin unpacks with a scalar loop about twice as slow. Under Mono that takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. A seek, and a video's first frame, unpack on the main thread.
+
+## Upgrading from 0.2
+
+Version 0.3 writes stream format version 3, which adds Boludin. Unity bakes every frame video again on the first import after the upgrade, so each machine that pulls it needs ffmpeg then. The reader still reads version 1 and 2 streams.
 
 ## Upgrading from 0.1
 
@@ -156,7 +185,7 @@ Version 0.2 writes stream format version 2, with packed frames. Unity bakes ever
 ## Limits
 
 - BC1 and BC7 only: PC, PlayStation and Xbox GPUs read them. Other platforms would need another format.
-- Large files for full-frame videos: LZ4 saves 24 to 42%, far from a video codec's ratio.
+- Large files for full-frame videos: Boludin saves 39 to 57% on BC1, and LZ4 24 to 42%, far from a video codec's ratio.
 - The automatic ffmpeg install is Windows only. On macOS and Linux, ffmpeg comes from your package manager.
 - No audio. Play sound through your audio system.
 
@@ -182,6 +211,7 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
 - [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
 - [LZ4](https://github.com/lz4/lz4) by Yann Collet, the lossless format each frame is packed in. The package's decoder is written from the format's description.
+- [Stream VByte](https://arxiv.org/abs/1709.08990) by Daniel Lemire, Nathan Kurz and Christoph Rupp, for decoding variable-length data with a byte shuffle chosen by a control byte, as Boludin's vector decoder does.
 - [K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4) by Milosz Krajewski (MIT), which packs the frames during the bake, with Microsoft's System.Runtime.CompilerServices.Unsafe (MIT). Both run in the editor only and never ship in a game build. Their licenses sit beside them in `Assets/Editor/Plugins/K4os`.
 
 ## License

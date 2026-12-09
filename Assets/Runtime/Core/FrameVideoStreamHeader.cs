@@ -33,10 +33,16 @@ namespace Brian.FrameVideo
         public int blockSize;
 
         /// <summary>
-        /// How the file packs each frame's data: <see cref="FrameVideoStreamFormat.CompressionNone"/> or <see cref="FrameVideoStreamFormat.CompressionLz4"/>.
-        /// A version 1 file reads as <see cref="FrameVideoStreamFormat.CompressionNone"/>.
+        /// How the file packs each frame's data: <see cref="FrameVideoStreamFormat.CompressionNone"/>, <see cref="FrameVideoStreamFormat.CompressionLz4"/>
+        /// or <see cref="FrameVideoStreamFormat.CompressionBoludin"/>. A version 1 file reads as <see cref="FrameVideoStreamFormat.CompressionNone"/>.
         /// </summary>
         public int compression;
+
+        /// <summary>
+        /// The video's word tables when <see cref="compression"/> is <see cref="FrameVideoStreamFormat.CompressionBoludin"/>, else null.
+        /// They load once with the header, so a seek still reads one frame.
+        /// </summary>
+        public FrameVideoBoludinTables boludinTables;
 
         /// <summary>The compressed bytes of the block that fills every block a frame doesn't store.</summary>
         public byte[] emptyBlock;
@@ -62,8 +68,14 @@ namespace Brian.FrameVideo
         /// <summary>The size in bytes of the largest frame unpacked, which a buffer for <see cref="FrameVideoStreamFormat.UnpackFrame"/> must hold.</summary>
         public int largestFrameSize => Largest(frameSizes);
 
-        /// <summary>The size in bytes of the largest frame in the file, which a buffer for <see cref="FrameVideoStreamFormat.ReadFrame"/> must hold.</summary>
+        /// <summary>The size in bytes of the largest frame in the file.</summary>
         public int largestPackedFrameSize => Largest(packedFrameSizes);
+
+        /// <summary>
+        /// The size in bytes a buffer for <see cref="FrameVideoStreamFormat.ReadFrame"/> must hold: the largest frame in the file,
+        /// plus <see cref="FrameVideoBoludin.Slack"/> spare bytes in a Boludin stream, which its decoders read past a frame.
+        /// </summary>
+        public int packedBufferSize => largestPackedFrameSize + (compression == FrameVideoStreamFormat.CompressionBoludin ? FrameVideoBoludin.Slack : 0);
 
         static int Largest(int[] sizes)
         {

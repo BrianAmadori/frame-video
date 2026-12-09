@@ -53,8 +53,8 @@ namespace Brian.FrameVideo
             selectorTable = Expand(selectorWords, IsLookback(flags, 1));
         }
 
-        /// <summary>The bytes the stream file spends on the tables: a count and the words, per kind.</summary>
-        public int storedSize => 2 * sizeof(int) + 4 * (endpointWords.Length + selectorWords.Length);
+        /// <summary>The bytes the stream file spends on the tables: the flags, then per kind a count and the words.</summary>
+        public int storedSize => 3 * sizeof(int) + 4 * (endpointWords.Length + selectorWords.Length);
 
         /// <summary>The longest stored table a kind can have with or without lookback.</summary>
         public static int LongestStoredTable(bool isLookback)
@@ -216,13 +216,22 @@ namespace Brian.FrameVideo
                 }
             }
 
-            Dictionary<uint, int> counts = uses;
-            List<uint> order = new List<uint>(counts.Keys);
-            order.Sort((a, b) =>
+            // One 64-bit key per word sorts most used first, then by smaller word, with no dictionary lookup per comparison:
+            // the high half holds the count inverted, the low half the word.
+            long[] keys = new long[uses.Count];
+            int next = 0;
+            foreach (KeyValuePair<uint, int> use in uses)
             {
-                int byCount = counts[b].CompareTo(counts[a]);
-                return byCount != 0 ? byCount : a.CompareTo(b);
-            });
+                keys[next++] = ((long)(int.MaxValue - use.Value) << 32) | use.Key;
+            }
+
+            Array.Sort(keys);
+
+            List<uint> order = new List<uint>(keys.Length);
+            for (int i = 0; i < keys.Length; i++)
+            {
+                order.Add((uint)keys[i]);
+            }
 
             return order;
         }

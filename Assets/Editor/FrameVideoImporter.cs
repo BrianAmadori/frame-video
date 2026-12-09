@@ -45,6 +45,9 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
+        [Tooltip("How the bake packs each frame without loss. Auto tries every pass the format supports and keeps the smallest.")]
+        public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
+
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
 
@@ -91,6 +94,7 @@ namespace Brian.FrameVideo
                 made.filterMode = filterMode;
                 made.blackThreshold = blackThreshold;
                 made.wrap = wrap;
+                made.losslessPass = losslessPass;
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;

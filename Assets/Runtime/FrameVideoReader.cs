@@ -262,7 +262,7 @@ namespace Brian.FrameVideo
                     stream = opened;
                     headerValue = openedHeader;
                     frameData = new byte[openedHeader.largestFrameSize + FrameVideoLz4Decoder.Slack];
-                    packedData = openedHeader.compression == FrameVideoStreamFormat.CompressionNone ? frameData : new byte[openedHeader.largestPackedFrameSize];
+                    packedData = openedHeader.compression == FrameVideoStreamFormat.CompressionNone ? frameData : new byte[openedHeader.packedBufferSize];
                 }
 
                 lock (gate)

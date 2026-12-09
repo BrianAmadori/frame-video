@@ -10,10 +10,13 @@ namespace Brian.FrameVideo
     /// <remarks>
     /// Layout, little-endian: the magic "FVST", the format version, width, height, content width, content height,
     /// frame count (all 32-bit integers), frames per second (32-bit float), texture format, block size, compression (32-bit integers),
-    /// the empty block's bytes, then the frame table (per frame, a 64-bit offset, the 32-bit size the frame takes in the file
-    /// and its 32-bit size unpacked), then each frame's data. A frame's data, unpacked, is its block map, then its stored blocks.
+    /// the empty block's bytes, then, with Boludin compression only, the word tables, then the frame table (per frame, a 64-bit offset,
+    /// the 32-bit size the frame takes in the file and its 32-bit size unpacked), then each frame's data.
+    /// A frame's data, unpacked, is its block map, then its stored blocks.
     /// With LZ4 compression, a frame's data is one LZ4 block, or the unpacked data when packing didn't make it smaller.
-    /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked.
+    /// With Boludin compression, a frame's data is one <see cref="FrameVideoBoludin"/> frame, or the unpacked data when packing didn't make it smaller.
+    /// Its word tables are the lookback flags, the endpoint word count, the endpoint words, the selector word count and the selector words, all 32-bit.
+    /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
     /// </remarks>
     public static class FrameVideoStreamFormat
     {
@@ -21,7 +24,7 @@ namespace Brian.FrameVideo
         public const int Magic = 0x54535646;
 
         /// <summary>The stream format version this code writes.</summary>
-        public const int Version = 2;
+        public const int Version = 3;
 
         /// <summary>The oldest stream format version this code still reads. Version 1 has no compression field and 12-byte table entries.</summary>
         public const int OldestReadVersion = 1;
@@ -31,6 +34,12 @@ namespace Brian.FrameVideo
 
         /// <summary>A <see cref="FrameVideoStreamHeader.compression"/> value: a frame is one LZ4 block, or stored unpacked when packing didn't make it smaller.</summary>
         public const int CompressionLz4 = 1;
+
+        /// <summary>
+        /// A <see cref="FrameVideoStreamHeader.compression"/> value, from version 3: a frame is one <see cref="FrameVideoBoludin"/> frame,
+        /// or stored unpacked when packing didn't make it smaller. BC1 only.
+        /// </summary>
+        public const int CompressionBoludin = 2;
 
         /// <summary>The extension of a stream file.</summary>
         public const string FileExtension = ".fvstream";
@@ -80,15 +89,22 @@ namespace Brian.FrameVideo
                 if (!hasKnownBlockSize)
                     throw new InvalidDataException($"The stream's texture format {header.textureFormat} doesn't match its block size {header.blockSize}.");
 
-                bool hasKnownCompression = header.compression == CompressionNone || header.compression == CompressionLz4;
+                bool isBoludin = header.compression == CompressionBoludin;
+                bool hasKnownCompression = header.compression == CompressionNone || header.compression == CompressionLz4 || (isBoludin && header.version >= 3);
                 if (!hasKnownCompression)
-                    throw new InvalidDataException($"The stream's compression {header.compression} isn't one this code reads.");
+                    throw new InvalidDataException($"The stream's compression {header.compression} isn't one this code reads in version {header.version}.");
+
+                if (isBoludin && header.blockSize != FrameVideoBoludin.BlockSize)
+                    throw new InvalidDataException($"The stream packs {header.blockSize}-byte blocks with Boludin, which packs only BC1's {FrameVideoBoludin.BlockSize}-byte blocks.");
+
+                header.emptyBlock = reader.ReadBytes(header.blockSize);
+
+                if (isBoludin)
+                    header.boludinTables = ReadBoludinTables(reader, stream.Length - stream.Position);
 
                 bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
                 if (!fitsFrameTable)
                     throw new InvalidDataException($"The stream's frame count {header.frameCount} doesn't fit its {stream.Length}-byte file.");
-
-                header.emptyBlock = reader.ReadBytes(header.blockSize);
                 header.frameOffsets = new long[header.frameCount];
                 header.packedFrameSizes = new int[header.frameCount];
                 header.frameSizes = new int[header.frameCount];
@@ -130,6 +146,44 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>Reads a Boludin stream's word tables, which must fit the <paramref name="remaining"/> bytes of the file.</summary>
+        static FrameVideoBoludinTables ReadBoludinTables(BinaryReader reader, long remaining)
+        {
+            int flags = reader.ReadInt32();
+            remaining -= sizeof(int);
+            uint[] endpointWords = ReadWords(reader, ref remaining, (flags & FrameVideoBoludin.EndpointLookback) != 0);
+            uint[] selectorWords = ReadWords(reader, ref remaining, (flags & FrameVideoBoludin.SelectorLookback) != 0);
+
+            try
+            {
+                return new FrameVideoBoludinTables(flags, endpointWords, selectorWords);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidDataException($"The stream's word tables are damaged: {exception.Message}");
+            }
+        }
+
+        static uint[] ReadWords(BinaryReader reader, ref long remaining, bool isLookback)
+        {
+            int count = reader.ReadInt32();
+            remaining -= sizeof(int);
+
+            // A damaged count must not make a reader allocate gigabytes.
+            bool fits = count >= 0 && count <= FrameVideoBoludinTables.LongestStoredTable(isLookback) && 4L * count <= remaining;
+            if (!fits)
+                throw new InvalidDataException($"The stream's word table holds {count} words, which doesn't fit the table or the file.");
+
+            uint[] words = new uint[count];
+            for (int i = 0; i < count; i++)
+            {
+                words[i] = reader.ReadUInt32();
+            }
+
+            remaining -= 4L * count;
+            return words;
+        }
+
         /// <summary>
         /// Returns the size in bytes of one compressed 4x4 block in <paramref name="textureFormat"/>, or 0 for a format a stream can't hold.
         /// </summary>
@@ -152,7 +206,7 @@ namespace Brian.FrameVideo
         /// <param name="stream">The open stream file.</param>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for that file.</param>
         /// <param name="frame">The index of the frame to read.</param>
-        /// <param name="destination">Receives the frame's stored data. Must hold <see cref="FrameVideoStreamHeader.largestPackedFrameSize"/> bytes.</param>
+        /// <param name="destination">Receives the frame's stored data. Must hold <see cref="FrameVideoStreamHeader.packedBufferSize"/> bytes.</param>
         public static int ReadFrame(Stream stream, FrameVideoStreamHeader header, int frame, byte[] destination)
         {
             bool isInStream = frame >= 0 && frame < header.frameCount;
@@ -185,7 +239,7 @@ namespace Brian.FrameVideo
         /// </summary>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for the file.</param>
         /// <param name="frame">The index of the frame.</param>
-        /// <param name="packed">The frame's stored data.</param>
+        /// <param name="packed">The frame's stored data, in a buffer of <see cref="FrameVideoStreamHeader.packedBufferSize"/> bytes.</param>
         /// <param name="packedSize">The size <see cref="ReadFrame"/> returned.</param>
         /// <param name="frameData">
         /// Receives the frame's data. Must hold <see cref="FrameVideoStreamHeader.largestFrameSize"/> bytes. Holding <see cref="FrameVideoLz4Decoder.Slack"/>
@@ -202,7 +256,9 @@ namespace Brian.FrameVideo
                 return frameSize;
             }
 
-            int written = FrameVideoLz4Decoder.Decode(packed, packedSize, frameData, frameSize, frameData.Length);
+            int written = header.compression == CompressionBoludin
+                ? FrameVideoBoludin.Decode(packed, packedSize, frameData, frameSize, header.blockCount, header.boludinTables)
+                : FrameVideoLz4Decoder.Decode(packed, packedSize, frameData, frameSize, frameData.Length);
             if (written != frameSize)
                 throw new InvalidDataException($"Frame {frame}'s packed data unpacks to {written} bytes instead of {frameSize}.");
 
@@ -227,11 +283,27 @@ namespace Brian.FrameVideo
             writer.Write(header.compression);
             writer.Write(header.emptyBlock);
 
+            if (header.compression == CompressionBoludin)
+            {
+                writer.Write(header.boludinTables.flags);
+                WriteWords(writer, header.boludinTables.endpointWords);
+                WriteWords(writer, header.boludinTables.selectorWords);
+            }
+
             for (int i = 0; i < header.frameCount; i++)
             {
                 writer.Write(header.frameOffsets[i]);
                 writer.Write(header.packedFrameSizes[i]);
                 writer.Write(header.frameSizes[i]);
+            }
+        }
+
+        static void WriteWords(BinaryWriter writer, uint[] words)
+        {
+            writer.Write(words.Length);
+            for (int i = 0; i < words.Length; i++)
+            {
+                writer.Write(words[i]);
             }
         }
 
@@ -245,7 +317,8 @@ namespace Brian.FrameVideo
             int fixedFieldsSize = (isVersion1 ? 10 : 11) * sizeof(int);
             int tableEntrySize = sizeof(long) + (isVersion1 ? 1 : 2) * sizeof(int);
 
-            return fixedFieldsSize + header.blockSize + (long)header.frameCount * tableEntrySize;
+            long tablesSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
+            return fixedFieldsSize + header.blockSize + tablesSize + (long)header.frameCount * tableEntrySize;
         }
     }
 }

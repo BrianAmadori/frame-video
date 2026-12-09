@@ -18,10 +18,16 @@ namespace Brian.FrameVideo
 
         static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
 
+        static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
+
+        /// <summary>The key of the Advanced foldout's open state, which lasts for the editor session.</summary>
+        const string AdvancedFoldoutKey = "FrameVideo.ImporterEditor.Advanced";
+
         static readonly string[] ResultNames =
         {
             nameof(FrameVideo.width), nameof(FrameVideo.height), nameof(FrameVideo.contentWidth), nameof(FrameVideo.contentHeight),
-            nameof(FrameVideo.frameCount), nameof(FrameVideo.framesPerSecond), nameof(FrameVideo.textureFormat), nameof(FrameVideo.streamId),
+            nameof(FrameVideo.frameCount), nameof(FrameVideo.framesPerSecond), nameof(FrameVideo.textureFormat), nameof(FrameVideo.losslessPassResult),
+            nameof(FrameVideo.streamId),
         };
 
         /// <summary>The imported frame video's serialized fields, for the read-only bake result. Rebuilt when an import replaces the frame video.</summary>
@@ -58,6 +64,17 @@ namespace Brian.FrameVideo
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Playback Settings", EditorStyles.boldLabel);
             DrawProperties(PlaybackSettingNames);
+
+            EditorGUILayout.Space();
+            bool isAdvancedOpen = EditorGUILayout.Foldout(SessionState.GetBool(AdvancedFoldoutKey, false), "Advanced", true);
+            SessionState.SetBool(AdvancedFoldoutKey, isAdvancedOpen);
+            if (isAdvancedOpen)
+            {
+                using (new EditorGUI.IndentLevelScope())
+                {
+                    DrawProperties(AdvancedSettingNames);
+                }
+            }
 
             serializedObject.ApplyModifiedProperties();
             ApplyRevertGUI();
