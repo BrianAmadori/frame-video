@@ -139,11 +139,11 @@ Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a l
 
 | Video | Before LZ4 | With LZ4 | Unpacking a frame, with Burst |
 |---|---|---|---|
-| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.012 ms |
-| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.14 ms |
-| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.09 ms |
+| Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.018 ms |
+| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.160 ms |
+| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.104 ms |
 
-Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Native liblz4 unpacks 1.1 to 1.6 times faster than the package's decoder. Times are from a desktop CPU on a worker thread, in one run. They vary between runs by up to a third.
+Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Times are from a desktop CPU on a worker thread, in one run. In an earlier run, native liblz4 unpacked 1.1 to 1.6 times faster than the package's decoder. They vary between runs by up to a third.
 
 ### Boludin
 
@@ -160,7 +160,7 @@ A packed frame holds its block map, one code byte per two stored blocks, then th
 
 The *Lossless Pass* option, under *Advanced* in the video's inspector, picks the pass. *Auto*, the default, packs a BC1 video with both Boludin, tables included, and LZ4, and keeps the smaller. BC7 videos always use LZ4. *Boludin*, *LZ4* and *None* force a pass, and a forced Boludin on a BC7 video uses LZ4 with a warning. The bake log and the inspector's *Lossless Pass Result* say what the bake kept and the size it compared, for example "Boludin, 42.9% (LZ4: 58.4%)".
 
-Measured on the same three videos, in one run, on a worker thread, in the editor:
+Measured on the same three videos, in the same run as the LZ4 table above, on a worker thread, in the editor:
 
 | Video | With LZ4 | With Boludin | Unpacking, LZ4 | Unpacking, Boludin | Unpacking, native Snappy |
 |---|---|---|---|---|---|
@@ -168,7 +168,7 @@ Measured on the same three videos, in one run, on a worker thread, in the editor
 | Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.160 ms | 0.084 ms | 0.250 ms |
 | Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.104 ms | 0.059 ms | 0.067 ms |
 
-The bake's Boludin step takes a few seconds on these videos.
+The bake's Boludin step reads the written stream again and packs it. It took 0.2 to 3.5 s on these videos in a .NET release build, and the editor's Debug mode runs it slower.
 
 ## Burst
 
