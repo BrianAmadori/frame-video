@@ -1,0 +1,325 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+
+namespace Brian.FrameVideo.Tests
+{
+    public class FrameVideoStreamCacheTests
+    {
+        // The cache never parses the files it shares, so these tests use plain byte files of a chosen size.
+        const int FirstFileSize = 155;
+        const int SecondFileSize = 102;
+        const int LoadTimeout = 5000;
+
+        readonly List<FrameVideoSharedStream> held = new List<FrameVideoSharedStream>();
+        string folder;
+        int loadCountAtStart;
+        long heldBytesAtStart;
+
+        [SetUp]
+        public void SetUp()
+        {
+            folder = Path.Combine(Path.GetTempPath(), "FrameVideoStreamCacheTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            loadCountAtStart = FrameVideoStreamCache.loadCount;
+            heldBytesAtStart = FrameVideoStreamCache.heldBytes;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            foreach (FrameVideoSharedStream shared in held)
+                FrameVideoStreamCache.Release(shared);
+
+            held.Clear();
+            FrameVideoStreamCache.maxStreamSize = FrameVideoStreamCache.DefaultMaxStreamSize;
+            FrameVideoStreamCache.maxHeldBytes = FrameVideoStreamCache.DefaultMaxHeldBytes;
+            FrameVideoStreamCache.minReadersToLoad = FrameVideoStreamCache.DefaultMinReadersToLoad;
+            Directory.Delete(folder, true);
+        }
+
+        [Test]
+        public void Acquire_OneReader_LoadsNothing()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+
+            FrameVideoSharedStream shared = Acquire(path);
+
+            Assert.IsNotNull(shared);
+            Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, HeldBytesSinceStart());
+            Assert.IsNull(shared.OpenStream());
+        }
+
+        [Test]
+        public void Acquire_SecondReader_LoadsTheFileOnce()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+
+            FrameVideoSharedStream first = Acquire(path);
+            FrameVideoSharedStream second = Acquire(path);
+
+            Assert.AreSame(first, second);
+            Assert.IsTrue(second.WaitForLoad(LoadTimeout));
+            Assert.AreEqual(1, LoadsSinceStart());
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+            CollectionAssert.AreEqual(File.ReadAllBytes(path), ReadAll(second));
+        }
+
+        [Test]
+        public void Acquire_ThirdReader_DoesntLoadAgain()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            FrameVideoSharedStream third = Acquire(path);
+
+            Assert.AreSame(first, third);
+            Assert.AreEqual(1, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Acquire_WithMinReadersOne_LoadsOnTheFirstReader()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.minReadersToLoad = 1;
+
+            FrameVideoSharedStream shared = Acquire(path);
+
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+            Assert.AreEqual(1, LoadsSinceStart());
+            Assert.IsTrue(shared.isLoaded);
+        }
+
+        [Test]
+        public void Release_ByOneOfTwoReaders_KeepsTheBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            Release(first);
+            FrameVideoSharedStream again = Acquire(path);
+
+            Assert.AreSame(first, again);
+            Assert.AreEqual(1, LoadsSinceStart());
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Release_ByTheLastReader_DropsTheBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            Release(first);
+            Release(first);
+
+            Assert.AreEqual(0, HeldBytesSinceStart());
+
+            FrameVideoSharedStream next = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(next.WaitForLoad(LoadTimeout));
+
+            Assert.AreNotSame(first, next);
+            Assert.AreEqual(2, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Acquire_FileAtTheLimit_Qualifies()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.maxStreamSize = FirstFileSize;
+
+            FrameVideoSharedStream shared = Acquire(path);
+            Acquire(path);
+
+            Assert.IsNotNull(shared);
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(shared.isLoaded);
+        }
+
+        [Test]
+        public void Acquire_FileOneByteOverTheLimit_ReturnsNull()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.maxStreamSize = FirstFileSize - 1;
+
+            FrameVideoSharedStream shared = Acquire(path);
+
+            Assert.IsNull(shared);
+            Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Acquire_WithTheCacheOff_ReturnsNull()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.maxStreamSize = 0;
+
+            Assert.IsNull(Acquire(path));
+        }
+
+        [Test]
+        public void Acquire_PastTheBudget_WaitsForRoom()
+        {
+            string firstPath = WriteFile("first.fvstream", FirstFileSize, 1);
+            string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
+            FrameVideoStreamCache.maxHeldBytes = 200;
+            FrameVideoSharedStream first = Acquire(firstPath);
+            Acquire(firstPath);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            FrameVideoSharedStream second = Acquire(secondPath);
+            Acquire(secondPath);
+
+            Assert.IsNotNull(second);
+            Assert.IsFalse(second.isLoaded);
+            Assert.IsNull(second.OpenStream());
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+            Assert.AreEqual(1, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Acquire_AfterRoomFrees_LoadsTheWaitingFile()
+        {
+            string firstPath = WriteFile("first.fvstream", FirstFileSize, 1);
+            string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
+            FrameVideoStreamCache.maxHeldBytes = 200;
+            FrameVideoSharedStream first = Acquire(firstPath);
+            Acquire(firstPath);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+            FrameVideoSharedStream second = Acquire(secondPath);
+            Acquire(secondPath);
+
+            Release(first);
+            Release(first);
+            Acquire(secondPath);
+
+            Assert.IsTrue(second.WaitForLoad(LoadTimeout));
+            Assert.AreEqual(SecondFileSize, HeldBytesSinceStart());
+            Assert.AreEqual(2, LoadsSinceStart());
+            Assert.IsTrue(second.isLoaded);
+        }
+
+        [Test]
+        public void Acquire_AfterTheFileIsWrittenAgain_MakesANewHandle()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            byte[] oldBytes = File.ReadAllBytes(path);
+            FrameVideoSharedStream older = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(older.WaitForLoad(LoadTimeout));
+
+            byte[] newBytes = WriteAgain(path, 3);
+            FrameVideoSharedStream newer = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(newer.WaitForLoad(LoadTimeout));
+
+            Assert.AreNotSame(older, newer);
+            CollectionAssert.AreEqual(newBytes, ReadAll(newer));
+            CollectionAssert.AreEqual(oldBytes, ReadAll(older));
+            Assert.AreEqual(2, LoadsSinceStart());
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Release_OfAnOlderWrite_LeavesTheNewHandle()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream older = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(older.WaitForLoad(LoadTimeout));
+            WriteAgain(path, 3);
+            FrameVideoSharedStream newer = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(newer.WaitForLoad(LoadTimeout));
+
+            Release(older);
+            Release(older);
+            FrameVideoSharedStream again = Acquire(path);
+
+            Assert.AreSame(newer, again);
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Acquire_MissingFile_Throws()
+        {
+            string path = Path.Combine(folder, "missing.fvstream");
+
+            Assert.Throws<FileNotFoundException>(() => FrameVideoStreamCache.Acquire(path));
+            Assert.AreEqual(0, LoadsSinceStart());
+        }
+
+        FrameVideoSharedStream Acquire(string path)
+        {
+            FrameVideoSharedStream shared = FrameVideoStreamCache.Acquire(path);
+            if (shared != null)
+                held.Add(shared);
+
+            return shared;
+        }
+
+        void Release(FrameVideoSharedStream shared)
+        {
+            held.Remove(shared);
+            FrameVideoStreamCache.Release(shared);
+        }
+
+        int LoadsSinceStart()
+        {
+            return FrameVideoStreamCache.loadCount - loadCountAtStart;
+        }
+
+        long HeldBytesSinceStart()
+        {
+            return FrameVideoStreamCache.heldBytes - heldBytesAtStart;
+        }
+
+        string WriteFile(string name, int size, int seed)
+        {
+            string path = Path.Combine(folder, name);
+            File.WriteAllBytes(path, BytesOf(size, seed));
+            return path;
+        }
+
+        // Writes other bytes of the same size, and moves the write time 1 s later.
+        // Two writes within the file system's time resolution can share a write time.
+        static byte[] WriteAgain(string path, int seed)
+        {
+            DateTime writeTime = File.GetLastWriteTimeUtc(path);
+            byte[] bytes = BytesOf((int)new FileInfo(path).Length, seed);
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, writeTime.AddSeconds(1));
+            return bytes;
+        }
+
+        static byte[] BytesOf(int size, int seed)
+        {
+            byte[] bytes = new byte[size];
+            for (int i = 0; i < size; i++)
+                bytes[i] = (byte)(i * seed + seed);
+
+            return bytes;
+        }
+
+        static byte[] ReadAll(FrameVideoSharedStream shared)
+        {
+            using (Stream stream = shared.OpenStream())
+            using (MemoryStream copy = new MemoryStream())
+            {
+                Assert.IsNotNull(stream);
+                stream.CopyTo(copy);
+                return copy.ToArray();
+            }
+        }
+    }
+}
