@@ -168,9 +168,16 @@ Measured on the same three BC1 videos, in the same run as the LZ4 table above, o
 | Full-frame sunrise | 29.05 MB (58.4%) | 21.35 MB (42.9%) | 0.183 ms | 0.113 ms | 0.278 ms |
 | Filmed clip | 90.96 MB (76.0%) | 72.84 MB (60.9%) | 0.100 ms | 0.050 ms | 0.058 ms |
 
-On BC7, Boludin packed a detailed fire effect with luma as alpha to 70.9%, against LZ4's 78.9%. It packed a flat soft-alpha effect to 27.5%, where LZ4 packs 26.1% and Auto keeps LZ4.
+On two BC7 videos, in a later run:
 
-The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect and 17.4 s on the 721-frame filmed clip.
+| Video | With LZ4 | With Boludin | Unpacking, LZ4 | Unpacking, Boludin | Unpacking, native Snappy |
+|---|---|---|---|---|---|
+| Fire effect with luma as alpha, 1136x768, 231 frames | 78.9% | 70.9% | 0.022 ms | 0.016 ms | 0.027 ms |
+| Flat soft-alpha shapes, 1920x1080, 57 frames | 26.1% | 27.5% | 0.231 ms | 0.228 ms | 0.367 ms |
+
+Auto keeps Boludin for the fire and LZ4 for the flat shapes, whose blocks mostly repeat the block before them.
+
+The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect, 1.8 s on the BC7 fire, and 15.9 s on the 721-frame filmed clip.
 
 ## Burst
 
