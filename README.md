@@ -140,10 +140,10 @@ Then each frame is packed on its own with [LZ4](https://github.com/lz4/lz4), a l
 | Video | Before LZ4 | With LZ4 | Unpacking a frame, with Burst |
 |---|---|---|---|
 | Spark effect, 1136x768 BC1, 231 frames | 6.19 MB | 3.56 MB | 0.012 ms |
-| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.15 to 0.17 ms |
-| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.09 to 0.12 ms |
+| Full-frame sunrise, 960x540 BC1, 192 frames | 49.77 MB | 29.05 MB | 0.14 ms |
+| Filmed clip, 768x432 BC1, 721 frames | 119.62 MB | 90.96 MB | 0.09 ms |
 
-Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Native liblz4 unpacks 1.1 to 1.6 times faster than the package's decoder. Times are from a desktop CPU on a worker thread, and vary between runs.
+Against Snappy, the compressor HAP uses, on the same frames: LZ4 packs 9.5 to 13 points smaller on all three videos. Unpacking is faster than native Snappy on the spark effect and the sunrise, and slower on the filmed clip, which Snappy barely packs (89% of its size), so Snappy mostly copies there. Native liblz4 unpacks 1.1 to 1.6 times faster than the package's decoder. Times are from a desktop CPU on a worker thread, in one run. They vary between runs by up to a third.
 
 ## Burst
 
