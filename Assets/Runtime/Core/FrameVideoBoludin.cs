@@ -414,6 +414,16 @@ namespace Brian.FrameVideo
         /// <param name="destination">Receives the packed frame. Grows when it is too small.</param>
         public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination)
         {
+            return Encode(frame, frameSize, blockCount, tables, ref destination, null);
+        }
+
+        /// <summary>
+        /// Packs one frame as <see cref="Encode(byte[], int, int, FrameVideoBoludinTables, ref byte[])"/> does, the words through
+        /// <paramref name="kernels"/>' encoder, such as its Burst entry point, when the tables use no lookback. The bytes are the same either way.
+        /// </summary>
+        /// <param name="kernels">The inner loops to run, or null for the managed ones.</param>
+        public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination, FrameVideoBoludinKernels kernels)
+        {
             int blockSize = tables.blockSize;
             int kindCount = tables.kindCount;
             int mapLength = FrameVideoBlockMap.Read(frame, frameSize, blockCount, null);
@@ -428,6 +438,21 @@ namespace Brian.FrameVideo
 
             Buffer.BlockCopy(frame, 0, destination, 0, mapLength);
             Array.Clear(destination, mapLength, codeLength);
+
+            // The kernel holds no lookback state, so tables with lookback, a BC1 option the bake doesn't use, take the loop below.
+            if (tables.flags == 0)
+            {
+                FrameVideoBoludinTables.KernelPositions positions = tables.kernelPositions;
+                kernels = kernels ?? FrameVideoBoludinKernels.Managed;
+                fixed (byte* source = frame)
+                fixed (byte* packed = destination)
+                fixed (uint* positionWords = positions.words)
+                fixed (int* positionValues = positions.values)
+                {
+                    return kernels.encodeWords((uint*)(source + mapLength), storedCount, kindCount, packed + mapLength, packed, mapLength + codeLength,
+                        positionWords, positionValues, positions.mask);
+                }
+            }
 
             BoludinEncoder[] encoders = new BoludinEncoder[kindCount];
             for (int kind = 0; kind < kindCount; kind++)

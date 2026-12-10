@@ -127,7 +127,7 @@ Android and WebGL builds stop when the project has frame videos: their Streaming
 
 ## How the bake runs
 
-A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level. Then, for a BC1 video, the bake packs the stream with Boludin too, and keeps the smaller (see below).
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level. The encoder is a port of liblz4 1.9.4's, which runs through Burst when it is installed and packs the same bytes as liblz4. Then, for a BC1 video, the bake packs the stream with Boludin too, and keeps the smaller (see below).
 
 ## How the format works
 
@@ -219,9 +219,9 @@ Designed and maintained by Brian Amadori for Debt Deadline. Much of the code was
 - [HAP](https://hap.video/) by Vidvox, and [KlakHap](https://github.com/keijiro/KlakHap) by Keijiro Takahashi, for video stored as GPU-compressed frames.
 - The [openage](https://github.com/SFTtech/openage) project's notes on the sprite formats of Age of Empires II: Definitive Edition, for storing only the blocks with content.
 - [FFmpeg](https://ffmpeg.org/), which encodes image folders and reads video files for the bake.
-- [LZ4](https://github.com/lz4/lz4) by Yann Collet, the lossless format each frame is packed in. The package's decoder is written from the format's description.
+- [LZ4](https://github.com/lz4/lz4) by Yann Collet (BSD 2-Clause), the lossless format each frame is packed in. The package's decoder is written from the format's description. The bake's encoder, `FrameVideoLz4HcEncoder`, is a port of LZ4 1.9.4's high-compression encoder; its license sits beside it in `Assets/Runtime/Core/LICENSE-lz4.txt`.
 - [Stream VByte](https://arxiv.org/abs/1709.08990) by Daniel Lemire, Nathan Kurz and Christoph Rupp, for decoding variable-length data with a byte shuffle chosen by a control byte, as Boludin's vector decoder does.
-- [K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4) by Milosz Krajewski (MIT), which packs the frames during the bake, with Microsoft's System.Runtime.CompilerServices.Unsafe (MIT). Both run in the editor only and never ship in a game build. Their licenses sit beside them in `Assets/Editor/Plugins/K4os`.
+- [K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4) by Milosz Krajewski (MIT), which packed the frames during the bake before the port, and which the editor tests still use to check the port packs the same bytes, with Microsoft's System.Runtime.CompilerServices.Unsafe (MIT). Both run in the editor only and never ship in a game build. Their licenses sit beside them in `Assets/Editor/Plugins/K4os`.
 
 ## License
 
