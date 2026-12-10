@@ -59,6 +59,12 @@ namespace Brian.FrameVideo
         internal static int Lz4ThreadsForTests;
 
         /// <summary>
+        /// The threads Boludin packs on, when set above 0, in place of one per core. Boludin packs after the frames are written, when nothing else runs.
+        /// Tests set it to compare thread counts.
+        /// </summary>
+        internal static int BoludinThreadsForTests;
+
+        /// <summary>
         /// Fills <paramref name="buffer"/> with the next frame's RGBA32 pixels, bottom row first, and returns the bytes read:
         /// the whole buffer, 0 once there are no more frames, or -1 when <paramref name="isCanceled"/> returned true.
         /// Throws <see cref="InvalidDataException"/> or <see cref="IOException"/> when the frames can't be read.
@@ -270,7 +276,7 @@ namespace Brian.FrameVideo
                 {
                     using (FileStream scratch = CreateTempFile(scratchPath, FileAccess.ReadWrite))
                     {
-                        packer = FrameVideoBoludinPacker.Pack(source, scratch);
+                        packer = FrameVideoBoludinPacker.Pack(source, scratch, BoludinThreadsForTests);
                         kept = FrameVideoLosslessChoice.Pick(requested, packer.packedBytes, writtenBytes);
 
                         if (kept == FrameVideoLosslessPass.Boludin)
@@ -298,7 +304,8 @@ namespace Brian.FrameVideo
                     description = FrameVideoLosslessChoice.Describe(written, writtenShare, FrameVideoLosslessPass.Boludin, boludinShare);
                 }
 
-                Debug.Log($"Frame video '{video.name}' kept the lossless pass {description}, after packing with Boludin in {time.Elapsed.TotalSeconds:0.0} s.", video);
+                Debug.Log($"Frame video '{video.name}' kept the lossless pass {description}, after packing with Boludin in {time.Elapsed.TotalSeconds:0.0} s on {packer.threadCount} threads: "
+                          + $"tables {packer.tableTime.TotalSeconds:0.0} s, frames {packer.frameTime.TotalSeconds:0.0} s.", video);
                 return description;
             }
             finally

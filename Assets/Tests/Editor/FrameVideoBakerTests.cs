@@ -289,6 +289,8 @@ namespace Brian.FrameVideo.Tests
         // Frame 5 repeats frame 4, as a held drawing does.
         [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Lz4)]
         [TestCase(true, 256, 128, 7, FrameVideoLosslessPass.Lz4)]
+        [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Boludin)]
+        [TestCase(true, 256, 128, 7, FrameVideoLosslessPass.Boludin)]
         public void BakeFrames_PackingOnSeveralThreads_WritesTheSameStreamAsOnOne(bool hasAlpha, int width, int height, int frameCount, FrameVideoLosslessPass losslessPass)
         {
             List<byte[]> frames = PatternFrames(width, height, frameCount, hasAlpha);
@@ -303,6 +305,9 @@ namespace Brian.FrameVideo.Tests
             {
                 FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
                 Assert.AreEqual(frameCount, header.frameCount);
+
+                int expectedCompression = losslessPass == FrameVideoLosslessPass.Boludin ? FrameVideoStreamFormat.CompressionBoludin : FrameVideoStreamFormat.CompressionLz4;
+                Assert.AreEqual(expectedCompression, header.compression);
                 Assert.AreEqual(header.frameSizes[4], header.frameSizes[5]);
 
                 // The gradients compress, so packing shrinks at least one frame, and the comparison covers packed frames.
@@ -336,6 +341,7 @@ namespace Brian.FrameVideo.Tests
         {
             string streamPath = Path.Combine(folder, fileName);
             FrameVideoBaker.Lz4ThreadsForTests = threadCount;
+            FrameVideoBaker.BoludinThreadsForTests = threadCount;
 
             try
             {
@@ -344,6 +350,7 @@ namespace Brian.FrameVideo.Tests
             finally
             {
                 FrameVideoBaker.Lz4ThreadsForTests = 0;
+                FrameVideoBaker.BoludinThreadsForTests = 0;
             }
 
             return File.ReadAllBytes(streamPath);
