@@ -81,12 +81,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the frame video wrap that matches a GIF's <paramref name="loopCount"/>: Loop for a GIF that loops forever, and Hold for one that stops,
-        /// after any finite number of plays.
+        /// Returns the frame video wrap that matches a GIF's <paramref name="loopCount"/>: Loop for a GIF that loops at least once, forever or a set
+        /// number of times, and Hold for one without a NETSCAPE2.0 block, which plays once.
         /// </summary>
         public static FrameVideoWrap Wrap(int? loopCount)
         {
-            if (loopCount == 0)
+            if (loopCount.HasValue)
                 return FrameVideoWrap.Loop;
 
             return FrameVideoWrap.Hold;

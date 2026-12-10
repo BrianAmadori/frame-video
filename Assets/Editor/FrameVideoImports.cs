@@ -149,7 +149,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets the wrap of the GIF at <paramref name="gifPath"/> from its loop count, once: Loop for a GIF that loops forever, Hold otherwise.
+        /// Sets the wrap of the GIF at <paramref name="gifPath"/> from its loop count, once: Loop for a GIF that loops at least once, Hold for one that plays once.
         /// Records that in its .meta, so a wrap the user picks later stays through re-imports and fresh clones, then imports it again, which bakes it.
         /// </summary>
         internal static void SettleGifWrap(string gifPath)

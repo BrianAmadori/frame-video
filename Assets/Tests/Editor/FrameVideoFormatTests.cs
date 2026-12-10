@@ -140,13 +140,15 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void GifLoopCount_SetsWrap()
         {
-            // A GIF that loops forever loops. One that plays twice holds its last frame.
+            // A GIF that loops forever loops, and so does one that plays twice. One without a loop block plays once and holds its last frame.
             string forever = WriteGif("Forever", 8, 8, new[] { Frame(1, 10), Frame(2, 10) }, 0);
             string twice = WriteGif("Twice", 8, 8, new[] { Frame(1, 10), Frame(2, 10) }, 1);
+            string once = WriteGif("Once", 8, 8, new[] { Frame(1, 10), Frame(2, 10) }, null);
             AssetDatabase.Refresh();
 
             Assert.AreEqual(FrameVideoWrap.Loop, FrameVideoImports.ImportAndBake(forever, offersFfmpegInstall: false).wrap);
-            Assert.AreEqual(FrameVideoWrap.Hold, FrameVideoImports.ImportAndBake(twice, offersFfmpegInstall: false).wrap);
+            Assert.AreEqual(FrameVideoWrap.Loop, FrameVideoImports.ImportAndBake(twice, offersFfmpegInstall: false).wrap);
+            Assert.AreEqual(FrameVideoWrap.Hold, FrameVideoImports.ImportAndBake(once, offersFfmpegInstall: false).wrap);
             Assert.AreEqual(FrameVideoWrap.Loop, ((FrameVideoImporter)AssetImporter.GetAtPath(forever)).wrap);
         }
 

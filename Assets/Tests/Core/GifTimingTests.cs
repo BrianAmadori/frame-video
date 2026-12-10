@@ -103,9 +103,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LoopCount_MapsToWrap()
         {
-            // 0 loops forever. 1 plays twice, then stops on its last frame. No NETSCAPE2.0 block plays once.
+            // 0 loops forever, and 1 or 5 loop a set number of times: each loops at least once, so each loops.
+            // No NETSCAPE2.0 block plays once, then holds its last frame.
             Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(0));
-            Assert.AreEqual(FrameVideoWrap.Hold, GifTiming.Wrap(1));
+            Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(1));
+            Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(5));
             Assert.AreEqual(FrameVideoWrap.Hold, GifTiming.Wrap(null));
         }
 
