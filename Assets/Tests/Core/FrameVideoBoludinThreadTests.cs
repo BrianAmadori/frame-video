@@ -98,6 +98,61 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
+        [Test]
+        public void Pack_WithKernelsPassedIn_RunsThemAndWritesTheSameStream()
+        {
+            // The bake passes Burst entry points as kernels. Kernels that count their calls and forward to the managed loops stand in for them:
+            // each loop runs, and the stream is the one the managed kernels write on 3 threads. On one thread, words drawn from 100,000 give
+            // the one count table per kind over 2,048 distinct words, so the table, 4,096 slots at first and never more than half full, grows.
+            const int blockCount = 512;
+            List<byte[]> frames = Frames(7, blockCount, FrameVideoBoludin.Bc7BlockSize, 100000, 33);
+            byte[] source = StreamSharingFrame3(frames, blockCount, FrameVideoBoludin.Bc7BlockSize);
+            int[] calls = new int[4];
+            FrameVideoBoludinKernels counting = CountingKernels(calls);
+
+            byte[] managed = Pack(source, 3);
+            byte[] passedIn;
+            using (MemoryStream input = new MemoryStream(source))
+            using (MemoryStream scratch = new MemoryStream())
+            using (MemoryStream output = new MemoryStream())
+            {
+                FrameVideoBoludinPacker.Pack(input, scratch, 1, counting).Write(output);
+                passedIn = output.ToArray();
+            }
+
+            CollectionAssert.AreEqual(managed, passedIn);
+            Assert.Greater(calls[0], 0, "split uses");
+            Assert.Greater(calls[1], 0, "add words");
+            Assert.Greater(calls[2], 0, "rehash");
+            Assert.Greater(calls[3], 0, "encode words");
+        }
+
+        static unsafe FrameVideoBoludinKernels CountingKernels(int[] calls)
+        {
+            FrameVideoBoludinKernels managed = FrameVideoBoludinKernels.Managed;
+            return new FrameVideoBoludinKernels(
+                (frame, start, frameSize, blockSize, partCount, uses, partStarts, cursors) =>
+                {
+                    System.Threading.Interlocked.Increment(ref calls[0]);
+                    return managed.splitUses(frame, start, frameSize, blockSize, partCount, uses, partStarts, cursors);
+                },
+                (words, count, tableWords, tableCounts, capacity, used) =>
+                {
+                    System.Threading.Interlocked.Increment(ref calls[1]);
+                    return managed.addWords(words, count, tableWords, tableCounts, capacity, used);
+                },
+                (oldWords, oldCounts, oldCapacity, newWords, newCounts, newCapacity) =>
+                {
+                    System.Threading.Interlocked.Increment(ref calls[2]);
+                    managed.rehash(oldWords, oldCounts, oldCapacity, newWords, newCounts, newCapacity);
+                },
+                (words, storedCount, kindCount, codes, destination, cursor, positionWords, positionValues, positionMask) =>
+                {
+                    System.Threading.Interlocked.Increment(ref calls[3]);
+                    return managed.encodeWords(words, storedCount, kindCount, codes, destination, cursor, positionWords, positionValues, positionMask);
+                });
+        }
+
         static byte[] Pack(byte[] source, int threadCount)
         {
             using (MemoryStream input = new MemoryStream(source))

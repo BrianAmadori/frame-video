@@ -59,7 +59,8 @@ namespace Brian.FrameVideo
         /// <param name="source">A BC1 or BC7 stream file, in any compression, positioned anywhere.</param>
         /// <param name="scratch">A writable, readable, seekable stream, empty and positioned at its start, which holds the packed frames.</param>
         /// <param name="threadCount">The threads that unpack, count and pack, or 0 for one per core.</param>
-        public static FrameVideoBoludinPacker Pack(Stream source, Stream scratch, int threadCount = 0)
+        /// <param name="kernels">The inner loops to run, such as their Burst entry points, or null for the managed ones. The stream doesn't depend on it.</param>
+        public static FrameVideoBoludinPacker Pack(Stream source, Stream scratch, int threadCount = 0, FrameVideoBoludinKernels kernels = null)
         {
             FrameVideoStreamHeader sourceHeader = FrameVideoStreamFormat.ReadHeader(source);
             if (!FrameVideoBoludin.PacksBlockSize(sourceHeader.blockSize))
@@ -80,7 +81,7 @@ namespace Brian.FrameVideo
             threadCount = FrameVideoBoludinFrames.ThreadsFor(threadCount);
             Stopwatch time = Stopwatch.StartNew();
             FrameVideoBoludinFrames frames = new FrameVideoBoludinFrames.FromStream(source, sourceHeader, distinctFrames);
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sourceHeader.blockCount, sourceHeader.blockSize, false, threadCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sourceHeader.blockCount, sourceHeader.blockSize, false, threadCount, kernels);
             TimeSpan tableTime = time.Elapsed;
 
             // Every frame's encoder reads the tables' positions, so they are made once before the threads start.
@@ -88,6 +89,8 @@ namespace Brian.FrameVideo
             {
                 tables.PositionsOf(kind);
             }
+
+            FrameVideoBoludinTables.KernelPositions unused = tables.kernelPositions;
 
             long[] offsets = new long[distinctFrames.Count];
             int[] packedSizes = new int[distinctFrames.Count];
@@ -111,7 +114,7 @@ namespace Brian.FrameVideo
                 Parallel.For(0, batch.Count, options, i =>
                 {
                     byte[] destination = packed[i];
-                    sizes[i] = FrameVideoBoludin.Encode(batch[i], frames.FrameSize(first + i), sourceHeader.blockCount, tables, ref destination);
+                    sizes[i] = FrameVideoBoludin.Encode(batch[i], frames.FrameSize(first + i), sourceHeader.blockCount, tables, ref destination, kernels);
                     packed[i] = destination;
                 });
 

@@ -64,6 +64,12 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static int BoludinThreadsForTests;
 
+        /// <summary>Boludin's loops as kernels, Burst-compiled when com.unity.burst is installed. Made on first use.</summary>
+        static unsafe FrameVideoBoludinKernels BoludinKernels => boludinKernels ?? (boludinKernels = new FrameVideoBoludinKernels(
+            FrameVideoBoludinBurst.SplitUses, FrameVideoBoludinBurst.AddWords, FrameVideoBoludinBurst.Rehash, FrameVideoBoludinBurst.EncodeWords));
+
+        static FrameVideoBoludinKernels boludinKernels;
+
         /// <summary>
         /// Fills <paramref name="buffer"/> with the next frame's RGBA32 pixels, bottom row first, and returns the bytes read:
         /// the whole buffer, 0 once there are no more frames, or -1 when <paramref name="isCanceled"/> returned true.
@@ -276,7 +282,7 @@ namespace Brian.FrameVideo
                 {
                     using (FileStream scratch = CreateTempFile(scratchPath, FileAccess.ReadWrite))
                     {
-                        packer = FrameVideoBoludinPacker.Pack(source, scratch, BoludinThreadsForTests);
+                        packer = FrameVideoBoludinPacker.Pack(source, scratch, BoludinThreadsForTests, BoludinKernels);
                         kept = FrameVideoLosslessChoice.Pick(requested, packer.packedBytes, writtenBytes);
 
                         if (kept == FrameVideoLosslessPass.Boludin)

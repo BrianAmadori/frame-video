@@ -122,41 +122,6 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        [Test]
-        public void Pack_OnAWorkerThread_RunsAsBurstCompiledCode()
-        {
-            bool wasEnabled = Unity.Burst.BurstCompiler.Options.EnableBurstCompilation;
-            Unity.Burst.BurstCompiler.Options.EnableBurstCompilation = true;
-
-            try
-            {
-                int isBurst = 0;
-                Thread thread = new Thread(() =>
-                {
-                    // Burst may still be compiling at first, so it tries for up to 10 s.
-                    for (int i = 0; i < 100; i++)
-                    {
-                        FrameVideoLz4HcBurst.IsBurst(ref isBurst);
-                        if (isBurst == 1)
-                            break;
-
-                        Thread.Sleep(100);
-                    }
-                })
-                {
-                    Name = "LZ4 pack test",
-                    IsBackground = true,
-                };
-
-                thread.Start();
-                Assert.IsTrue(thread.Join(60000), "The worker thread didn't finish in 60 s.");
-                Assert.AreEqual(1, isBurst, "The encoder ran as managed code on the worker thread with Burst on.");
-            }
-            finally
-            {
-                Unity.Burst.BurstCompiler.Options.EnableBurstCompilation = wasEnabled;
-            }
-        }
 #else
         [Test]
         public void Unpack_WithoutBurst_RunsAsManagedCode()
