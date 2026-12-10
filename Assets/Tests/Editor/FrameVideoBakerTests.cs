@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using NUnit.Framework;
@@ -281,6 +282,110 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(FrameVideoBakeResult.Baked, FrameVideoBaker.BakeVideoFile(video, ffmpegPath, ffprobePath, videoPath, inlineStream, false));
 
             CollectionAssert.AreEqual(File.ReadAllBytes(inlineStream), File.ReadAllBytes(backgroundStream));
+        }
+
+        // BC1: 23 frames of 512x512 store 12,288 of their 16,384 blocks each, the black band a quarter of the rows. That is 282,624 blocks,
+        // past one 262,144-block chunk, so frames wait on two chunks. BC7: 7 frames of 256x128. 23 and 7 are no multiple of 4 threads.
+        // Frame 5 repeats frame 4, as a held drawing does.
+        [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Lz4)]
+        [TestCase(true, 256, 128, 7, FrameVideoLosslessPass.Lz4)]
+        public void BakeFrames_PackingOnSeveralThreads_WritesTheSameStreamAsOnOne(bool hasAlpha, int width, int height, int frameCount, FrameVideoLosslessPass losslessPass)
+        {
+            List<byte[]> frames = PatternFrames(width, height, frameCount, hasAlpha);
+            video.losslessPass = losslessPass;
+
+            byte[] oneThread = BakeOnThreads(frames, width, height, hasAlpha, 1, "OneThread.fvstream");
+            byte[] fourThreads = BakeOnThreads(frames, width, height, hasAlpha, 4, "FourThreads.fvstream");
+
+            CollectionAssert.AreEqual(oneThread, fourThreads);
+
+            using (MemoryStream stream = new MemoryStream(fourThreads))
+            {
+                FrameVideoStreamHeader header = FrameVideoStreamFormat.ReadHeader(stream);
+                Assert.AreEqual(frameCount, header.frameCount);
+                Assert.AreEqual(header.frameSizes[4], header.frameSizes[5]);
+
+                // The gradients compress, so packing shrinks at least one frame, and the comparison covers packed frames.
+                bool hasPackedFrame = false;
+                for (int i = 0; i < frameCount; i++)
+                {
+                    hasPackedFrame |= header.packedFrameSizes[i] < header.frameSizes[i];
+                }
+
+                Assert.IsTrue(hasPackedFrame, "no frame packed smaller");
+
+                if (!hasAlpha)
+                    Assert.Greater(StoredBlockCount(stream, header), 262144, "the frames fit in one chunk");
+            }
+        }
+
+        static long StoredBlockCount(Stream stream, FrameVideoStreamHeader header)
+        {
+            long stored = 0;
+            for (int i = 0; i < header.frameCount; i++)
+            {
+                int size = TestFrameVideos.ReadUnpackedFrame(stream, header, i, out byte[] frameData);
+                int mapLength = FrameVideoBlockMap.Read(frameData, size, header.blockCount, null);
+                stored += (size - mapLength) / header.blockSize;
+            }
+
+            return stored;
+        }
+
+        byte[] BakeOnThreads(List<byte[]> frames, int width, int height, bool hasAlpha, int threadCount, string fileName)
+        {
+            string streamPath = Path.Combine(folder, fileName);
+            FrameVideoBaker.Lz4ThreadsForTests = threadCount;
+
+            try
+            {
+                Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, frames, width, height, hasAlpha, streamPath));
+            }
+            finally
+            {
+                FrameVideoBaker.Lz4ThreadsForTests = 0;
+            }
+
+            return File.ReadAllBytes(streamPath);
+        }
+
+        /// <summary>
+        /// Frames of diagonal gradients that move a pixel per frame, with a black band where no block is stored, and frame 5 a copy of frame 4.
+        /// With alpha, the gradient's alpha runs across each row.
+        /// </summary>
+        static List<byte[]> PatternFrames(int width, int height, int frameCount, bool hasAlpha)
+        {
+            List<byte[]> frames = new List<byte[]>(frameCount);
+
+            for (int frame = 0; frame < frameCount; frame++)
+            {
+                if (frame == 5)
+                {
+                    frames.Add(frames[4]);
+                    continue;
+                }
+
+                byte[] pixels = new byte[width * height * 4];
+                for (int y = 0; y < height; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        int pixel = (y * width + x) * 4;
+                        bool isBand = y >= height / 4 && y < height / 2;
+                        pixels[pixel + 3] = hasAlpha ? (byte)(x * 255 / width) : (byte)255;
+                        if (isBand)
+                            continue;
+
+                        pixels[pixel] = (byte)(x + y + frame);
+                        pixels[pixel + 1] = (byte)(x * 2 - frame * 3);
+                        pixels[pixel + 2] = (byte)((x ^ y) & 0xF0);
+                    }
+                }
+
+                frames.Add(pixels);
+            }
+
+            return frames;
         }
 
         [Test]

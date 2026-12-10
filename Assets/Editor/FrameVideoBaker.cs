@@ -50,6 +50,15 @@ namespace Brian.FrameVideo
         static readonly ParallelOptions PackingOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 3) };
 
         /// <summary>
+        /// LZ4 packs frames on a third of the cores, at least 2, beside ffmpeg and Unity's compressor. Each frame is its own LZ4 block, so frames pack apart,
+        /// and the writer puts them into the file in frame order. On a 1080p BC7 video, packing one frame after another took 3 times as long as compressing.
+        /// </summary>
+        static readonly int Lz4Threads = Math.Max(2, Environment.ProcessorCount / 3);
+
+        /// <summary>The threads LZ4 packs frames on, when set above 0, in place of <see cref="Lz4Threads"/>. Tests set it to compare thread counts.</summary>
+        internal static int Lz4ThreadsForTests;
+
+        /// <summary>
         /// Fills <paramref name="buffer"/> with the next frame's RGBA32 pixels, bottom row first, and returns the bytes read:
         /// the whole buffer, 0 once there are no more frames, or -1 when <paramref name="isCanceled"/> returned true.
         /// Throws <see cref="InvalidDataException"/> or <see cref="IOException"/> when the frames can't be read.
@@ -354,7 +363,11 @@ namespace Brian.FrameVideo
                                 FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
-                                using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName))
+                                int lz4Threads = Lz4ThreadsForTests > 0 ? Lz4ThreadsForTests : Lz4Threads;
+                                if (framePacker == null)
+                                    lz4Threads = 1;
+
+                                using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName, lz4Threads))
                                 {
                                     if (settings.decodesInBackground)
                                     {
@@ -417,12 +430,17 @@ namespace Brian.FrameVideo
                                         writeThread = " on another background thread";
                                     }
 
+                                    // The write step's time includes waiting for LZ4, whose own time is summed over its threads.
+                                    string lz4Step = "";
+                                    if (framePacker != null)
+                                        lz4Step = $", which waited {writer.lz4WaitTime.TotalSeconds:0.0} s for LZ4 packing frames for {writer.lz4Time.TotalSeconds:0.0} s on up to {writer.lz4ThreadCount} threads";
+
                                     int frameCount = streamWriter.framesWritten;
                                     double seconds = total.Elapsed.TotalSeconds;
                                     Debug.Log($"Frame video '{video.name}' baked {frameCount} frames of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
                                               + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{packThread}, "
                                               + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
-                                              + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}.", video);
+                                              + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}{lz4Step}.", video);
                                 }
                             }
                         }
@@ -773,6 +791,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Cuts the compressed chunks back into frames and writes each frame once all its blocks are back, in frame order.
         /// It runs on a background thread once started, or inline in each call. It touches no Unity object.
+        /// Frames pack with LZ4 on several threads while it cuts the next ones, and go into the file in frame order.
         /// </summary>
         sealed class FrameWriter : IDisposable
         {
@@ -791,8 +810,17 @@ namespace Brian.FrameVideo
                 public byte[] blocks;
             }
 
-            /// <summary>Time spent cutting chunks into frames and writing them.</summary>
+            /// <summary>Time spent cutting chunks into frames and writing them, waiting for LZ4 included.</summary>
             public readonly Stopwatch writeTime = new Stopwatch();
+
+            /// <summary>The time LZ4 took to pack the frames, summed over its threads.</summary>
+            public TimeSpan lz4Time => packing.workTime;
+
+            /// <summary>The time the writer waited for LZ4 to pack a frame.</summary>
+            public TimeSpan lz4WaitTime => packing.waitTime.Elapsed;
+
+            /// <summary>The most frames packing with LZ4 at once.</summary>
+            public int lz4ThreadCount => packing.threadCount;
 
             readonly FrameVideoStreamWriter streamWriter;
             readonly FrameVideoBlockSlicer slicer;
@@ -800,6 +828,8 @@ namespace Brian.FrameVideo
             readonly string sourceName;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBlockBuffers = new BlockingCollection<byte[]>();
+            readonly FrameVideoOrderedWork<FrameVideoPendingFrame> packing;
+            readonly Stack<FrameVideoPendingFrame> freeFrames = new Stack<FrameVideoPendingFrame>();
             Thread thread;
             volatile Exception failure;
             volatile bool isStopping;
@@ -809,12 +839,14 @@ namespace Brian.FrameVideo
             /// <param name="chunkBlockBytes">The size of one chunk's compressed blocks, for <see cref="TakeBlockBuffer"/>.</param>
             /// <param name="recycleRuns">Receives each frame's block runs once the frame is written.</param>
             /// <param name="sourceName">The source's name, for errors.</param>
-            public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<List<int>> recycleRuns, string sourceName)
+            /// <param name="packThreads">The most frames packing at once.</param>
+            public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<List<int>> recycleRuns, string sourceName, int packThreads)
             {
                 this.streamWriter = streamWriter;
                 this.recycleRuns = recycleRuns;
                 this.sourceName = sourceName;
                 slicer = new FrameVideoBlockSlicer(blockSize);
+                packing = new FrameVideoOrderedWork<FrameVideoPendingFrame>(packThreads, streamWriter.PackFrame, CommitFrame);
 
                 for (int i = 0; i < CompressedChunkBuffers; i++)
                 {
@@ -906,12 +938,15 @@ namespace Brian.FrameVideo
 
             public void Dispose()
             {
-                if (thread == null)
-                    return;
+                if (thread != null)
+                {
+                    isStopping = true;
+                    items.CompleteAdding();
+                    thread.Join();
+                }
 
-                isStopping = true;
-                items.CompleteAdding();
-                thread.Join();
+                // After a failure or a cancel, frames may still be packing. They touch only their own buffers, and are dropped.
+                packing.Dispose();
             }
 
             void Add(Item item)
@@ -948,6 +983,7 @@ namespace Brian.FrameVideo
 
                         case ItemKind.End:
                             WriteReadyFrames();
+                            packing.FinishAll();
 
                             if (slicer.pendingFrameCount > 0)
                                 throw new InvalidDataException($"{slicer.pendingFrameCount} frames of {sourceName} didn't get all their compressed blocks back.");
@@ -971,9 +1007,19 @@ namespace Brian.FrameVideo
             {
                 while (slicer.TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset))
                 {
-                    streamWriter.WriteFrame(blockRuns, blockData, offset);
+                    // The slicer's block data moves at the next chunk, so the frame is copied out before it packs.
+                    FrameVideoPendingFrame frame = freeFrames.Count > 0 ? freeFrames.Pop() : new FrameVideoPendingFrame();
+                    streamWriter.PrepareFrame(blockRuns, blockData, offset, frame);
                     recycleRuns(blockRuns);
+                    packing.Add(frame);
                 }
+            }
+
+            /// <summary>Writes a packed frame into the stream, in frame order, and keeps its buffers for a later frame.</summary>
+            void CommitFrame(FrameVideoPendingFrame frame)
+            {
+                streamWriter.CommitFrame(frame);
+                freeFrames.Push(frame);
             }
         }
     }
