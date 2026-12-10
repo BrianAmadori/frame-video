@@ -54,6 +54,9 @@ namespace Brian.FrameVideo
 
         protected override void Apply()
         {
+            // Apply is the user asking for a bake, so the videos bake on every import from now on, even over the bake-on-import limit.
+            serializedObject.FindProperty(nameof(FrameVideoImporter.bakeApproved)).boolValue = true;
+            serializedObject.ApplyModifiedPropertiesWithoutUndo();
             base.Apply();
 
             // Apply imports the videos again with the new settings, a bake the user asked for, so it bakes even after a cancel paused baking.
@@ -245,7 +248,7 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            if (FrameVideoImporter.IsOverBakeOnImportLimit(assetPath))
+            if (FrameVideoImporter.IsHeldByBakeOnImportLimit(assetPath))
             {
                 long fileBytes = new System.IO.FileInfo(FrameVideoSources.PhysicalPath(assetPath)).Length;
                 EditorGUILayout.HelpBox($"Not baked: the file is {EditorUtility.FormatBytes(fileBytes)}, over the bake-on-import limit of "

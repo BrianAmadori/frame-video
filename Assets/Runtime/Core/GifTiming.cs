@@ -14,6 +14,12 @@ namespace Brian.FrameVideo
         /// <summary>The delay browsers and ffmpeg give a frame whose stored delay is 0 or 1 hundredths, in hundredths of a second.</summary>
         public const int DefaultDelay = 10;
 
+        /// <summary>
+        /// The shortest frame time a bake uses, in hundredths of a second: 2, so a GIF bakes at 50 frames per second at most.
+        /// Without it, one odd delay among even ones, as in 3 and 10, would bake every hundredth of a second, 100 frames per second.
+        /// </summary>
+        public const int ShortestFrameTime = 2;
+
         /// <summary>Each frame's delay as the file stores it, in hundredths of a second. 0 when a frame has no Graphic Control Extension.</summary>
         public readonly List<int> delays = new List<int>();
 
@@ -24,9 +30,10 @@ namespace Brian.FrameVideo
         public int? loopCount;
 
         /// <summary>
-        /// True when the animation can show transparent pixels: the first frame marks a transparent color, a frame clears its area
-        /// to the background while the file marks a transparent color, or the first frame leaves part of the canvas uncovered.
-        /// A later frame that marks a transparent color over the frame before it only leaves those pixels unchanged, as optimized GIFs do.
+        /// True when the animation can show transparent pixels: the first frame marks a transparent color, or the file marks one and either a frame
+        /// clears its area to the background or the first frame leaves part of the canvas uncovered. Without a transparent color, decoders fill
+        /// uncovered pixels with the opaque background. A later frame that marks a transparent color over the frame before it only leaves those
+        /// pixels unchanged, as optimized GIFs do.
         /// </summary>
         public bool hasTransparency;
 
@@ -42,8 +49,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the longest frame time that divides every played delay of <paramref name="delays"/>, in hundredths of a second:
-        /// their greatest common divisor. Baking at 100 divided by it frames per second shows each frame for exactly its delay.
+        /// Returns the frame time a bake uses for <paramref name="delays"/>, in hundredths of a second: the greatest common divisor of the played delays,
+        /// so each frame shows for exactly its delay, but never under <see cref="ShortestFrameTime"/>. When the divisor is 1, ffmpeg's fps filter
+        /// rounds each frame's start time to the nearest multiple of 2, so a frame shows for its delay to within a hundredth.
+        /// A frame whose start rounds to the same time as the next one's would merge into it, but no played delay is short enough for that.
         /// </summary>
         public static int FrameTime(IReadOnlyList<int> delays)
         {
@@ -56,7 +65,7 @@ namespace Brian.FrameVideo
                 divisor = GreatestCommonDivisor(divisor, PlayedDelay(delays[i]));
             }
 
-            return divisor;
+            return Math.Max(divisor, ShortestFrameTime);
         }
 
         /// <summary>The frame rate that shows every frame of <paramref name="delays"/> for its played delay, as the fraction ffmpeg reads, such as 100/3.</summary>
@@ -110,6 +119,7 @@ namespace Brian.FrameVideo
             int pendingDisposal = 0;
             bool marksTransparentColor = false;
             bool clearsToBackground = false;
+            bool firstLeavesGaps = false;
 
             try
             {
@@ -145,7 +155,13 @@ namespace Brian.FrameVideo
                     }
 
                     if (block != 0x2C)
+                    {
+                        // Bytes after the frames, such as padding in place of the trailer, end the file as decoders read it.
+                        if (timing.delays.Count > 0)
+                            break;
+
                         throw new InvalidDataException($"The GIF has an unknown block 0x{block:X2}.");
+                    }
 
                     int left = reader.ReadUInt16();
                     int top = reader.ReadUInt16();
@@ -159,8 +175,8 @@ namespace Brian.FrameVideo
                     bool isFirst = timing.delays.Count == 0;
                     if (isFirst)
                     {
-                        bool coversCanvas = left == 0 && top == 0 && width >= canvasWidth && height >= canvasHeight;
-                        if (pendingTransparent || !coversCanvas)
+                        firstLeavesGaps = left > 0 || top > 0 || width < canvasWidth || height < canvasHeight;
+                        if (pendingTransparent)
                             timing.hasTransparency = true;
                     }
 
@@ -181,7 +197,7 @@ namespace Brian.FrameVideo
             if (timing.delays.Count == 0)
                 throw new InvalidDataException("The GIF holds no frame.");
 
-            if (marksTransparentColor && clearsToBackground)
+            if (marksTransparentColor && (clearsToBackground || firstLeavesGaps))
                 timing.hasTransparency = true;
 
             return timing;

@@ -109,6 +109,7 @@ namespace Brian.FrameVideo
 
             if (isImported)
             {
+                ApproveBake(videoPath);
                 ForceNextBake(guid);
                 AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
             }
@@ -144,6 +145,22 @@ namespace Brian.FrameVideo
             return AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
         }
 
+        /// <summary>
+        /// Records in the .meta of the video file at <paramref name="videoPath"/> that the user asked for its bake, so every later import bakes it,
+        /// even over <see cref="bakeOnImportLimitBytes"/>, on a fresh clone too.
+        /// </summary>
+        static void ApproveBake(string videoPath)
+        {
+            FrameVideoImporter importer = AssetImporter.GetAtPath(videoPath) as FrameVideoImporter;
+            bool needsApproval = importer != null && !importer.bakeApproved;
+            if (!needsApproval)
+                return;
+
+            importer.bakeApproved = true;
+            EditorUtility.SetDirty(importer);
+            AssetDatabase.WriteImportSettingsIfDirty(videoPath);
+        }
+
         static bool IsGif(string path)
         {
             return string.Equals(Path.GetExtension(path), ".gif", StringComparison.OrdinalIgnoreCase);
@@ -176,7 +193,7 @@ namespace Brian.FrameVideo
             if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
                 return;
 
-            List<FrameVideo> unbaked = FrameVideoSources.FindAll().FindAll(video => !video.isBaked);
+            List<FrameVideo> unbaked = FindUnbaked();
             if (unbaked.Count == 0)
                 return;
 
@@ -201,7 +218,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Imports again, without asking, every frame video that isn't baked, since Unity keeps an import's result until its file or settings change.
-        /// Each counts as a bake the user asked for, so a file over <see cref="bakeOnImportLimitBytes"/> bakes too. Stops when the user cancels a bake. Does nothing while baking is paused or ffmpeg is missing.
+        /// Leaves out the files <see cref="FrameVideoImporter.IsHeldByBakeOnImportLimit"/> holds back, which wait for their own Bake button.
+        /// Stops when the user cancels a bake. Does nothing while baking is paused or ffmpeg is missing.
         /// </summary>
         public static void BakeUnbaked()
         {
@@ -211,21 +229,26 @@ namespace Brian.FrameVideo
             if (!FrameVideoFfmpeg.TryFind(out string _, out string _, out FrameVideoFfmpeg.Location _))
                 return;
 
-            List<FrameVideo> videos = FrameVideoSources.FindAll();
+            List<FrameVideo> videos = FindUnbaked();
 
             for (int i = 0; i < videos.Count; i++)
             {
-                if (videos[i].isBaked)
-                    continue;
-
                 string path = AssetDatabase.GetAssetPath(videos[i]);
                 Debug.Log($"Frame video '{videos[i].name}' bakes: its last import left it unbaked.", videos[i]);
-                ForceNextBake(AssetDatabase.AssetPathToGUID(path));
                 AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
 
                 if (isBakingPaused)
                     return;
             }
+        }
+
+        /// <summary>
+        /// Returns the frame videos that aren't baked and that the offer bakes: every one but those over the bake-on-import limit
+        /// whose bake the user hasn't asked for yet.
+        /// </summary>
+        internal static List<FrameVideo> FindUnbaked()
+        {
+            return FrameVideoSources.FindAll().FindAll(video => !video.isBaked && !FrameVideoImporter.IsHeldByBakeOnImportLimit(AssetDatabase.GetAssetPath(video)));
         }
 
         /// <summary>

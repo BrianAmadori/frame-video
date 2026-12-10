@@ -74,6 +74,11 @@ namespace Brian.FrameVideo
         [Tooltip("The frames per second this video was encoded at from its image folder: the rate the images play at.")]
         public float encodeFrameRate;
 
+        [Tooltip("True once the user asked for this video's bake, with Bake, Apply or Create > Frame Video. It then bakes on every import, "
+                 + "on a fresh clone too, even when it is over the bake-on-import limit.")]
+        [HideInInspector]
+        public bool bakeApproved;
+
         /// <summary>
         /// True when the asset at <paramref name="assetPath"/> is a video file that imports as a frame video: one in a format Unity doesn't import,
         /// unless another importer is set for it, or one whose importer is set to Frame Video.
@@ -98,8 +103,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// True when the video file at <paramref name="assetPath"/> doesn't bake as it lands in the project: it is in a format this importer imports
-        /// by default and larger than <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>. Bake still bakes it.
+        /// True when the video file at <paramref name="assetPath"/> is in a format this importer imports by default
+        /// and larger than <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>.
         /// </summary>
         public static bool IsOverBakeOnImportLimit(string assetPath)
         {
@@ -108,6 +113,16 @@ namespace Brian.FrameVideo
 
             FileInfo file = new FileInfo(FrameVideoSources.PhysicalPath(assetPath));
             return file.Exists && file.Length > FrameVideoImports.bakeOnImportLimitBytes;
+        }
+
+        /// <summary>
+        /// True when the import of the video file at <paramref name="assetPath"/> leaves it unbaked for its size: it is over the bake-on-import limit,
+        /// and the user hasn't asked for its bake yet. Its inspector's Bake bakes it, and from then on every import bakes it.
+        /// </summary>
+        public static bool IsHeldByBakeOnImportLimit(string assetPath)
+        {
+            bool isApproved = AssetImporter.GetAtPath(assetPath) is FrameVideoImporter importer && importer.bakeApproved;
+            return !isApproved && IsOverBakeOnImportLimit(assetPath);
         }
 
         /// <summary>
@@ -167,9 +182,10 @@ namespace Brian.FrameVideo
             {
                 ctx.LogImportWarning($"{ctx.assetPath} isn't baked: a bake was canceled in this editor session, so imports don't bake. Click Bake in the video's inspector.");
             }
-            else if (!isForced && IsOverBakeOnImportLimit(ctx.assetPath))
+            else if (!isForced && !bakeApproved && IsOverBakeOnImportLimit(ctx.assetPath))
             {
                 // A large file the user only dropped into the project waits for its Bake button, which the inspector shows beside the limit.
+                // Once the user asked for its bake, bakeApproved in the .meta keeps every later import baking it.
             }
             else
             {

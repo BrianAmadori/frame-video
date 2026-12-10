@@ -6,7 +6,7 @@ namespace Brian.FrameVideo.Tests
 {
     /// <summary>
     /// Writes small GIF files byte by byte for tests, so each frame's delay, the loop count and the transparency are exactly what the test says.
-    /// Every GIF has a 4-color palette, and each frame covers the whole canvas.
+    /// Every GIF has a 4-color palette. A frame covers the whole canvas unless it gives its own size.
     /// </summary>
     public static class TestGifs
     {
@@ -24,6 +24,12 @@ namespace Brian.FrameVideo.Tests
 
             /// <summary>The disposal method: 0 or 1 leaves the frame in place, 2 clears it to the background.</summary>
             public int disposal;
+
+            /// <summary>The frame's width at the canvas's top-left corner, or 0 for the canvas's width.</summary>
+            public int width;
+
+            /// <summary>The frame's height at the canvas's top-left corner, or 0 for the canvas's height.</summary>
+            public int height;
         }
 
         /// <summary>
@@ -71,8 +77,8 @@ namespace Brian.FrameVideo.Tests
                 writer.Write((byte)0x2C);
                 writer.Write((ushort)0);
                 writer.Write((ushort)0);
-                writer.Write((ushort)width);
-                writer.Write((ushort)height);
+                writer.Write((ushort)(frame.width > 0 ? frame.width : width));
+                writer.Write((ushort)(frame.height > 0 ? frame.height : height));
                 writer.Write((byte)0);
 
                 writer.Write((byte)2); // The LZW minimum code size.

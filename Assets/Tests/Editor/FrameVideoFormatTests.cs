@@ -112,6 +112,32 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void GifWithDelays3And10_BakesAt50FramesPerSecond()
+        {
+            // gcd(3, 10) = 1, so the bake stops at 50 frames per second, 2 hundredths a frame. The second image starts at 3 / 2 = 1.5 frames,
+            // rounded to 2, and the GIF ends at 13 / 2 = 6.5, rounded to 7: 2 frames of the first image, then 5 of the second.
+            string assetPath = WriteGif("Odd", 8, 8, new[] { Frame(1, 3), Frame(2, 10) }, 0);
+            AssetDatabase.ImportAsset(assetPath);
+
+            FrameVideo video = FrameVideoImports.ImportAndBake(assetPath, offersFfmpegInstall: false);
+
+            Assert.AreEqual(50f, video.framesPerSecond);
+            Assert.AreEqual(7, video.frameCount);
+
+            using (FileStream stream = OpenStream(video))
+            {
+                long[] offsets = FrameVideoStreamFormat.ReadHeader(stream).frameOffsets;
+                Assert.AreEqual(offsets[0], offsets[1]);
+                Assert.AreNotEqual(offsets[1], offsets[2]);
+
+                for (int frame = 3; frame < 7; frame++)
+                {
+                    Assert.AreEqual(offsets[2], offsets[frame], $"frame {frame}");
+                }
+            }
+        }
+
+        [Test]
         public void GifLoopCount_SetsWrap()
         {
             // A GIF that loops forever loops. One that plays twice holds its last frame.
@@ -189,11 +215,21 @@ namespace Brian.FrameVideo.Tests
             AssetDatabase.ImportAsset(over);
 
             Assert.AreEqual(16, AssetDatabase.LoadAssetAtPath<FrameVideo>(under).frameCount);
-            Assert.IsFalse(AssetDatabase.LoadAssetAtPath<FrameVideo>(over).isBaked);
-            Assert.IsTrue(FrameVideoImporter.IsOverBakeOnImportLimit(over));
+            FrameVideo held = AssetDatabase.LoadAssetAtPath<FrameVideo>(over);
+            Assert.IsFalse(held.isBaked);
+            Assert.IsTrue(FrameVideoImporter.IsHeldByBakeOnImportLimit(over));
 
-            // Bake, in the inspector, bakes it.
+            // The session's bake offer leaves it out: it waits for its own Bake button.
+            CollectionAssert.DoesNotContain(FrameVideoImports.FindUnbaked(), held);
+
+            // Bake, in the inspector, bakes it, and records in its .meta that the user asked.
             Assert.AreEqual(16, FrameVideoImports.ImportAndBake(over, offersFfmpegInstall: false).frameCount);
+            Assert.IsFalse(FrameVideoImporter.IsHeldByBakeOnImportLimit(over));
+            StringAssert.Contains("bakeApproved: 1", File.ReadAllText(Physical(over) + ".meta"));
+
+            // A plain re-import, as after a pull or a fresh clone, bakes it again despite the limit.
+            AssetDatabase.ImportAsset(over, ImportAssetOptions.ForceUpdate);
+            Assert.AreEqual(16, AssetDatabase.LoadAssetAtPath<FrameVideo>(over).frameCount);
         }
 
         [Test]
