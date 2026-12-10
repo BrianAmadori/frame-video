@@ -72,8 +72,10 @@ namespace Brian.FrameVideo
             frameData = stream;
             isFrameCountKnown = true;
 
-            header.version = FrameVideoStreamFormat.Version;
+            header.version = FrameVideoStreamFormat.VersionFor(header);
             header.compression = CompressionOf(packer);
+            header.motionOffsets = new long[header.motionPairCount];
+            header.motionPackedSizes = new int[header.motionPairCount];
             header.frameOffsets = new long[header.frameCount];
             header.packedFrameSizes = new int[header.frameCount];
             header.frameSizes = new int[header.frameCount];
@@ -105,8 +107,25 @@ namespace Brian.FrameVideo
             isFrameCountKnown = false;
             frameDataBase = 0;
 
-            header.version = FrameVideoStreamFormat.Version;
+            header.version = FrameVideoStreamFormat.VersionFor(header);
             header.compression = CompressionOf(packer);
+        }
+
+        /// <summary>The motion fields <see cref="SetMotionFields"/> gave, in pair order, or null.</summary>
+        IReadOnlyList<byte[]> motionFields;
+
+        /// <summary>
+        /// Gives the stream's motion fields, as <see cref="FrameVideoMotionField.Build"/> stores them, one per pair in order:
+        /// frame k to frame k + 1 for every frame but the last, then, when the header sets <see cref="FrameVideoStreamFormat.MotionFlagLoopPair"/>,
+        /// the last frame to frame 0. Call it before <see cref="Finish"/>, which writes them after the frames, when the header sets
+        /// <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/>. It touches nothing <see cref="CommitFrame"/> does, so frames may still be committing.
+        /// </summary>
+        public void SetMotionFields(IReadOnlyList<byte[]> fields)
+        {
+            if (!header.hasMotion)
+                throw new InvalidOperationException("The stream was started without motion, so it stores no motion fields.");
+
+            motionFields = fields;
         }
 
         /// <summary>The number of frames written so far.</summary>
@@ -255,11 +274,15 @@ namespace Brian.FrameVideo
                 if (framesWritten != header.frameCount)
                     throw new InvalidOperationException($"The stream was started for {header.frameCount} frames, but {framesWritten} were written.");
 
-                long end = stream.Position;
-
                 frameOffsets.CopyTo(header.frameOffsets);
                 packedFrameSizes.CopyTo(header.packedFrameSizes);
                 frameSizes.CopyTo(header.frameSizes);
+
+                // The motion fields follow the last frame.
+                header.motionDataStart = stream.Position;
+                WriteMotionData();
+
+                long end = stream.Position;
                 stream.Position = 0;
                 WriteHeader();
 
@@ -275,12 +298,56 @@ namespace Brian.FrameVideo
             header.frameOffsets = frameOffsets.ToArray();
             header.packedFrameSizes = packedFrameSizes.ToArray();
             header.frameSizes = frameSizes.ToArray();
+            header.motionOffsets = new long[header.motionPairCount];
+            header.motionPackedSizes = new int[header.motionPairCount];
             header.frameDataStart = FrameVideoStreamFormat.HeaderSize(header);
+            header.motionDataStart = header.frameDataStart + frameData.Length;
+            PlaceMotionFields();
             WriteHeader();
 
             frameData.Position = 0;
             frameData.CopyTo(stream);
+            WriteMotionBytes();
             stream.Flush();
+        }
+
+        /// <summary>Fills the header's motion table from the fields, back to back from the motion data's start, with no bytes for an empty field.</summary>
+        void PlaceMotionFields()
+        {
+            int pairCount = header.motionPairCount;
+            if (pairCount == 0)
+                return;
+
+            int givenCount = motionFields != null ? motionFields.Count : 0;
+            if (givenCount != pairCount)
+                throw new InvalidOperationException($"The stream has {pairCount} motion pairs for its {header.frameCount} frames, but {givenCount} fields were given.");
+
+            int fieldSize = header.motionFieldSize;
+            long offset = 0;
+            for (int i = 0; i < pairCount; i++)
+            {
+                int size = motionFields[i].Length;
+                if (size > fieldSize)
+                    throw new InvalidOperationException($"Motion pair {i}'s field takes {size} bytes, more than its {fieldSize} bytes unpacked.");
+
+                header.motionOffsets[i] = size > 0 ? offset : 0;
+                header.motionPackedSizes[i] = size;
+                offset += size;
+            }
+        }
+
+        void WriteMotionBytes()
+        {
+            for (int i = 0; i < header.motionPairCount; i++)
+            {
+                stream.Write(motionFields[i], 0, motionFields[i].Length);
+            }
+        }
+
+        void WriteMotionData()
+        {
+            PlaceMotionFields();
+            WriteMotionBytes();
         }
 
         static bool BytesEqual(byte[] a, byte[] b, int count)

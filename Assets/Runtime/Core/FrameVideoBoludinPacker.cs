@@ -143,7 +143,13 @@ namespace Brian.FrameVideo
 
             FrameVideoStreamHeader header = new FrameVideoStreamHeader
             {
-                version = FrameVideoStreamFormat.Version,
+                version = sourceHeader.version >= FrameVideoStreamFormat.VersionWithoutMotion ? sourceHeader.version : FrameVideoStreamFormat.VersionWithoutMotion,
+                motionFlags = sourceHeader.motionFlags,
+                motionInterval = sourceHeader.motionInterval,
+                motionBlockSize = sourceHeader.motionBlockSize,
+                motionSearchRange = sourceHeader.motionSearchRange,
+                motionOffsets = sourceHeader.motionOffsets,
+                motionPackedSizes = sourceHeader.motionPackedSizes,
                 width = sourceHeader.width,
                 height = sourceHeader.height,
                 contentWidth = sourceHeader.contentWidth,
@@ -168,7 +174,37 @@ namespace Brian.FrameVideo
             }
 
             header.frameDataStart = FrameVideoStreamFormat.HeaderSize(header);
-            return new FrameVideoBoludinPacker(header, sourceBytes, packedBytes, unpackedBytes, scratch, threadCount, tableTime, frameTime);
+
+            // The motion fields move as they are, after the new frames. Their offsets count from the motion data's start, so they stay.
+            byte[] motionData = ReadMotionData(source, sourceHeader);
+            header.motionDataStart = header.frameDataStart + scratch.Length;
+            return new FrameVideoBoludinPacker(header, sourceBytes, packedBytes, unpackedBytes, scratch, threadCount, tableTime, frameTime) { motionData = motionData };
+        }
+
+        /// <summary>The source stream's motion fields, back to back as the file stores them, or nothing without motion.</summary>
+        byte[] motionData = new byte[0];
+
+        static byte[] ReadMotionData(Stream source, FrameVideoStreamHeader header)
+        {
+            long length = 0;
+            for (int i = 0; i < header.motionPairCount; i++)
+            {
+                length = Math.Max(length, header.motionOffsets[i] + header.motionPackedSizes[i]);
+            }
+
+            byte[] data = new byte[length];
+            source.Position = header.motionDataStart;
+            int read = 0;
+            while (read < data.Length)
+            {
+                int count = source.Read(data, read, data.Length - read);
+                if (count == 0)
+                    throw new EndOfStreamException("The stream ends inside its motion fields.");
+
+                read += count;
+            }
+
+            return data;
         }
 
         /// <summary>Writes the Boludin stream file to <paramref name="output"/>: the header, then the packed frames. Leaves the stream open.</summary>
@@ -181,6 +217,7 @@ namespace Brian.FrameVideo
 
             scratch.Position = 0;
             scratch.CopyTo(output);
+            output.Write(motionData, 0, motionData.Length);
             output.Flush();
         }
     }

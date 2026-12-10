@@ -42,6 +42,33 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Returns the stored frame shown at <paramref name="time"/> seconds and how far playback has moved from it toward the next one, 0 to below 1,
+        /// for a video whose shader blends between neighboring frames. The frame is <see cref="FrameAt"/>'s.
+        /// Hold gives 0 at and past the last frame, and before the start. Loop moves from the last frame toward frame 0 only when
+        /// <paramref name="hasLoopPair"/>, since only then is there a field between them; otherwise it gives 0 there.
+        /// </summary>
+        /// <param name="time">Playback time in seconds.</param>
+        /// <param name="framesPerSecond">The video's stored frame rate. Must be above 0.</param>
+        /// <param name="frameCount">The video's number of stored frames. Must be above 0.</param>
+        /// <param name="wrap">What the video shows past its last frame.</param>
+        /// <param name="hasLoopPair">True when the video blends from its last frame to its first.</param>
+        /// <param name="fraction">Receives how far playback is from the returned frame toward the next.</param>
+        public static int PositionAt(double time, double framesPerSecond, int frameCount, FrameVideoWrap wrap, bool hasLoopPair, out double fraction)
+        {
+            int frame = FrameAt(time, framesPerSecond, frameCount, wrap);
+            double position = time * framesPerSecond;
+            fraction = position - Math.Floor(position);
+
+            bool isBeforeStart = wrap == FrameVideoWrap.Hold && position < 0;
+            bool isAtLastFrame = frame == frameCount - 1;
+            bool blendsPastLast = wrap == FrameVideoWrap.Loop && hasLoopPair;
+            if (isBeforeStart || (isAtLastFrame && !blendsPastLast))
+                fraction = 0;
+
+            return frame;
+        }
+
+        /// <summary>
         /// Returns the video time that plays a video backward at <paramref name="time"/> seconds:
         /// the middle of the frame that mirrors the frame forward playback would show.
         /// Time 0 shows the last frame, and each frame lasts as long as it does forward.

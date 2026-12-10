@@ -157,7 +157,7 @@ namespace Brian.FrameVideo.Tests
             FrameVideoStreamHeader header = HeaderOf(boludin);
             Assert.AreEqual(hasAlpha ? FrameVideoStreamFormat.Bc7TextureFormat : FrameVideoStreamFormat.Bc1TextureFormat, header.textureFormat);
             Assert.AreEqual(hasAlpha ? 4 : 2, header.boludinTables.kindCount);
-            Assert.AreEqual(FrameVideoStreamFormat.Version, header.version);
+            Assert.AreEqual(FrameVideoStreamFormat.VersionWithoutMotion, header.version);
             Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, header.compression);
             StringAssert.StartsWith("Boludin, ", boludin.losslessPassResult);
 

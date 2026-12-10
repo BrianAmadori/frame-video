@@ -30,9 +30,10 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
-        /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
+        /// It follows the version a stream without motion is written as, so a new format for those re-bakes every stream. Version 4 only adds motion,
+        /// which bakes when a video's settings turn it on, so it re-bakes nothing. Raise the last digits for a bake change within one format.
         /// </summary>
-        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 3;
+        const int ImporterVersion = FrameVideoStreamFormat.VersionWithoutMotion * 1000 + 3;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
         const string VideoIdentifier = "video";
