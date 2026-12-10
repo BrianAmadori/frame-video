@@ -238,7 +238,7 @@ The bake result shows what the fields cost and the share of blocks that warp rat
 
 **Limits.** A surface playing backward on its own clock shows the stored frames, stepped, since the fields run forward. Keep the material's tiling within 0 to 1, as for any frame video. The bake checks each block on the decoded frames, not on their BC1 or BC7 blocks, and in gamma space, while the shader blends in the project's color space.
 
-**How it works.** The bake matches each 8x8 block between two stored frames: a coarse search at quarter resolution, then a fine one with half-pixel steps, symmetric about the middle of the pair, so each vector sits where the shader samples it. A 3x3 median smooths the vectors. The bake then rebuilds the real frames in between, as the shader would, with motion and with a crossfade, and per block keeps one bit: warp or crossfade. The field stores the vectors as signed bytes plus those bits, packed with LZ4. Stream format version 4 adds the fields. A video without motion still writes version 3, so nothing bakes again on upgrade.
+**How it works.** The bake matches each 8x8 block between two stored frames: a coarse search at quarter resolution, then a fine one with half-pixel steps, symmetric about the middle of the pair, so each vector sits where the shader samples it. A 3x3 median smooths the vectors. The bake then rebuilds the real frames in between, as the shader would, with motion and with a crossfade, and per block keeps one bit: warp or crossfade. The field stores the vectors as signed bytes plus those bits, packed with LZ4. Stream format version 5 adds the fields. A video without motion still writes version 3, so nothing bakes again on upgrade.
 
 ## Burst
 

@@ -68,7 +68,7 @@ namespace Brian.FrameVideo
         public long frameDataStart;
 
         /// <summary>
-        /// From version 4: <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/> when the stream stores a motion field per pair of neighboring frames.
+        /// From version 5: <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/> when the stream stores a motion field per pair of neighboring frames.
         /// 0 in older versions.
         /// </summary>
         public int motionFlags;

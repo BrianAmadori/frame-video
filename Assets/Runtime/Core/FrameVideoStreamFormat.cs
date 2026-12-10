@@ -18,11 +18,12 @@ namespace Brian.FrameVideo
     /// Its word tables are a reserved flags field, always 0, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
     /// two for BC1, endpoint words then selector words, and four for BC7, one per 32-bit position.
     /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
-    /// Version 4 adds motion: after the word tables come the motion flags, interval, block size, search range and decoded frame count (32-bit integers)
+    /// Version 5 adds motion: after the word tables come the motion flags, interval, block size, search range and decoded frame count (32-bit integers)
     /// and the motion data's 64-bit offset in the file; after the frame table, the motion table (per pair, a 64-bit offset from the motion data's start and a 32-bit size);
     /// and after the last frame, the motion fields. A field unpacked is <see cref="FrameVideoMotion.PackField"/>'s layout, and the file stores it
     /// as one LZ4 block, unpacked when packing didn't make it smaller, or as nothing (size 0) when every block crossfades.
-    /// A stream without motion is written as version 3, so its bytes don't change.
+    /// A stream without motion is written as version 3, so its bytes don't change. Version 4 was an unreleased motion layout without the decoded
+    /// frame count, which this code doesn't read.
     /// </remarks>
     public static class FrameVideoStreamFormat
     {
@@ -30,9 +31,12 @@ namespace Brian.FrameVideo
         public const int Magic = 0x54535646;
 
         /// <summary>The stream format version this code writes.</summary>
-        public const int Version = 4;
+        public const int Version = 5;
 
-        /// <summary>The version a stream without motion is written as. Version 4 only adds motion, so such a stream stays readable by older code.</summary>
+        /// <summary>An unreleased motion layout, without the decoded frame count. Reading one asks for a reimport.</summary>
+        const int UnreleasedMotionVersion = 4;
+
+        /// <summary>The version a stream without motion is written as. Version 5 only adds motion, so such a stream stays readable by older code.</summary>
         public const int VersionWithoutMotion = 3;
 
         /// <summary>A <see cref="FrameVideoStreamHeader.motionFlags"/> bit: the stream stores a motion field per pair of neighboring frames.</summary>
@@ -79,6 +83,9 @@ namespace Brian.FrameVideo
                 FrameVideoStreamHeader header = new FrameVideoStreamHeader();
                 header.version = reader.ReadInt32();
 
+                if (header.version == UnreleasedMotionVersion)
+                    throw new InvalidDataException($"The stream has format version {header.version}, an unreleased motion format from before the stream recorded its decoded frames. Reimport the video file.");
+
                 bool isReadableVersion = header.version >= OldestReadVersion && header.version <= Version;
                 if (!isReadableVersion)
                     throw new InvalidDataException($"The stream has format version {header.version}, but this code reads versions {OldestReadVersion} to {Version}. Reimport the video file.");
@@ -112,7 +119,7 @@ namespace Brian.FrameVideo
                 if (isBoludin)
                     header.boludinTables = ReadBoludinTables(reader, stream.Length - stream.Position, header.blockSize);
 
-                if (header.version >= 4)
+                if (header.version >= 5)
                     ReadMotionFields(reader, header);
 
                 bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
@@ -265,7 +272,7 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        /// <summary>The version a stream with <paramref name="header"/>'s contents is written as: 4 with motion, 3 without.</summary>
+        /// <summary>The version a stream with <paramref name="header"/>'s contents is written as: 5 with motion, 3 without.</summary>
         public static int VersionFor(FrameVideoStreamHeader header)
         {
             return header.hasMotion ? Version : VersionWithoutMotion;
@@ -425,7 +432,7 @@ namespace Brian.FrameVideo
                 }
             }
 
-            if (header.version >= 4)
+            if (header.version >= 5)
             {
                 writer.Write(header.motionFlags);
                 writer.Write(header.motionInterval);
@@ -470,8 +477,8 @@ namespace Brian.FrameVideo
 
             long tablesSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
 
-            // Version 4 adds the motion fields, the motion data's offset and, with motion, the motion table.
-            long motionSize = header.version >= 4 ? 5 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
+            // Version 5 adds the motion fields, the motion data's offset and, with motion, the motion table.
+            long motionSize = header.version >= 5 ? 5 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
             return fixedFieldsSize + header.blockSize + tablesSize + motionSize + (long)header.frameCount * tableEntrySize;
         }
     }

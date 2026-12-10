@@ -131,7 +131,7 @@ namespace Brian.FrameVideo.Tests
             string path = Bake(MovingNoise(9), "Moving.fvstream");
 
             FrameVideoStreamHeader header = ReadHeader(path, out byte[][] fields);
-            Assert.AreEqual(4, header.version);
+            Assert.AreEqual(5, header.version);
             Assert.AreEqual(5, header.frameCount);
             Assert.AreEqual(5f, header.framesPerSecond);
             Assert.AreEqual(4, header.motionPairCount);

@@ -145,7 +145,7 @@ namespace Brian.FrameVideo
         public int FrameAt(float time)
         {
             if (hasMotionTiming)
-                return FrameVideoTiming.MotionPositionAt(time, framesPerSecond, frameCount, motionInterval, motionSourceFrames, wrap, out double _);
+                return FrameVideoTiming.MotionPositionAt(time, framesPerSecond, frameCount, motionInterval, motionSourceFrames, wrap, false, out double _);
 
             return FrameVideoTiming.FrameAt(time, framesPerSecond, frameCount, wrap);
         }

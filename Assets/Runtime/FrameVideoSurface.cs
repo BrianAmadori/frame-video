@@ -539,13 +539,12 @@ namespace Brian.FrameVideo
             StartClock();
             shownFraction = 0;
 
-            // A video baked with motion blends while playing forward. Backward it shows its stored frames, since the fields run forward.
+            // A video baked with motion blends while playing forward. Backward it shows its stored frames, since the fields run forward,
+            // each from its end down, as other videos do.
             if (video.hasMotionTiming)
             {
-                int motionFrame = MotionFrameAt(video, clock, out double fraction);
-                if (!playsBackward)
-                    shownFraction = fraction;
-
+                int motionFrame = MotionFrameAt(video, clock, playsBackward, out double fraction);
+                shownFraction = fraction;
                 return motionFrame;
             }
 
@@ -572,7 +571,7 @@ namespace Brian.FrameVideo
             int clamped = Mathf.Clamp(target, 0, video.frameCount - 1);
             if (video.hasMotionTiming)
             {
-                SeekTo(FrameVideoTiming.MotionFrameStart(clamped, video.framesPerSecond, video.motionInterval, video.frameCount, video.motionSourceFrames));
+                SeekTo(FrameVideoTiming.MotionFrameStart(clamped, video.framesPerSecond, video.motionInterval, video.frameCount, video.motionSourceFrames, playsBackward));
                 return;
             }
 
@@ -897,15 +896,15 @@ namespace Brian.FrameVideo
             if (!frameVideo.hasMotionTiming)
                 return frameVideo.FrameAt(shownTime);
 
-            int frame = MotionFrameAt(frameVideo, shownTime, out double fraction);
+            int frame = MotionFrameAt(frameVideo, shownTime, false, out double fraction);
             shownFraction = fraction;
             return frame;
         }
 
-        static int MotionFrameAt(FrameVideo frameVideo, double shownTime, out double fraction)
+        static int MotionFrameAt(FrameVideo frameVideo, double shownTime, bool isBackward, out double fraction)
         {
             return FrameVideoTiming.MotionPositionAt(shownTime, frameVideo.framesPerSecond, frameVideo.frameCount, frameVideo.motionInterval,
-                frameVideo.motionSourceFrames, frameVideo.wrap, out fraction);
+                frameVideo.motionSourceFrames, frameVideo.wrap, isBackward, out fraction);
         }
 
         /// <summary>

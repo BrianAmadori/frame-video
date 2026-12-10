@@ -23,6 +23,12 @@ namespace Brian.FrameVideo
         /// </summary>
         const string MotionShaderResource = "FrameVideoUIMotion";
 
+        /// <summary>The motion shader once loaded, shared by every image, or null before the first look.</summary>
+        static Shader loadedMotionShader;
+
+        /// <summary>True once a look for the motion shader found nothing, so later images don't look again.</summary>
+        static bool isMotionShaderMissing;
+
         Texture frameTexture;
         Rect frameUv;
         Material motionMaterial;
@@ -107,7 +113,13 @@ namespace Brian.FrameVideo
             if (motionMaterial != null)
                 return motionMaterial;
 
-            Shader shader = Resources.Load<Shader>(MotionShaderResource);
+            if (loadedMotionShader == null && !isMotionShaderMissing)
+            {
+                loadedMotionShader = Resources.Load<Shader>(MotionShaderResource);
+                isMotionShaderMissing = loadedMotionShader == null;
+            }
+
+            Shader shader = loadedMotionShader;
             if (shader == null)
                 return null;
 

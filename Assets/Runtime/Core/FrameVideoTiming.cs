@@ -64,12 +64,22 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The time in seconds at which stored frame <paramref name="frame"/> of a video baked with motion starts to show: its decoded frame's time.
+        /// The time in seconds at which stored frame <paramref name="frame"/> of a video baked with motion starts to show in the clock's direction:
+        /// forward, its decoded frame's time; backward, the time the next stored frame starts, or the video's length for the last frame,
+        /// where playing down first reaches it, as <see cref="FrameVideoPlaybackClock.FrameStart"/> does for other videos.
         /// Stored frames sit every <paramref name="interval"/> decoded frames, and the last one on the last decoded frame.
         /// </summary>
-        public static double MotionFrameStart(int frame, double framesPerSecond, int interval, int frameCount, int sourceFrameCount)
+        public static double MotionFrameStart(int frame, double framesPerSecond, int interval, int frameCount, int sourceFrameCount, bool isBackward = false)
         {
-            double sourceFrame = frame >= frameCount - 1 ? sourceFrameCount - 1 : (double)frame * interval;
+            int last = frameCount - 1;
+            double sourceFrame;
+            if (!isBackward)
+                sourceFrame = frame >= last ? sourceFrameCount - 1 : (double)frame * interval;
+            else if (frame >= last)
+                sourceFrame = sourceFrameCount;
+            else
+                sourceFrame = frame + 1 >= last ? sourceFrameCount - 1 : (double)(frame + 1) * interval;
+
             return sourceFrame / (framesPerSecond * interval);
         }
 
@@ -79,6 +89,9 @@ namespace Brian.FrameVideo
         /// last decoded frame, which shows for one decoded frame's time, as in the source. So the pair before it can be shorter than the interval,
         /// and its fraction counts in its own decoded frames. The video lasts as long as its source: Hold shows the last frame alone from its
         /// decoded frame's time on and frame 0 before the start, and Loop repeats every <see cref="MotionLength"/>.
+        /// A time within a millionth of a decoded frame of a stored frame's start counts as on it, so a seek to a frame's start shows that frame.
+        /// Backward, as a clock that plays backward reads it, a frame shows from its <see cref="MotionFrameStart"/> backward down to just above its
+        /// forward start, Loop wraps into just above 0 up to the length, so the length shows the last frame, and the fraction is 0, since the fields run forward.
         /// </summary>
         /// <param name="time">Playback time in seconds.</param>
         /// <param name="framesPerSecond">The stored frame rate, the decode rate divided by <paramref name="interval"/>. Must be above 0.</param>
@@ -86,8 +99,10 @@ namespace Brian.FrameVideo
         /// <param name="interval">How many decoded frames a stored frame stands for.</param>
         /// <param name="sourceFrameCount">The number of decoded frames.</param>
         /// <param name="wrap">What the video shows past its last frame.</param>
+        /// <param name="isBackward">True for a clock that plays backward.</param>
         /// <param name="fraction">Receives how far playback is from the returned frame toward the next.</param>
-        public static int MotionPositionAt(double time, double framesPerSecond, int frameCount, int interval, int sourceFrameCount, FrameVideoWrap wrap, out double fraction)
+        public static int MotionPositionAt(double time, double framesPerSecond, int frameCount, int interval, int sourceFrameCount, FrameVideoWrap wrap,
+            bool isBackward, out double fraction)
         {
             if (framesPerSecond <= 0)
                 throw new ArgumentOutOfRangeException(nameof(framesPerSecond), framesPerSecond, "A frame video needs a frame rate above 0.");
@@ -96,21 +111,41 @@ namespace Brian.FrameVideo
                 throw new ArgumentOutOfRangeException(nameof(frameCount), frameCount, "A motion video needs stored frames, an interval and decoded frames.");
 
             fraction = 0;
+            int last = frameCount - 1;
             double position = time * framesPerSecond * interval;
+
+            if (isBackward)
+            {
+                if (wrap == FrameVideoWrap.Loop)
+                {
+                    position -= Math.Floor(position / sourceFrameCount) * sourceFrameCount;
+                    if (position <= BoundaryMargin)
+                        position += sourceFrameCount;
+                }
+
+                if (position > sourceFrameCount - 1 + BoundaryMargin)
+                    return last;
+
+                if (position <= BoundaryMargin)
+                    return 0;
+
+                int shown = (int)Math.Ceiling((position - BoundaryMargin) / interval) - 1;
+                return Math.Max(0, Math.Min(shown, last - 1));
+            }
+
             if (wrap == FrameVideoWrap.Loop)
                 position -= Math.Floor(position / sourceFrameCount) * sourceFrameCount;
 
-            int last = frameCount - 1;
-            if (position < 0)
+            if (position <= 0)
                 return 0;
 
-            if (position >= sourceFrameCount - 1)
+            if (position >= sourceFrameCount - 1 - BoundaryMargin)
                 return last;
 
-            int frame = Math.Min((int)Math.Floor(position / interval), last);
+            int frame = Math.Min((int)Math.Floor((position + BoundaryMargin) / interval), last);
             int start = frame * interval;
             int gap = frame == last - 1 ? sourceFrameCount - 1 - start : interval;
-            fraction = gap > 0 ? Math.Min((position - start) / gap, 1) : 0;
+            fraction = gap > 0 ? Math.Max(0, Math.Min((position - start) / gap, 1)) : 0;
             return frame;
         }
 

@@ -485,7 +485,7 @@ namespace Brian.FrameVideo.Tests
 
                 FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
 
-                Assert.AreEqual(4, read.version);
+                Assert.AreEqual(5, read.version);
                 Assert.IsTrue(read.hasMotion);
                 Assert.AreEqual(2, read.motionPairCount);
                 Assert.AreEqual(5, read.motionSourceFrameCount);
@@ -627,7 +627,7 @@ namespace Brian.FrameVideo.Tests
         public void MotionPositionAt_KeepsTheSourcesTiming(int sourceFrames, int interval, double time, FrameVideoWrap wrap, int frame, double fraction)
         {
             int stored = FrameVideoTiming.MotionStoredFrameCount(sourceFrames, interval);
-            int position = FrameVideoTiming.MotionPositionAt(time, 10.0 / interval, stored, interval, sourceFrames, wrap, out double actualFraction);
+            int position = FrameVideoTiming.MotionPositionAt(time, 10.0 / interval, stored, interval, sourceFrames, wrap, false, out double actualFraction);
 
             Assert.AreEqual(frame, position);
             Assert.AreEqual(fraction, actualFraction, 1e-9);
@@ -640,6 +640,79 @@ namespace Brian.FrameVideo.Tests
         public void MotionLength_IsTheSourcesLength(int sourceFrames, int interval)
         {
             Assert.AreEqual(sourceFrames / 10.0, FrameVideoTiming.MotionLength(10.0 / interval, interval, sourceFrames), 1e-12);
+        }
+
+        // Rates as the asset stores them, a float, at every interval: a seek to a stored frame's start lands on that frame, not the one before
+        // with a fraction near 1, which float rounding of the start time would give without a tolerance. 60 fps at interval 8, frame 247,
+        // is decoded frame 1975.9999999999998 untolerated. Forward and backward, the last frame included.
+        [Test]
+        public void MotionFrameStart_SeekLandsOnTheFrame([Values(15.0, 23.976, 24.0, 25.0, 29.97, 30.0, 59.94, 60.0)] double decodeRate,
+            [Values(2, 3, 4, 5, 6, 8)] int interval, [Values(false, true)] bool isBackward)
+        {
+            float framesPerSecond = (float)(decodeRate / interval);
+            int sourceFrames = 400 * interval + interval / 2 + 1;
+            int stored = FrameVideoTiming.MotionStoredFrameCount(sourceFrames, interval);
+
+            for (int frame = 0; frame < stored; frame++)
+            {
+                double start = FrameVideoTiming.MotionFrameStart(frame, framesPerSecond, interval, stored, sourceFrames, isBackward);
+                int shown = FrameVideoTiming.MotionPositionAt(start, framesPerSecond, stored, interval, sourceFrames, FrameVideoWrap.Hold, isBackward, out double fraction);
+
+                Assert.AreEqual(frame, shown, $"{decodeRate} fps, interval {interval}, frame {frame}");
+                Assert.AreEqual(0, fraction, 1e-6, $"{decodeRate} fps, interval {interval}, frame {frame}");
+            }
+        }
+
+        // Backward, a frame shows from its end down to just above its start, as other videos do. D = 5, N = 2 stores 0, 2, 4 at 10 fps decoded:
+        // stored frame 1 shows from 0.4 s down to just above 0.2 s, and the last frame from 0.5 s down to just above 0.4 s.
+        [TestCase(0.40, FrameVideoWrap.Hold, 1)]
+        [TestCase(0.21, FrameVideoWrap.Hold, 1)]
+        [TestCase(0.20, FrameVideoWrap.Hold, 0)]
+        [TestCase(0.50, FrameVideoWrap.Hold, 2)]
+        [TestCase(0.45, FrameVideoWrap.Hold, 2)]
+        [TestCase(0.00, FrameVideoWrap.Hold, 0)]
+        // Loop backward wraps into just above 0 up to the length, so a clock starting at the length shows the last frame, and so does 0.
+        [TestCase(0.50, FrameVideoWrap.Loop, 2)]
+        [TestCase(0.00, FrameVideoWrap.Loop, 2)]
+        [TestCase(-0.05, FrameVideoWrap.Loop, 2)]
+        [TestCase(1.05, FrameVideoWrap.Loop, 0)]
+        public void MotionPositionAt_Backward_ShowsEachFrameFromItsEnd(double time, FrameVideoWrap wrap, int frame)
+        {
+            int shown = FrameVideoTiming.MotionPositionAt(time, 5, 3, 2, 5, wrap, true, out double fraction);
+
+            Assert.AreEqual(frame, shown);
+            Assert.AreEqual(0, fraction, "backward shows stored frames alone");
+        }
+
+        [Test]
+        public void MotionFrameStart_Backward_ThenATickDown_StaysOnTheFrame()
+        {
+            // D = 7, N = 3 stores 0, 3, 6 at 10 fps decoded. A backward seek to frame 1 lands on its end, 0.6 s: a tick down stays on frame 1
+            // until its start, 0.3 s.
+            double start = FrameVideoTiming.MotionFrameStart(1, 10.0 / 3, 3, 3, 7, true);
+            Assert.AreEqual(0.6, start, 1e-12);
+            Assert.AreEqual(1, FrameVideoTiming.MotionPositionAt(start - 0.05, 10.0 / 3, 3, 3, 7, FrameVideoWrap.Hold, true, out double _));
+            Assert.AreEqual(1, FrameVideoTiming.MotionPositionAt(0.31, 10.0 / 3, 3, 3, 7, FrameVideoWrap.Hold, true, out double _));
+            Assert.AreEqual(0, FrameVideoTiming.MotionPositionAt(0.29, 10.0 / 3, 3, 3, 7, FrameVideoWrap.Hold, true, out double _));
+        }
+
+        [Test]
+        public void ReadHeader_UnreleasedMotionVersion4_AsksForAReimport()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, MotionHeader(2));
+                WriteEmptyFrames(writer, 2);
+                writer.SetMotionFields(new[] { new byte[0] });
+                writer.Finish();
+
+                // The version field follows the 4-byte magic.
+                stream.Position = 4;
+                stream.Write(BitConverter.GetBytes(4), 0, 4);
+
+                InvalidDataException exception = Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
+                StringAssert.Contains("Reimport the video file", exception.Message);
+            }
         }
 
         [Test]
