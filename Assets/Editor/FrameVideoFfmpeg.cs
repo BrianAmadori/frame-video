@@ -441,7 +441,7 @@ namespace Brian.FrameVideo
             return new SettingsProvider(PreferencesPage, SettingsScope.User)
             {
                 guiHandler = _ => DrawPreferences(),
-                keywords = new[] { "ffmpeg", "ffprobe", "video", "bake", "encode" },
+                keywords = new[] { "ffmpeg", "ffprobe", "video", "bake", "encode", "limit", "gif" },
             };
         }
 
@@ -452,6 +452,14 @@ namespace Brian.FrameVideo
             int quality = EditorGUILayout.IntSlider(qualityLabel, FrameVideoImageEncoder.preferredQuality, 0, FfmpegArguments.MaxQuality);
             if (EditorGUI.EndChangeCheck())
                 FrameVideoImageEncoder.preferredQuality = quality;
+
+            EditorGUI.BeginChangeCheck();
+            GUIContent limitLabel = new GUIContent("Bake on Import Limit (MB)",
+                "The largest file in a format Unity doesn't import, such as .mkv, that bakes as soon as it lands in the project. "
+                + "A larger one imports unbaked, and its Bake button bakes it. Applies to later imports. Files set to Frame Video with Create > Frame Video always bake.");
+            int limit = EditorGUILayout.DelayedIntField(limitLabel, FrameVideoImports.bakeOnImportLimitMegabytes);
+            if (EditorGUI.EndChangeCheck())
+                FrameVideoImports.bakeOnImportLimitMegabytes = limit;
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("ffmpeg encodes image folders and bakes videos into frame videos. Leave the path empty to use the install folder, then the PATH.", EditorStyles.wordWrappedLabel);

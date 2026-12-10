@@ -115,7 +115,7 @@ namespace Brian.FrameVideo
                 FfmpegArguments.CommandLineRules rules = FfmpegArguments.HostRules;
 
                 EditorUtility.DisplayProgressBar(ProgressTitle, $"Reading {videoName}", 0);
-                FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, rules)));
+                FfmpegProbe probe = ProbeSource(ffprobePath, videoPath);
 
                 FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
 
@@ -168,7 +168,8 @@ namespace Brian.FrameVideo
                         framesPerSecond = framesPerSecond,
                         hasAlpha = hasAlpha,
                         blackThreshold = video.blackThreshold,
-                        isSourceOpaque = !probe.hasAlpha,
+                        // ffmpeg decodes every GIF to RGBA, so an opaque GIF's frames get their alpha set too.
+                        isSourceOpaque = !probe.hasAlpha && !IsGif(probe),
                         decodesInBackground = decodesInBackground,
                     };
 
@@ -184,6 +185,33 @@ namespace Brian.FrameVideo
             {
                 EditorUtility.ClearProgressBar();
             }
+        }
+
+        /// <summary>
+        /// Reads the size, frame rate and alpha of the video file at <paramref name="videoPath"/> with ffprobe.
+        /// A GIF's rate and alpha come from the file instead: ffprobe reports every GIF as having alpha, and a rate that misses its frames' delays.
+        /// Its rate becomes 100 / gcd(delays), so every frame shows for exactly its delay, and it has alpha when it shows transparency.
+        /// Throws <see cref="IOException"/> or <see cref="InvalidDataException"/> when the file can't be read.
+        /// </summary>
+        internal static FfmpegProbe ProbeSource(string ffprobePath, string videoPath)
+        {
+            FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoPath, FfmpegArguments.HostRules)));
+            if (!IsGif(probe))
+                return probe;
+
+            GifTiming timing;
+            using (FileStream file = File.OpenRead(videoPath))
+                timing = GifTiming.Read(file);
+
+            probe.frameRate = GifTiming.FrameRate(timing.delays);
+            probe.framesPerSecond = GifTiming.FramesPerSecond(timing.delays);
+            probe.hasAlpha = timing.hasTransparency;
+            return probe;
+        }
+
+        static bool IsGif(FfmpegProbe probe)
+        {
+            return probe.codecName == "gif";
         }
 
         /// <summary>What the frames a bake reads look like, and how the bake treats them.</summary>

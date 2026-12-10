@@ -61,6 +61,12 @@ namespace Brian.FrameVideo
         [Tooltip("The frames per second the frames were baked at.")]
         public float framesPerSecond;
 
+        [Tooltip("The source video's own frame rate, whatever Frame Rate says, or 0 when ffprobe couldn't read it. For a GIF, the rate that shows each frame for its delay.")]
+        public float sourceFramesPerSecond;
+
+        [Tooltip("The stream file's size in bytes after every pass, the file a build copies, or 0 when the video isn't baked.")]
+        public long streamBytes;
+
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
 

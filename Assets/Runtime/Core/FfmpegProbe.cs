@@ -85,6 +85,7 @@ namespace Brian.FrameVideo
             probe.hasAlpha = HasAlphaChannel(probe.pixelFormat);
 
             // libvpx stores a VP8 or VP9 video's alpha beside its color, and only the libvpx decoders read it back.
+            // Matroska tags every stream with alpha this way, such as FFV1 in yuva420p, whose pixel format already says so.
             bool hasVpxAlpha = Member(tags, "alpha_mode") as string == "1";
             if (hasVpxAlpha)
             {
@@ -93,7 +94,8 @@ namespace Brian.FrameVideo
                 else if (probe.codecName == "vp8")
                     probe.decoder = "libvpx";
 
-                probe.hasAlpha = probe.decoder != null;
+                if (probe.decoder != null)
+                    probe.hasAlpha = true;
             }
 
             probe.duration = DurationMember(stream);

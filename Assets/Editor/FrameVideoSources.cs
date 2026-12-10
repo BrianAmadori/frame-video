@@ -7,19 +7,19 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Finds and makes the frame videos of a source. A frame video is the main object of a video file, which is any file with an extension
-    /// Unity's video importer takes, once <see cref="FrameVideoImporter"/> imports it. A folder of PNG or JPG images counts as a source too:
+    /// <see cref="FrameVideoImporter"/> takes, once it imports it. A folder of PNG or JPG images counts as a source too:
     /// it is first encoded into a video file beside it.
     /// </summary>
     public static class FrameVideoSources
     {
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
 
-        /// <summary>The file extensions Unity's video importer takes.</summary>
-        static readonly string[] VideoExtensions = { ".asf", ".avi", ".dv", ".m4v", ".mov", ".mp4", ".mpg", ".mpeg", ".ogv", ".vp8", ".webm", ".wmv" };
+        /// <summary>The file extensions, with the dot, that <see cref="FrameVideoImporter"/> takes, read from its importer attribute.</summary>
+        static readonly string[] VideoExtensions = WithDots(FrameVideoImporter.DefaultExtensions, FrameVideoImporter.OverrideExtensions);
 
         /// <summary>
-        /// True when the asset at <paramref name="assetPath"/> is a video file: a file whose extension Unity's video importer takes.
-        /// A video Unity fails to import counts too, such as one under 48x48 pixels on Windows, since ffmpeg decodes it for the bake.
+        /// True when the asset at <paramref name="assetPath"/> is a video file: a file whose extension <see cref="FrameVideoImporter"/> takes,
+        /// a GIF included. A video Unity fails to import counts too, such as one under 48x48 pixels on Windows, since ffmpeg decodes it for the bake.
         /// </summary>
         public static bool IsVideoFile(string assetPath)
         {
@@ -32,6 +32,19 @@ namespace Brian.FrameVideo
                 return false;
 
             return File.Exists(PhysicalPath(assetPath));
+        }
+
+        static string[] WithDots(string[] first, string[] second)
+        {
+            List<string> extensions = new List<string>(first.Length + second.Length);
+
+            foreach (string extension in first)
+                extensions.Add("." + extension);
+
+            foreach (string extension in second)
+                extensions.Add("." + extension);
+
+            return extensions.ToArray();
         }
 
         /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one PNG or JPG image.</summary>

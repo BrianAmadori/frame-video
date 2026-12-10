@@ -4,6 +4,7 @@
     "references": [
         "Brian.FrameVideo",
         "Brian.FrameVideo.Core",
+        "Brian.FrameVideo.Core.Tests",
         "Brian.FrameVideo.Editor",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner",
