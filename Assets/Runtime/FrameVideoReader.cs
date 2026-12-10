@@ -35,6 +35,12 @@ namespace Brian.FrameVideo
             public int generation;
             public bool isReading;
             public byte[] pixels;
+
+            /// <summary>In a motion stream, the field from this slot's frame to the next, unpacked, read with the frame.</summary>
+            public byte[] motion;
+
+            /// <summary>True when <see cref="motion"/> holds a field: the stream has motion and a pair starts at this slot's frame.</summary>
+            public bool hasMotion;
         }
 
         /// <summary>Guards the slots, which the worker and the main thread both change.</summary>
@@ -56,6 +62,9 @@ namespace Brian.FrameVideo
 
         /// <summary>Receives a frame's unpacked data, with the decoder's slack past the largest frame.</summary>
         byte[] frameData;
+
+        /// <summary>Receives a motion field's stored bytes, in a motion stream.</summary>
+        byte[] packedMotion;
         string openPath;
 
         /// <summary>True when the last try to open a stream file failed, at <see cref="failedPath"/> as last written at <see cref="failedWriteTime"/>.</summary>
@@ -197,6 +206,34 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Returns the motion field from <paramref name="frame"/> to the frame after it, unpacked as <see cref="FrameVideoMotion.PackField"/> lays it out,
+        /// when the stream has motion and the reader holds that frame, as right after <see cref="Take"/> returned it. Returns null otherwise,
+        /// as for the last frame of a video without a loop pair. The returned buffer stays valid until the next <see cref="Take"/>.
+        /// </summary>
+        public byte[] TakeMotionField(int frame)
+        {
+            lock (gate)
+            {
+                Slot slot = FindHeld(frame);
+                bool hasField = slot != null && slot.state == SlotState.Ready && slot.hasMotion;
+                return hasField ? slot.motion : null;
+            }
+        }
+
+        /// <summary>
+        /// Returns <paramref name="frame"/>'s pixels when the reader already read it, as the frame after the shown one while playing forward, or null.
+        /// Neither waits nor changes what the reader reads ahead. The returned buffer stays valid until the next <see cref="Take"/>.
+        /// </summary>
+        public byte[] PeekReadyFrame(int frame)
+        {
+            lock (gate)
+            {
+                Slot slot = FindHeld(frame);
+                return slot != null && slot.state == SlotState.Ready ? slot.pixels : null;
+            }
+        }
+
+        /// <summary>
         /// Closes the stream file and drops every buffered frame. Waits for a read the worker is in the middle of.
         /// </summary>
         public void Dispose()
@@ -263,6 +300,7 @@ namespace Brian.FrameVideo
                     headerValue = openedHeader;
                     frameData = new byte[openedHeader.largestFrameSize + FrameVideoLz4Decoder.Slack];
                     packedData = openedHeader.compression == FrameVideoStreamFormat.CompressionNone ? frameData : new byte[openedHeader.packedBufferSize];
+                    packedMotion = openedHeader.hasMotion ? new byte[openedHeader.motionFieldSize] : null;
                 }
 
                 lock (gate)
@@ -274,6 +312,11 @@ namespace Brian.FrameVideo
 
                         if (!fits)
                             slots[i].pixels = new byte[openedHeader.expandedFrameSize];
+
+                        int motionSize = openedHeader.hasMotion ? openedHeader.motionFieldSize + FrameVideoLz4Decoder.Slack : 0;
+                        bool motionFits = slots[i].motion != null && slots[i].motion.Length == motionSize;
+                        if (!motionFits)
+                            slots[i].motion = motionSize > 0 ? new byte[motionSize] : null;
                     }
                 }
             }
@@ -324,6 +367,7 @@ namespace Brian.FrameVideo
                 headerValue = null;
                 packedData = null;
                 frameData = null;
+                packedMotion = null;
             }
 
             openPath = null;
@@ -379,6 +423,13 @@ namespace Brian.FrameVideo
                         int packedSize = FrameVideoStreamFormat.ReadFrame(stream, headerValue, frame, packedData);
                         int size = FrameVideoFrameUnpacker.Unpack(headerValue, frame, packedData, packedSize, frameData);
                         FrameVideoBlockMap.Expand(frameData, size, headerValue.blockCount, headerValue.emptyBlock, pixels);
+
+                        // The field from this frame to the next comes from the same stream, read with the frame, so the shader gets both at once.
+                        int pair = MotionPairFrom(headerValue, frame);
+                        slot.hasMotion = pair >= 0;
+                        if (slot.hasMotion)
+                            FrameVideoStreamFormat.ReadMotionField(stream, headerValue, pair, packedMotion, slot.motion);
+
                         isRead = true;
                     }
                 }
@@ -400,6 +451,18 @@ namespace Brian.FrameVideo
                     Monitor.PulseAll(gate);
                 }
             }
+        }
+
+        /// <summary>The motion pair that starts at <paramref name="frame"/>, or -1 when the stream has none there.</summary>
+        static int MotionPairFrom(FrameVideoStreamHeader header, int frame)
+        {
+            if (!header.hasMotion)
+                return -1;
+
+            if (frame < header.frameCount - 1)
+                return frame;
+
+            return header.hasLoopPair ? header.frameCount - 1 : -1;
         }
 
         // Call the methods below while holding the gate.
