@@ -394,6 +394,55 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Read_Version3BoludinStream_ReadsLikeTheFile()
+        {
+            // A version 3 header carries Boludin word tables. A stream that read its header from the file, then moved
+            // to the shared bytes, and one opened after the load, both read every frame as the file does.
+            List<bool[]> flags = FrameVideoBoludinStreamTests.StoredFlags(out List<byte[]> blocks);
+            byte[] boludin = FrameVideoBoludinStreamTests.BoludinStream(FrameVideoBoludinStreamTests.UnpackedStream(flags, blocks), out _);
+            string path = Path.Combine(folder, "boludin.fvstream");
+            File.WriteAllBytes(path, boludin);
+
+            FrameVideoStreamHeader fileHeader;
+            List<byte[]> expected;
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read))
+            {
+                fileHeader = FrameVideoStreamFormat.ReadHeader(file);
+                expected = FrameVideoBoludinStreamTests.ReadAllFrames(file, fileHeader);
+            }
+
+            FrameVideoStreamCache.SharedStream first = OpenShared(path);
+            FrameVideoStreamHeader firstHeader = FrameVideoStreamFormat.ReadHeader(first);
+            Assert.IsFalse(first.isReadingSharedBytes);
+            OpenShared(path);
+            Assert.IsTrue(first.sharedStream.WaitForLoad(LoadTimeout));
+            FrameVideoStreamCache.SharedStream third = OpenShared(path);
+            FrameVideoStreamHeader thirdHeader = FrameVideoStreamFormat.ReadHeader(third);
+
+            List<byte[]> firstFrames = FrameVideoBoludinStreamTests.ReadAllFrames(first, firstHeader);
+            List<byte[]> thirdFrames = FrameVideoBoludinStreamTests.ReadAllFrames(third, thirdHeader);
+
+            Assert.AreEqual(3, firstHeader.version);
+            Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, firstHeader.compression);
+            Assert.IsTrue(first.isReadingSharedBytes);
+            Assert.IsTrue(third.isReadingSharedBytes);
+
+            foreach (FrameVideoStreamHeader read in new[] { firstHeader, thirdHeader })
+            {
+                Assert.AreEqual(fileHeader.frameDataStart, read.frameDataStart);
+                Assert.AreEqual(fileHeader.boludinTables.kindCount, read.boludinTables.kindCount);
+                for (int kind = 0; kind < fileHeader.boludinTables.kindCount; kind++)
+                    CollectionAssert.AreEqual(fileHeader.boludinTables.words[kind], read.boludinTables.words[kind], $"word table {kind}");
+            }
+
+            for (int i = 0; i < expected.Count; i++)
+            {
+                CollectionAssert.AreEqual(expected[i], firstFrames[i], $"frame {i} through the stream that moved");
+                CollectionAssert.AreEqual(expected[i], thirdFrames[i], $"frame {i} through the stream opened after the load");
+            }
+        }
+
+        [Test]
         public void Open_StreamOverTheLimit_ReadsTheFileAndHoldsNothing()
         {
             string path = WriteFile("first.fvstream", FirstFileSize, 1);
