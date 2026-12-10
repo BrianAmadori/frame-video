@@ -11,6 +11,7 @@ namespace Brian.FrameVideo
     /// which blends toward the next stored frame. An image given its own material keeps it, and shows the stored frames.
     /// </summary>
     [AddComponentMenu("UI/Frame Video Image")]
+    [RequireComponent(typeof(CanvasRenderer))]
     public class FrameVideoImage : MaskableGraphic
     {
         /// <summary>The name of the shader a motion video draws with.</summary>
