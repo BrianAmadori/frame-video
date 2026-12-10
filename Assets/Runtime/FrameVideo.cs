@@ -42,6 +42,25 @@ namespace Brian.FrameVideo
         [Min(0)]
         public int compressionStrength;
 
+        [Tooltip("Bakes every Nth frame plus a small motion field per pair, and plays the frames between them by warping and blending the stored ones. "
+                 + "Suits smoke, liquid, caustics and filmed motion. Sparks and small particles gain nothing, so leave it off for them.")]
+        public bool interpolateMotion;
+
+        [Tooltip("How much better motion must rebuild the real frames than a crossfade before a block keeps it, in percent. "
+                 + "0 keeps motion wherever it is better. Positive values favor crossfade, safer on particles; negative values favor motion.")]
+        [Range(-50, 50)]
+        public int motionBias;
+
+        [Tooltip("The longest motion between two stored frames the bake looks for. 32 finds faster motion and takes about 2 to 4 times longer.")]
+        public FrameVideoMotionSearchRange motionSearchRange = FrameVideoMotionSearchRange.Pixels16;
+
+        [Tooltip("The size of the blocks that each get one motion vector. 16 makes a field a quarter the size, and follows motion less closely.")]
+        public FrameVideoMotionBlockSize motionBlockSize = FrameVideoMotionBlockSize.Pixels8;
+
+        [Tooltip("Keeps every Nth decoded frame. With a Frame Rate of 30 and 2, the file stores 15 frames per second and the shader rebuilds the rest.")]
+        [Range(FrameVideoMotion.MinInterval, FrameVideoMotion.MaxInterval)]
+        public int storedFrameInterval = FrameVideoMotion.MinInterval;
+
         [Header("Bake result")]
         [Tooltip("The frame width in pixels, padded to a multiple of 4.")]
         public int width;
@@ -69,6 +88,12 @@ namespace Brian.FrameVideo
 
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
+
+        [Tooltip("How many decoded frames each stored frame stands for when the video baked with motion, or 0 when it stores every frame.")]
+        public int motionInterval;
+
+        [Tooltip("What the motion bake stored: the fields' share of the file and the share of blocks that warp rather than crossfade. Empty without motion.")]
+        public string motionResult;
 
         [Tooltip("The lossless pass the bake kept and the stream's size as a share of the unpacked frames, with the pass it was compared against.")]
         public string losslessPassResult;

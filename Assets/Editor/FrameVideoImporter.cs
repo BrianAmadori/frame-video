@@ -66,6 +66,25 @@ namespace Brian.FrameVideo
         [Min(0)]
         public int compressionStrength;
 
+        [Tooltip("Bakes every Nth frame plus a small motion field per pair, and plays the frames between them by warping and blending the stored ones. "
+                 + "Suits smoke, liquid, caustics and filmed motion. Sparks and small particles gain nothing, so leave it off for them.")]
+        public bool interpolateMotion;
+
+        [Tooltip("How much better motion must rebuild the real frames than a crossfade before a block keeps it, in percent. "
+                 + "0 keeps motion wherever it is better. Positive values favor crossfade, safer on particles; negative values favor motion.")]
+        [Range(-50, 50)]
+        public int motionBias;
+
+        [Tooltip("The longest motion between two stored frames the bake looks for. 32 finds faster motion and takes about 2 to 4 times longer.")]
+        public FrameVideoMotionSearchRange motionSearchRange = FrameVideoMotionSearchRange.Pixels16;
+
+        [Tooltip("The size of the blocks that each get one motion vector. 16 makes a field a quarter the size, and follows motion less closely.")]
+        public FrameVideoMotionBlockSize motionBlockSize = FrameVideoMotionBlockSize.Pixels8;
+
+        [Tooltip("Keeps every Nth decoded frame. With a Frame Rate of 30 and 2, the file stores 15 frames per second and the shader rebuilds the rest.")]
+        [Range(FrameVideoMotion.MinInterval, FrameVideoMotion.MaxInterval)]
+        public int storedFrameInterval = FrameVideoMotion.MinInterval;
+
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
 
@@ -166,6 +185,11 @@ namespace Brian.FrameVideo
                 made.wrap = wrap;
                 made.losslessPass = losslessPass;
                 made.compressionStrength = compressionStrength;
+                made.interpolateMotion = interpolateMotion;
+                made.motionBias = motionBias;
+                made.motionSearchRange = motionSearchRange;
+                made.motionBlockSize = motionBlockSize;
+                made.storedFrameInterval = storedFrameInterval;
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;

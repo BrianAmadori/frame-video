@@ -35,6 +35,7 @@ namespace Brian.FrameVideo
         {
             nameof(FrameVideo.width), nameof(FrameVideo.height), nameof(FrameVideo.contentWidth), nameof(FrameVideo.contentHeight),
             nameof(FrameVideo.frameCount), nameof(FrameVideo.framesPerSecond), nameof(FrameVideo.textureFormat), nameof(FrameVideo.losslessPassResult),
+            nameof(FrameVideo.motionResult),
         };
 
         /// <summary>The bake results drawn after the size on disk.</summary>
@@ -75,6 +76,10 @@ namespace Brian.FrameVideo
             DrawBakeSettings();
 
             EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Motion", EditorStyles.boldLabel);
+            DrawMotionSettings();
+
+            EditorGUILayout.Space();
             EditorGUILayout.LabelField("Playback Settings", EditorStyles.boldLabel);
             DrawProperties(PlaybackSettingNames);
 
@@ -106,6 +111,51 @@ namespace Brian.FrameVideo
             bool canReview = video.isBaked && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.encodedFromGuid));
             if (canReview && GUILayout.Button("Review Against Source Images"))
                 FrameVideoEncodeReviewWindow.Open(video);
+        }
+
+        /// <summary>The settings below Interpolate Motion, drawn only while it is on.</summary>
+        static readonly string[] MotionSettingNames =
+        {
+            nameof(FrameVideoImporter.motionBias), nameof(FrameVideoImporter.motionSearchRange), nameof(FrameVideoImporter.motionBlockSize),
+        };
+
+        /// <summary>The label of <see cref="FrameVideoImporter.storedFrameInterval"/>, which names the rate the file stores beside it.</summary>
+        static readonly GUIContent StoredFrameIntervalLabel = new GUIContent();
+
+        /// <summary>Draws Interpolate Motion, and while it is on, the motion settings and the stored-frame interval with the rate it stores.</summary>
+        void DrawMotionSettings()
+        {
+            SerializedProperty interpolate = serializedObject.FindProperty(nameof(FrameVideoImporter.interpolateMotion));
+            EditorGUILayout.PropertyField(interpolate);
+            if (!interpolate.boolValue && !interpolate.hasMultipleDifferentValues)
+                return;
+
+            using (new EditorGUI.IndentLevelScope())
+            {
+                DrawProperties(MotionSettingNames);
+
+                SerializedProperty interval = serializedObject.FindProperty(nameof(FrameVideoImporter.storedFrameInterval));
+                StoredFrameIntervalLabel.text = StoredFrameIntervalText(targets.Length == 1 ? assetTarget as FrameVideo : null, serializedObject, interval.intValue);
+                StoredFrameIntervalLabel.tooltip = interval.tooltip;
+                EditorGUILayout.PropertyField(interval, StoredFrameIntervalLabel);
+            }
+        }
+
+        /// <summary>
+        /// Returns the label of Stored-Frame Interval: "Stored-Frame Interval (stores 15 fps)" when the decode rate is known, from Frame Rate or the source's own rate,
+        /// or "Stored-Frame Interval" when it isn't.
+        /// </summary>
+        internal static string StoredFrameIntervalText(FrameVideo video, SerializedObject settings, int interval)
+        {
+            SerializedProperty frameRate = settings.FindProperty(nameof(FrameVideoImporter.frameRate));
+            float decodeRate = frameRate.hasMultipleDifferentValues ? 0 : frameRate.floatValue;
+            if (decodeRate <= 0 && video != null)
+                decodeRate = !string.IsNullOrEmpty(video.encodedFromGuid) && video.encodeFrameRate > 0 ? video.encodeFrameRate : video.sourceFramesPerSecond;
+
+            if (decodeRate <= 0 || interval <= 0)
+                return "Stored-Frame Interval";
+
+            return $"Stored-Frame Interval (stores {(decodeRate / interval).ToString("0.##", CultureInfo.InvariantCulture)} fps)";
         }
 
         /// <summary>Draws the compression strength, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
