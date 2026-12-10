@@ -217,6 +217,27 @@ Measured outside Unity with Unity's own BC1 encoder and the package's pass, on t
 
 The pass runs on each frame on the threads that pack it with LZ4. On one thread, as plain C# on .NET 10 outside Unity, it took 40 to 48 ms per frame on the 960x540 sunrise at 16, and 22 to 24 ms on the 768x432 clip, about the same at every strength above 0. In the editor it runs through Burst when that is installed, and as slower Mono code otherwise. The bake log gives its time.
 
+## Motion interpolation
+
+*Interpolate Motion*, under *Motion* in a video's inspector, bakes every 2nd frame (or 3rd or 4th) plus a small motion field per pair of stored frames. Playback rebuilds the frames in between by warping the two stored frames toward each other and blending them. A 30 fps video then stores 15 frames per second, and plays smoother than a 15 fps bake: in-between frames move where a crossfade would show two ghosts. It doesn't match the full-rate bake: rebuilt frames are a little softer than real ones.
+
+It suits smoke, liquid, caustics and filmed motion. Sparks and small particles gain nothing, since 8x8 blocks can't follow them, so leave it off for them. Measured against the real in-between frames, the rebuilt frames beat a crossfade by 1.3 dB on pool caustics, 1.5 dB on a 1080p smoke effect and 2.8 dB on black-and-white smoke, and beat ffmpeg's `minterpolate` on all three. Half the frames plus the fields come to 53 to 60% of the full-rate file.
+
+- **Motion Bias**, -50 to 50 percent: how much better motion must rebuild the real frames than a crossfade before a block keeps it. 0 keeps motion wherever it is better. Positive values favor crossfade; negative values favor motion.
+- **Search Range**, 16 or 32 pixels: the longest motion between two stored frames the bake looks for. 32 finds faster motion and takes 2 to 4 times longer.
+- **Block Size**, 8 or 16 pixels: the blocks that each get one vector. 16 makes the field a quarter the size and follows motion less closely.
+- **Stored-Frame Interval**, 2 to 4: keeps every Nth decoded frame. The label shows the rate the file stores.
+
+The bake result shows what the fields cost and the share of blocks that warp rather than crossfade. A looping video also gets a field from its last frame to its first.
+
+**Showing it.** A *Frame Video Image* in a canvas switches to the motion shader by itself, through a material it makes at runtime and never saves. On a renderer, use a material with the *Frame Video/Unlit Motion* shader: when a surface shows a motion video on a material whose shader ignores motion, its inspector says so and offers *Create Motion Material*, which makes a new material beside the scene and leaves the old one, which other objects may share, as it is. Both shaders draw in the built-in pipeline and in URP. HDRP isn't covered. Any other shader shows the stored frames, stepped.
+
+**Your own shaders.** The surface sets four properties beside the frame texture: `_FrameVideoNext` (the next stored frame), `_FrameVideoMotion` (the field), `_FrameVideoMotionParams` (x is how far playback is toward the next frame) and `_FrameVideoMotionScale`. Include `Packages/com.brian.framevideo/Runtime/Shaders/FrameVideoSampleMotion.hlsl` and call `FrameVideoSampleMotion(frame, next, motion, uv, _FrameVideoMotionParams, _FrameVideoMotionScale)` in place of sampling the frame, with the frame's uv after its `_ST` transform. In Shader Graph, add a Custom Function node with Type *File*, Source `FrameVideoSampleMotionShaderGraph.hlsl` and Name `FrameVideoSampleMotion`, and add the four properties to the Blackboard with those references.
+
+**Limits.** Playing backward shows the stored frames, stepped, since the fields run forward. Keep the material's tiling within 0 to 1, as for any frame video.
+
+**How it works.** The bake matches each 8x8 block between two stored frames: a coarse search at quarter resolution, then a fine one with half-pixel steps, symmetric about the middle of the pair, so each vector sits where the shader samples it. A 3x3 median smooths the vectors. The bake then rebuilds the real frames in between, as the shader would, with motion and with a crossfade, and per block keeps one bit: warp or crossfade. The field stores the vectors as signed bytes plus those bits, packed with LZ4. Stream format version 4 adds the fields. A video without motion still writes version 3, so nothing bakes again on upgrade.
+
 ## Burst
 
 The frames unpack on the reader's background thread, through Burst when [com.unity.burst](https://docs.unity3d.com/Packages/com.unity.burst@latest) is installed. Burst isn't a dependency: without it, the same decoder runs as plain C#. Under Mono, LZ4 takes about 0.35 ms for a 960x540 frame, and in the editor's Debug mode 2 to 4 times that. Boludin's vector decoders need Burst: SSSE3 on x86, and NEON on 64-bit ARM, which hasn't run on an ARM CPU yet. Elsewhere, and without Burst, Boludin unpacks with a scalar loop about twice as slow. A seek, and a video's first frame, unpack on the main thread.
