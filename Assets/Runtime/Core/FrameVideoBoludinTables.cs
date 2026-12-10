@@ -118,14 +118,18 @@ namespace Brian.FrameVideo
         /// True to let a BC1 kind use lookback. Only the scalar decoder reads lookback, so tables built for the vector decoders leave it off.
         /// </param>
         /// <param name="threadCount">The threads that count the words, or 0 for one per core.</param>
-        public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, int blockSize, bool allowLookback = false, int threadCount = 0)
+        /// <param name="kernels">The inner loops to run, such as their Burst entry points, or null for the managed ones. The tables don't depend on it.</param>
+        public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, int blockSize, bool allowLookback = false,
+            int threadCount = 0, FrameVideoBoludinKernels kernels = null)
         {
-            return Build(new FrameVideoBoludinFrames.InMemory(frames, frameSizes), blockCount, blockSize, allowLookback, threadCount);
+            return Build(new FrameVideoBoludinFrames.InMemory(frames, frameSizes), blockCount, blockSize, allowLookback, threadCount, kernels);
         }
 
         /// <summary>Builds the tables as <see cref="Build(IReadOnlyList{byte[]}, IReadOnlyList{int}, int, int, bool, int)"/> does, from frames read in batches.</summary>
-        internal static FrameVideoBoludinTables Build(FrameVideoBoludinFrames frames, int blockCount, int blockSize, bool allowLookback, int threadCount)
+        internal static FrameVideoBoludinTables Build(FrameVideoBoludinFrames frames, int blockCount, int blockSize, bool allowLookback, int threadCount,
+            FrameVideoBoludinKernels kernels)
         {
+            kernels = kernels ?? FrameVideoBoludinKernels.Managed;
             if (!FrameVideoBoludin.PacksBlockSize(blockSize))
                 throw new ArgumentException($"Boludin packs 8- or 16-byte blocks, but got {blockSize}.", nameof(blockSize));
 
@@ -139,7 +143,7 @@ namespace Brian.FrameVideo
             // One kind at a time, so only one kind's counts sit in memory: on a long BC7 video, tens of millions of words.
             for (int kind = 0; kind < kindCount; kind++)
             {
-                long[] order = CountWords(frames, mapLengths, kind == 0, blockCount, kind, blockSize, threadCount);
+                long[] order = CountWords(frames, mapLengths, kind == 0, blockCount, kind, blockSize, threadCount, kernels);
 
                 uint[] plain = PlainTable(order);
                 words[kind] = plain;
@@ -171,6 +175,76 @@ namespace Brian.FrameVideo
 
             made = PositionsOf(words[kind], IsLookback(flags, kind));
             return Interlocked.CompareExchange(ref positions[kind], made, null) ?? made;
+        }
+
+        /// <summary>
+        /// Every kind's word positions as open-addressed tables, for <see cref="FrameVideoBoludinKernels.EncodeWords"/>: the slots' words,
+        /// their positions plus 1 (0 for an empty slot), and the slot mask. Each kind takes mask + 1 slots, kind 0 first. The first position wins,
+        /// as in <see cref="PositionsOf(int)"/>. Made once, and safe from several threads at once.
+        /// </summary>
+        internal KernelPositions kernelPositions
+        {
+            get
+            {
+                KernelPositions made = Volatile.Read(ref kernelPositionsValue);
+                if (made != null)
+                    return made;
+
+                made = new KernelPositions(this);
+                return Interlocked.CompareExchange(ref kernelPositionsValue, made, null) ?? made;
+            }
+        }
+
+        KernelPositions kernelPositionsValue;
+
+        /// <summary>See <see cref="kernelPositions"/>.</summary>
+        internal sealed class KernelPositions
+        {
+            public readonly uint[] words;
+            public readonly int[] values;
+            public readonly int mask;
+
+            public KernelPositions(FrameVideoBoludinTables tables)
+            {
+                int longest = 0;
+                for (int kind = 0; kind < tables.kindCount; kind++)
+                {
+                    longest = Math.Max(longest, tables.words[kind].Length);
+                }
+
+                int slots = FrameVideoBoludinKernels.PowerOfTwoAtLeast(longest * 2);
+                mask = slots - 1;
+                words = new uint[slots * tables.kindCount];
+                values = new int[slots * tables.kindCount];
+
+                for (int kind = 0; kind < tables.kindCount; kind++)
+                {
+                    int first = IsLookback(tables.flags, kind) ? FrameVideoBoludin.HotWordCount : 0;
+                    uint[] kindWords = tables.words[kind];
+                    for (int i = 0; i < kindWords.Length; i++)
+                    {
+                        uint word = kindWords[i];
+                        int slot = (int)(FrameVideoBoludinKernels.Mix(word) & (uint)mask);
+                        bool isKnown = false;
+                        while (values[kind * slots + slot] != 0)
+                        {
+                            if (words[kind * slots + slot] == word)
+                            {
+                                isKnown = true;
+                                break;
+                            }
+
+                            slot = (slot + 1) & mask;
+                        }
+
+                        if (isKnown)
+                            continue;
+
+                        words[kind * slots + slot] = word;
+                        values[kind * slots + slot] = first + i + 1;
+                    }
+                }
+            }
         }
 
         static bool IsLookback(int flags, int kind)
@@ -262,65 +336,73 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Which of <paramref name="partCount"/> threads counts <paramref name="word"/>. A multiplicative hash spreads the words evenly,
-        /// and every word belongs to exactly one thread, so the threads' counts never overlap.
-        /// </summary>
-        static int PartOf(uint word, int partCount)
-        {
-            return (int)(((ulong)(word * 2654435761u) * (ulong)partCount) >> 32);
-        }
-
-        /// <summary>
         /// Counts each word's uses of kind <paramref name="kind"/> over all frames, and returns the keys of the
         /// <see cref="FrameVideoBoludin.TableLength"/> most used words, most used first, ties by smaller word. The tables read no further.
         /// </summary>
         /// <remarks>
-        /// Each thread counts its own share of the words, picked by <see cref="PartOf"/>, over every frame, and keeps its most used ones.
-        /// The most used of all are among those, so the result is the same for any thread count.
+        /// Each batch goes in two steps. First the frames split across the threads: each reads its frames' words and groups every use by the thread
+        /// that counts that word, picked by <see cref="FrameVideoBoludinKernels.PartOf"/>. Then each thread counts the uses of its own part of every frame.
+        /// Every word is counted by exactly one thread, so no counts merge. Each thread then keeps its most used words, and the most used of all
+        /// are among those, so the result is the same for any thread count.
         /// </remarks>
         /// <param name="readsMapLengths">True to fill <paramref name="mapLengths"/> with each frame's block map length first.</param>
-        static long[] CountWords(FrameVideoBoludinFrames frames, int[] mapLengths, bool readsMapLengths, int blockCount, int kind, int blockSize, int threadCount)
+        static unsafe long[] CountWords(FrameVideoBoludinFrames frames, int[] mapLengths, bool readsMapLengths, int blockCount, int kind, int blockSize, int threadCount,
+            FrameVideoBoludinKernels kernels)
         {
-            Dictionary<uint, int>[] uses = new Dictionary<uint, int>[threadCount];
+            WordCounts[] uses = new WordCounts[threadCount];
             for (int part = 0; part < threadCount; part++)
             {
-                uses[part] = new Dictionary<uint, int>();
+                uses[part] = new WordCounts(kernels);
             }
 
+            // Per frame of a batch: its uses grouped by part, and where each part's start.
+            uint[][] frameUses = new uint[0][];
+            int[][] partStarts = new int[0][];
             ParallelOptions options = new ParallelOptions { MaxDegreeOfParallelism = threadCount };
+
             frames.ForEachBatch(threadCount, (first, batch) =>
             {
-                if (readsMapLengths)
+                if (frameUses.Length < batch.Count)
                 {
-                    for (int i = 0; i < batch.Count; i++)
+                    int grown = frameUses.Length;
+                    Array.Resize(ref frameUses, batch.Count);
+                    Array.Resize(ref partStarts, batch.Count);
+                    for (int i = grown; i < batch.Count; i++)
                     {
-                        mapLengths[first + i] = FrameVideoBlockMap.Read(batch[i], frames.FrameSize(first + i), blockCount, null);
+                        frameUses[i] = new uint[0];
+                        partStarts[i] = new int[threadCount + 1];
                     }
                 }
 
+                Parallel.For(0, batch.Count, options, () => new int[threadCount], (i, _, cursors) =>
+                {
+                    int frameSize = frames.FrameSize(first + i);
+                    if (readsMapLengths)
+                        mapLengths[first + i] = FrameVideoBlockMap.Read(batch[i], frameSize, blockCount, null);
+
+                    int start = mapLengths[first + i] + 4 * kind;
+                    int wordCount = Math.Max(0, (frameSize - start + blockSize - 1) / blockSize);
+                    if (frameUses[i].Length < wordCount)
+                        frameUses[i] = new uint[wordCount];
+
+                    fixed (byte* frame = batch[i])
+                    fixed (uint* frameUse = frameUses[i])
+                    fixed (int* starts = partStarts[i])
+                    fixed (int* scratch = cursors)
+                    {
+                        kernels.splitUses(frame, start, frameSize, blockSize, threadCount, frameUse, starts, scratch);
+                    }
+
+                    return cursors;
+                }, _ => { });
+
                 Parallel.For(0, threadCount, options, part =>
                 {
-                    Dictionary<uint, int> partUses = uses[part];
-
+                    WordCounts counts = uses[part];
                     for (int i = 0; i < batch.Count; i++)
                     {
-                        byte[] frame = batch[i];
-                        int frameSize = frames.FrameSize(first + i);
-                        uint previous = 0;
-
-                        for (int offset = mapLengths[first + i] + 4 * kind; offset < frameSize; offset += blockSize)
-                        {
-                            uint word = BitConverter.ToUInt32(frame, offset);
-
-                            // A use is a word that differs from the word before it, because code 0 covers a repeat.
-                            if (word != previous && PartOf(word, threadCount) == part)
-                            {
-                                partUses.TryGetValue(word, out int count);
-                                partUses[word] = count + 1;
-                            }
-
-                            previous = word;
-                        }
+                        int partStart = partStarts[i][part];
+                        counts.Add(frameUses[i], partStart, partStarts[i][part + 1] - partStart);
                     }
                 });
             });
@@ -328,26 +410,20 @@ namespace Brian.FrameVideo
             long[][] partOrders = new long[threadCount][];
             Parallel.For(0, threadCount, options, part =>
             {
-                long[] keys = new long[uses[part].Count];
-                int next = 0;
-                foreach (KeyValuePair<uint, int> use in uses[part])
-                {
-                    keys[next++] = KeyOf(use.Key, use.Value);
-                }
-
+                long[] keys = uses[part].Keys();
                 uses[part] = null;
                 Array.Sort(keys);
                 partOrders[part] = keys;
             });
 
             // Each thread's keys are sorted, so the most used of all come from merging their fronts.
-            int wordCount = 0;
+            int wordTotal = 0;
             foreach (long[] keys in partOrders)
             {
-                wordCount += keys.Length;
+                wordTotal += keys.Length;
             }
 
-            long[] best = new long[Math.Min(wordCount, FrameVideoBoludin.TableLength)];
+            long[] best = new long[Math.Min(wordTotal, FrameVideoBoludin.TableLength)];
             int[] fronts = new int[threadCount];
             for (int i = 0; i < best.Length; i++)
             {
@@ -364,6 +440,75 @@ namespace Brian.FrameVideo
             }
 
             return best;
+        }
+
+        /// <summary>
+        /// Use counts by word, in an open-addressed table: no entry objects, and its loops run as kernels, Burst-compiled in the bake.
+        /// A count of 0 marks an empty slot, since every word in the table is used at least once.
+        /// </summary>
+        sealed unsafe class WordCounts
+        {
+            readonly FrameVideoBoludinKernels kernels;
+            uint[] words = new uint[1 << 12];
+            int[] counts = new int[1 << 12];
+            int used;
+
+            public WordCounts(FrameVideoBoludinKernels kernels)
+            {
+                this.kernels = kernels;
+            }
+
+            /// <summary>Adds one use of each of <paramref name="count"/> words of <paramref name="source"/> from <paramref name="offset"/>, growing as it fills.</summary>
+            public void Add(uint[] source, int offset, int count)
+            {
+                while (count > 0)
+                {
+                    int added;
+                    int filled = used;
+                    fixed (uint* from = source)
+                    fixed (uint* tableWords = words)
+                    fixed (int* tableCounts = counts)
+                    {
+                        added = kernels.addWords(from + offset, count, tableWords, tableCounts, words.Length, &filled);
+                    }
+
+                    used = filled;
+                    offset += added;
+                    count -= added;
+                    if (count > 0)
+                        Grow();
+                }
+            }
+
+            /// <summary>Every word's sort key, as <see cref="KeyOf"/> makes it, in no particular order.</summary>
+            public long[] Keys()
+            {
+                long[] keys = new long[used];
+                int next = 0;
+                for (int slot = 0; slot < words.Length; slot++)
+                {
+                    if (counts[slot] > 0)
+                        keys[next++] = KeyOf(words[slot], counts[slot]);
+                }
+
+                return keys;
+            }
+
+            void Grow()
+            {
+                uint[] newWords = new uint[words.Length * 2];
+                int[] newCounts = new int[words.Length * 2];
+                fixed (uint* oldWordsPtr = words)
+                fixed (int* oldCountsPtr = counts)
+                fixed (uint* newWordsPtr = newWords)
+                fixed (int* newCountsPtr = newCounts)
+                {
+                    kernels.rehash(oldWordsPtr, oldCountsPtr, words.Length, newWordsPtr, newCountsPtr, newWords.Length);
+                }
+
+                words = newWords;
+                counts = newCounts;
+            }
         }
 
         static long CountDataBytes(FrameVideoBoludinFrames frames, int[] mapLengths, int kind, int blockSize, Dictionary<uint, int> tablePositions, bool isLookback, int threadCount)

@@ -173,7 +173,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Packs a prepared frame with the writer's packer, when it has one. Touches only <paramref name="frame"/> and the packer,
-        /// so frames may pack on several threads at once when the packer allows it, as K4os's LZ4 encoder does.
+        /// so frames may pack on several threads at once when the packer allows it, as the bake's LZ4 encoder does.
         /// </summary>
         public void PackFrame(FrameVideoPendingFrame frame)
         {
