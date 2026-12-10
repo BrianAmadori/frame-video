@@ -6,19 +6,24 @@
         "Brian.FrameVideo.Core",
         "UnityEngine.UI",
         "Unity.Timeline",
-        "Unity.Timeline.Editor"
+        "Unity.Timeline.Editor",
+        "Unity.Burst"
     ],
     "includePlatforms": [
         "Editor"
     ],
     "excludePlatforms": [],
-    "allowUnsafeCode": false,
+    "allowUnsafeCode": true,
     "overrideReferences": true,
-    "precompiledReferences": [
-        "K4os.Compression.LZ4.dll"
-    ],
+    "precompiledReferences": [],
     "autoReferenced": true,
     "defineConstraints": [],
-    "versionDefines": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.burst",
+            "expression": "1.6.0",
+            "define": "FRAME_VIDEO_BURST"
+        }
+    ],
     "noEngineReferences": false
 }

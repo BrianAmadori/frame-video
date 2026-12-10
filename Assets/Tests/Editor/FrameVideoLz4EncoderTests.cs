@@ -10,7 +10,8 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Packs frames with the K4os encoder the bake uses, and unpacks them with the package's own decoder, managed and through Burst.
+    /// Packs frames with the encoder the bake uses, the port of LZ4 1.9.4's high-compression encoder, and checks it against K4os.Compression.LZ4,
+    /// which packed the bake's frames before and stays here as the reference. Unpacks them with the package's own decoder, managed and through Burst.
     /// </summary>
     public class FrameVideoLz4EncoderTests
     {
@@ -29,7 +30,7 @@ namespace Brian.FrameVideo.Tests
             {
                 byte[] packed = new byte[FrameVideoLz4Encoder.MaximumPackedSize(frame.Length)];
                 int packedSize = FrameVideoLz4Encoder.Pack(frame, frame.Length, packed, packed.Length);
-                Assert.Greater(packedSize, 0, "K4os didn't pack the frame.");
+                Assert.Greater(packedSize, 0, "The encoder didn't pack the frame.");
 
                 byte[] exact = new byte[frame.Length];
                 Assert.AreEqual(frame.Length, FrameVideoLz4Decoder.Decode(packed, packedSize, exact, exact.Length), "copying exactly");
@@ -38,6 +39,33 @@ namespace Brian.FrameVideo.Tests
                 byte[] fast = new byte[frame.Length + FrameVideoLz4Decoder.Slack];
                 Assert.AreEqual(frame.Length, FrameVideoLz4Decoder.Decode(packed, packedSize, fast, frame.Length, fast.Length), "with slack");
                 CollectionAssert.AreEqual(frame, fast.Take(frame.Length).ToArray(), "with slack");
+            }
+        }
+
+        [Test]
+        public void Pack_GivesTheBytesK4osGives()
+        {
+            // The streams baked before were packed by K4os at level 9 HC. The port writes the same bytes, at one byte less than the frame
+            // (as the stream writer asks) and with room for any block.
+            foreach (byte[] frame in RandomFrames(50, 9012))
+            {
+                foreach (int capacity in new[] { frame.Length - 1, FrameVideoLz4Encoder.MaximumPackedSize(frame.Length) })
+                {
+                    byte[] port = new byte[capacity];
+                    byte[] k4os = new byte[capacity];
+
+                    int portSize = FrameVideoLz4Encoder.Pack(frame, frame.Length, port, capacity);
+                    int k4osSize = K4os.Compression.LZ4.LZ4Codec.Encode(frame, 0, frame.Length, k4os, 0, capacity, K4os.Compression.LZ4.LZ4Level.L09_HC);
+
+                    if (k4osSize <= 0)
+                    {
+                        Assert.AreEqual(0, portSize, $"K4os didn't fit a {frame.Length}-byte frame in {capacity} bytes");
+                        continue;
+                    }
+
+                    Assert.AreEqual(k4osSize, portSize, $"a {frame.Length}-byte frame in {capacity} bytes");
+                    CollectionAssert.AreEqual(k4os.Take(k4osSize), port.Take(portSize), $"a {frame.Length}-byte frame in {capacity} bytes");
+                }
             }
         }
 
@@ -87,6 +115,42 @@ namespace Brian.FrameVideo.Tests
 
                 Assert.IsTrue(result.unpackedTheFrame, "The frame unpacked to different bytes on the worker thread.");
                 Assert.AreEqual(1, result.isBurst, "The decoder ran as managed code on the worker thread with Burst on.");
+            }
+            finally
+            {
+                Unity.Burst.BurstCompiler.Options.EnableBurstCompilation = wasEnabled;
+            }
+        }
+
+        [Test]
+        public void Pack_OnAWorkerThread_RunsAsBurstCompiledCode()
+        {
+            bool wasEnabled = Unity.Burst.BurstCompiler.Options.EnableBurstCompilation;
+            Unity.Burst.BurstCompiler.Options.EnableBurstCompilation = true;
+
+            try
+            {
+                int isBurst = 0;
+                Thread thread = new Thread(() =>
+                {
+                    // Burst may still be compiling at first, so it tries for up to 10 s.
+                    for (int i = 0; i < 100; i++)
+                    {
+                        FrameVideoLz4HcBurst.IsBurst(ref isBurst);
+                        if (isBurst == 1)
+                            break;
+
+                        Thread.Sleep(100);
+                    }
+                })
+                {
+                    Name = "LZ4 pack test",
+                    IsBackground = true,
+                };
+
+                thread.Start();
+                Assert.IsTrue(thread.Join(60000), "The worker thread didn't finish in 60 s.");
+                Assert.AreEqual(1, isBurst, "The encoder ran as managed code on the worker thread with Burst on.");
             }
             finally
             {
