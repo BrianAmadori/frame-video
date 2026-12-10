@@ -35,6 +35,9 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
+        [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
+        public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
+
         [Header("Bake result")]
         [Tooltip("The frame width in pixels, padded to a multiple of 4.")]
         public int width;
@@ -56,6 +59,9 @@ namespace Brian.FrameVideo
 
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
+
+        [Tooltip("The lossless pass the bake kept and the stream's size as a share of the unpacked frames, with the pass it was compared against.")]
+        public string losslessPassResult;
 
         [Tooltip("The GUID of the image folder the video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;

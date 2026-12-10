@@ -319,6 +319,19 @@ namespace Brian.FrameVideo.Tests
             return assetPath;
         }
 
+        [Test]
+        public void Import_NewVideo_LosslessPassDefaultsToAuto()
+        {
+            // Auto keeps the smaller of Boludin and LZ4 for this opaque BC1 video, and the bake result says which it kept.
+            FrameVideo video = ImportFrameVideo("White16x16", 16, 16);
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(video));
+
+            Assert.AreEqual(FrameVideoLosslessPass.Auto, importer.losslessPass);
+            Assert.AreEqual((int)FrameVideoLosslessPass.Auto, new SerializedObject(importer).FindProperty(nameof(FrameVideoImporter.losslessPass)).enumValueIndex);
+            Assert.AreEqual(FrameVideoLosslessPass.Auto, video.losslessPass);
+            StringAssert.IsMatch(@"^(Boludin|LZ4), \d+\.\d% \((Boludin|LZ4): \d+\.\d%\)$", video.losslessPassResult);
+        }
+
         FrameVideo ImportFrameVideo(string name, int width, int height)
         {
             string assetPath = WriteVideo(name, width, height, true);

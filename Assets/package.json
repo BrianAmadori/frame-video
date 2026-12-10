@@ -1,6 +1,6 @@
 {
   "name": "com.brian.framevideo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "Frame Video",
   "description": "Plays videos baked into GPU-compressed frames, so any frame shows at once from Timeline, an Animator or code. Early development: not usable yet.",
   "unity": "2021.3",

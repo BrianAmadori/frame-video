@@ -109,7 +109,7 @@ namespace Brian.FrameVideo.Tests
         {
             string folder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Directory.CreateDirectory(folder);
-            FrameVideo video = TestFrameVideos.BakeFlatColors(folder, "Flat", 3);
+            FrameVideo video = TestFrameVideos.BakeFlatColors(folder, "Flat", 3, losslessPass: FrameVideoLosslessPass.Lz4);
 
             try
             {

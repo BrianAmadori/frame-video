@@ -115,7 +115,7 @@ namespace Brian.FrameVideo.Tests
                 Assert.Less(worstLargeFrameMicros, 1000.0, "A 960x540 or larger frame took 1 ms or more on average to unpack through Burst.");
         }
 
-        struct Timing
+        internal struct Timing
         {
             public double averageMicros;
 
@@ -123,8 +123,11 @@ namespace Brian.FrameVideo.Tests
             public double slowestFrameMicros;
         }
 
-        /// <summary>Reads every frame of a stream file as stored and unpacked, and checks they match.</summary>
-        static void ReadFrames(string streamPath, out FrameVideoStreamHeader header, out List<byte[]> frames, out List<byte[]> packed)
+        /// <summary>
+        /// Reads every frame of a stream file as stored and unpacked. A stream that isn't LZ4, as a Boludin bake is, gets its frames packed with LZ4 here,
+        /// and its header says LZ4, so every LZ4 timing reads LZ4 frames.
+        /// </summary>
+        internal static void ReadFrames(string streamPath, out FrameVideoStreamHeader header, out List<byte[]> frames, out List<byte[]> packed)
         {
             frames = new List<byte[]>();
             packed = new List<byte[]>();
@@ -132,7 +135,7 @@ namespace Brian.FrameVideo.Tests
             using (FileStream stream = File.OpenRead(streamPath))
             {
                 header = FrameVideoStreamFormat.ReadHeader(stream);
-                byte[] buffer = new byte[header.largestPackedFrameSize];
+                byte[] buffer = new byte[header.packedBufferSize];
                 byte[] frameData = new byte[header.largestFrameSize + FrameVideoLz4Decoder.Slack];
 
                 for (int i = 0; i < header.frameCount; i++)
@@ -143,10 +146,23 @@ namespace Brian.FrameVideo.Tests
                     frames.Add(frameData.Take(size).ToArray());
                 }
             }
+
+            if (header.compression == FrameVideoStreamFormat.CompressionLz4)
+                return;
+
+            for (int i = 0; i < frames.Count; i++)
+            {
+                byte[] lz4 = new byte[FrameVideoLz4Encoder.MaximumPackedSize(frames[i].Length)];
+                int size = FrameVideoLz4Encoder.Pack(frames[i], frames[i].Length, lz4, frames[i].Length - 1);
+                packed[i] = size > 0 ? lz4.Take(size).ToArray() : frames[i];
+            }
+
+            header.compression = FrameVideoStreamFormat.CompressionLz4;
+            header.boludinTables = null;
         }
 
         /// <summary>Times <paramref name="unpackFrame"/> over every frame on a new thread, the first pass thrown away as a warm-up.</summary>
-        static Timing Time(int frameCount, Action<int> unpackFrame)
+        internal static Timing Time(int frameCount, Action<int> unpackFrame)
         {
             Timing timing = new Timing();
             Exception failure = null;
@@ -233,7 +249,7 @@ namespace Brian.FrameVideo.Tests
                 throw new InvalidDataException($"Native LZ4 unpacked frame {frame} to {written} bytes instead of {frameSize}.");
         }
 
-        static unsafe void UnpackSnappy(byte[] packed, byte[] output, int frameSize)
+        internal static unsafe void UnpackSnappy(byte[] packed, byte[] output, int frameSize)
         {
             int written;
             fixed (byte* from = packed)
@@ -248,7 +264,7 @@ namespace Brian.FrameVideo.Tests
                 throw new InvalidDataException($"Snappy unpacked a frame to {written} bytes instead of {frameSize}.");
         }
 
-        static void AssertStartsWith(byte[] expected, byte[] actual, string what)
+        internal static void AssertStartsWith(byte[] expected, byte[] actual, string what)
         {
             for (int i = 0; i < expected.Length; i++)
             {

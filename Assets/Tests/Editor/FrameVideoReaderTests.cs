@@ -104,7 +104,7 @@ namespace Brian.FrameVideo.Tests
         public void Take_PackedVideoPlayingSteadily_WaitsOnlyForTheFirstFrame()
         {
             // Unpacking happens on the worker thread with the read, so after the first frame each frame was read ahead, as for unpacked frames.
-            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Packed", 10);
+            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Packed", 10, losslessPass: FrameVideoLosslessPass.Lz4);
 
             try
             {
@@ -129,7 +129,7 @@ namespace Brian.FrameVideo.Tests
         public void Take_DamagedPackedFrame_FailsThatFrameOnly()
         {
             // Frame 2's packed bytes become FF: a token asking for 15 literals plus 255-byte extras that run off the frame's end.
-            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Damaged", 4);
+            FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Damaged", 4, losslessPass: FrameVideoLosslessPass.Lz4);
 
             try
             {

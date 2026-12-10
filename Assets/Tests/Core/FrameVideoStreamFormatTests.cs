@@ -190,12 +190,12 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void ReadHeader_Version3File_ThrowsAndSaysToReimport()
+        public void ReadHeader_NewerVersionFile_ThrowsAndSaysToReimport()
         {
-            using (MemoryStream stream = new MemoryStream(Version1File(3)))
+            using (MemoryStream stream = new MemoryStream(Version1File(4)))
             {
                 InvalidDataException exception = Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
-                StringAssert.Contains("version 3", exception.Message);
+                StringAssert.Contains("version 4", exception.Message);
                 StringAssert.Contains("Reimport the video file", exception.Message);
             }
         }
