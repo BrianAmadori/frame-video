@@ -18,6 +18,12 @@ namespace Brian.FrameVideo
         const string QualityPreferenceKey = "Brian.FrameVideo.EncodeQuality";
         const string TempFolder = "Library/FrameVideoEncode";
 
+        /// <summary>
+        /// The longest ffmpeg command line an encode passes, safely under the 32,767 characters Windows allows.
+        /// The list of repeated images to leave out is what makes it long: about 12 characters per image.
+        /// </summary>
+        const int MaxArgumentsLength = 30000;
+
         /// <summary>The H.264 CRF an encode uses unless Preferences > Frame Video sets another: visually lossless for most effects.</summary>
         public const int DefaultQuality = 12;
 
@@ -233,6 +239,8 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Encodes <paramref name="images"/>, in their order, into the video file at <paramref name="videoFile"/>, replacing it only once
         /// the encode succeeds. Returns false when the encode is canceled or fails, and logs why it failed.
+        /// An image whose file repeats the image before it is left out, and the decode at <paramref name="frameRate"/> shows the frame before
+        /// again in its place: an exact copy, which the bake then stores once. The encoder would change a repeat it encoded.
         /// </summary>
         public static bool Encode(string ffmpegPath, IReadOnlyList<string> images, float frameRate, int quality, bool hasAlpha, string videoFile)
         {
@@ -260,14 +268,27 @@ namespace Brian.FrameVideo
                 ReadImageSize(images[0], out int width, out int height);
                 // ffmpeg reads every % in the pattern as part of the number format, so a % in the project's path is doubled.
                 string pattern = Path.Combine(tempFolder.Replace("%", "%%"), "%06d" + extension);
-                string arguments = FfmpegArguments.EncodeImages(pattern, width, height, FfmpegArguments.FormatFrameRate(frameRate), quality, hasAlpha, tempVideo, FfmpegArguments.HostRules);
+                string encodeFrameRate = FfmpegArguments.FormatFrameRate(frameRate);
+                List<int> repeatedImages = FindRepeatedImages(images);
+                string arguments = FfmpegArguments.EncodeImages(pattern, width, height, encodeFrameRate, quality, hasAlpha, repeatedImages, tempVideo, FfmpegArguments.HostRules);
+
+                if (arguments.Length > MaxArgumentsLength)
+                {
+                    Debug.LogWarning($"Encoding {Path.GetFileName(videoFile)}: its {repeatedImages.Count} repeated images make the ffmpeg command too long to leave them out, "
+                                     + "so they are encoded like the other images, and their frames won't be stored once.");
+                    repeatedImages.Clear();
+                    arguments = FfmpegArguments.EncodeImages(pattern, width, height, encodeFrameRate, quality, hasAlpha, repeatedImages, tempVideo, FfmpegArguments.HostRules);
+                }
+
+                // ffmpeg reports progress in encoded frames, which leave out the repeated images.
+                int encodedFrames = images.Count - repeatedImages.Count;
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments))
                 {
                     bool IsCanceled(int framesDone)
                     {
-                        string info = $"{Path.GetFileName(videoFile)}: frame {framesDone} of {images.Count}";
-                        return EditorUtility.DisplayCancelableProgressBar(ProgressTitle, info, 0.1f + 0.9f * framesDone / images.Count);
+                        string info = $"{Path.GetFileName(videoFile)}: frame {framesDone} of {encodedFrames}";
+                        return EditorUtility.DisplayCancelableProgressBar(ProgressTitle, info, 0.1f + 0.9f * framesDone / encodedFrames);
                     }
 
                     if (!ffmpeg.ReadProgressToEnd(IsCanceled))
@@ -287,6 +308,56 @@ namespace Brian.FrameVideo
                 EditorUtility.ClearProgressBar();
                 FrameVideoFileRetry.DeleteLeftover(tempFolder);
             }
+        }
+
+        /// <summary>
+        /// Returns the index of each of <paramref name="images"/> whose file holds the same bytes as the image before it, in rising order.
+        /// The last image is never listed, so a video that leaves the listed images out keeps its length.
+        /// A repeat saved with other bytes for the same pixels isn't found, and is encoded like any other image.
+        /// Only an image whose file length matches the image before it is read, so a folder without repeats costs one length lookup per image.
+        /// </summary>
+        internal static List<int> FindRepeatedImages(IReadOnlyList<string> images)
+        {
+            List<int> repeated = new List<int>();
+            long previousLength = new FileInfo(images[0]).Length;
+
+            // The previous image's bytes, or null while it hasn't been read.
+            byte[] previous = null;
+
+            for (int i = 1; i < images.Count - 1; i++)
+            {
+                long length = new FileInfo(images[i]).Length;
+                byte[] current = null;
+
+                if (length == previousLength)
+                {
+                    if (previous == null)
+                        previous = File.ReadAllBytes(images[i - 1]);
+
+                    current = File.ReadAllBytes(images[i]);
+                    if (AreSameBytes(current, previous))
+                        repeated.Add(i);
+                }
+
+                previous = current;
+                previousLength = length;
+            }
+
+            return repeated;
+        }
+
+        static bool AreSameBytes(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length)
+                return false;
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                    return false;
+            }
+
+            return true;
         }
 
         /// <summary>

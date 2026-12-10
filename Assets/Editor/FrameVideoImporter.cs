@@ -19,7 +19,7 @@ namespace Brian.FrameVideo
         /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
         /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
         /// </summary>
-        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 2;
+        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 3;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
         const string VideoIdentifier = "video";
@@ -28,7 +28,7 @@ namespace Brian.FrameVideo
         [Min(4)]
         public int maxSize = 2048;
 
-        [Tooltip("The frames per second the baked frames play at. 0 keeps the video's own frame rate.")]
+        [Tooltip("The frames per second the baked frames play at. 0 keeps the video's own frame rate, or the images' rate for a video encoded from images.")]
         [Min(0)]
         public float frameRate;
 

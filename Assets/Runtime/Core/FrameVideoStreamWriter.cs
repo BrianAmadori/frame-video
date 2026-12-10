@@ -23,6 +23,8 @@ namespace Brian.FrameVideo
     /// Given a <see cref="FrameVideoFramePacker"/>, the writer packs each frame with it, and stores a frame unpacked when packing doesn't make it smaller.
     /// To pack frames on several threads, split each write into <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/>:
     /// prepare and commit the frames in order on one thread, and pack them anywhere in between. The file is the same byte for byte.
+    /// A frame that would store the same bytes as the frame just before it, as a held drawing does, stores nothing:
+    /// its frame table entry points at the earlier frame's bytes.
     /// The writer leaves every stream open.
     /// </remarks>
     public sealed class FrameVideoStreamWriter
@@ -40,6 +42,12 @@ namespace Brian.FrameVideo
 
         /// <summary>Holds the frame <see cref="WriteFrame(List{int}, byte[], int)"/> writes, before and after it is packed.</summary>
         readonly FrameVideoPendingFrame ownFrame = new FrameVideoPendingFrame();
+
+        /// <summary>Holds the bytes the last frame stored in the file, packed or not, to find a frame that repeats it.</summary>
+        byte[] previousStored = new byte[0];
+
+        int previousStoredSize = -1;
+        int previousFrameSize = -1;
 
         /// <summary>
         /// Starts a stream file of <see cref="FrameVideoStreamHeader.frameCount"/> frames on <paramref name="stream"/>.
@@ -104,6 +112,9 @@ namespace Brian.FrameVideo
         /// <summary>The number of frames written so far.</summary>
         public int framesWritten => frameOffsets.Count;
 
+        /// <summary>The number of frames written so far that repeated the frame before them, and share its bytes in the file.</summary>
+        public int heldFramesWritten { get; private set; }
+
         /// <summary>
         /// Writes the next frame: its block map, then its stored blocks.
         /// </summary>
@@ -121,6 +132,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Writes the next frame: its block map, then its stored blocks, packed when the writer has a packer and packing makes the frame smaller.
+        /// A frame that would store the same bytes as the frame just before it shares that frame's bytes and writes none.
         /// The same as <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/> in turn.
         /// </summary>
         /// <param name="blockRuns">The frame's block map as run lengths, as <see cref="FrameVideoBlockMap.GetRuns"/> makes them: empty first.</param>
@@ -202,16 +214,33 @@ namespace Brian.FrameVideo
             int size = frame.size;
             int packedSize = frame.packedSize;
             bool isPacked = packedSize > 0 && packedSize < size;
-            long frameStart = frameData.Position;
+            byte[] stored = isPacked ? frame.packed : frame.bytes.GetBuffer();
+            int storedSize = isPacked ? packedSize : size;
 
-            if (isPacked)
-                frameData.Write(frame.packed, 0, packedSize);
-            else
-                frameData.Write(frame.bytes.GetBuffer(), 0, size);
+            // The frame sizes must match too, so a frame stored unpacked never shares the bytes of a packed frame that look the same.
+            bool isHeld = size == previousFrameSize && storedSize == previousStoredSize && BytesEqual(previousStored, stored, storedSize);
+            if (isHeld)
+            {
+                frameOffsets.Add(frameOffsets[framesWritten - 1]);
+                packedFrameSizes.Add(storedSize);
+                frameSizes.Add(size);
+                heldFramesWritten++;
+                return;
+            }
+
+            long frameStart = frameData.Position;
+            frameData.Write(stored, 0, storedSize);
 
             frameOffsets.Add(frameStart - frameDataBase);
-            packedFrameSizes.Add(isPacked ? packedSize : size);
+            packedFrameSizes.Add(storedSize);
             frameSizes.Add(size);
+
+            if (previousStored.Length < storedSize)
+                previousStored = new byte[Math.Max(storedSize, previousStored.Length * 2)];
+
+            Buffer.BlockCopy(stored, 0, previousStored, 0, storedSize);
+            previousStoredSize = storedSize;
+            previousFrameSize = size;
         }
 
         /// <summary>
@@ -250,6 +279,17 @@ namespace Brian.FrameVideo
             frameData.Position = 0;
             frameData.CopyTo(stream);
             stream.Flush();
+        }
+
+        static bool BytesEqual(byte[] a, byte[] b, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (a[i] != b[i])
+                    return false;
+            }
+
+            return true;
         }
 
         static int CompressionOf(FrameVideoFramePacker packer)

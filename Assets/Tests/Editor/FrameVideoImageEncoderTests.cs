@@ -284,6 +284,81 @@ namespace Brian.FrameVideo.Tests
             Assert.IsNotNull(review.VideoFrameAt(0));
         }
 
+        [Test]
+        public void FindRepeatedImages_RepeatsAndALastRepeat_ListsAllButTheLast()
+        {
+            // a, a, b, b, b: images 1 and 3 repeat the image before. Image 4 repeats too, but the last image always stays.
+            string a = WriteImage(Path.Combine(folder, "a.png"), 8, 8, (x, y) => Gray(64));
+            string b = WriteImage(Path.Combine(folder, "b.png"), 8, 8, (x, y) => Gray(128));
+            List<string> images = new List<string>();
+            string[] sources = { a, a, b, b, b };
+
+            for (int i = 0; i < sources.Length; i++)
+            {
+                string image = Path.Combine(folder, $"f{i}.png");
+                File.Copy(sources[i], image);
+                images.Add(image);
+            }
+
+            CollectionAssert.AreEqual(new[] { 1, 3 }, FrameVideoImageEncoder.FindRepeatedImages(images));
+        }
+
+        [Test]
+        public void FindRepeatedImages_SameLengthOtherBytes_IsNoRepeat_AndARepeatAfterALengthChangeIsFound()
+        {
+            // Image 1 has image 0's length but other bytes, so it is no repeat. Image 2 repeats image 1.
+            // Image 3's length differs, so neither it nor image 2 is compared; image 4 repeats image 3, which is read only then.
+            string[] contents = { "abc", "abd", "abd", "abcd", "abcd", "z" };
+            List<string> images = new List<string>();
+
+            for (int i = 0; i < contents.Length; i++)
+            {
+                string image = Path.Combine(folder, $"g{i}.png");
+                File.WriteAllText(image, contents[i]);
+                images.Add(image);
+            }
+
+            CollectionAssert.AreEqual(new[] { 2, 4 }, FrameVideoImageEncoder.FindRepeatedImages(images));
+        }
+
+        [Test]
+        public void EncodeAndBake_RepeatedImages_BakesEveryFrameAndStoresTheRepeatOnce([Values(false, true)] bool hasAlpha)
+        {
+            // Image 1 repeats image 0, so the encode leaves it out. The video then averages 3 frames over 4/30 s, 22.5 fps,
+            // so a bake at 30 fps shows the bake took the images' rate. The decode shows frame 0 again in frame 1's place, an exact copy.
+            byte alpha = hasAlpha ? (byte)128 : (byte)255;
+            Color32[] colors =
+            {
+                new Color32(64, 64, 64, alpha),
+                new Color32(64, 64, 64, alpha),
+                new Color32(128, 128, 128, alpha),
+                new Color32(192, 192, 192, alpha),
+            };
+
+            string imageFolder = AssetFolder + "/Held";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "h0", "h1", "h2", "h3" }, colors, 64, 48);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+
+            Assert.IsNotNull(video);
+            Assert.IsTrue(video.isBaked);
+            Assert.AreEqual(hasAlpha ? TextureFormat.BC7 : TextureFormat.DXT1, video.textureFormat);
+            Assert.AreEqual(4, video.frameCount);
+            Assert.AreEqual(30f, video.framesPerSecond);
+
+            using (FileStream stream = new FileStream(video.streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                long[] offsets = FrameVideoStreamFormat.ReadHeader(stream).frameOffsets;
+
+                Assert.AreEqual(offsets[0], offsets[1], "frame 1 shares frame 0's bytes");
+                Assert.AreNotEqual(offsets[0], offsets[2]);
+                Assert.AreNotEqual(offsets[2], offsets[3]);
+                Assert.AreNotEqual(offsets[0], offsets[3]);
+            }
+        }
+
         static Color32 Gray(byte value)
         {
             return new Color32(value, value, value, 255);

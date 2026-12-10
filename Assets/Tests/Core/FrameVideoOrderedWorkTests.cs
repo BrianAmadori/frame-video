@@ -89,7 +89,8 @@ namespace Brian.FrameVideo.Tests
         public void PackOnThreads_WritesTheSameFileAsWritingFrameByFrame(int threadCount)
         {
             // 7 BC1 frames of 16x8 (8 blocks), frame 4 the same as frame 3. The packer stands in for LZ4: it fits a frame of even size into size - 1 bytes,
-            // and fails an odd one, which is then stored unpacked. Packed with the ordered work, the file is the one WriteFrame writes, byte for byte.
+            // and fails an odd one, which is then stored unpacked. Packed with the ordered work, the file is the one WriteFrame writes, byte for byte,
+            // and frame 4, a held frame, shares frame 3's bytes on threads too.
             List<bool[]> flags = Frames(out List<byte[]> blocks);
 
             byte[] oneByOne = WriteStream(flags, blocks, 0);
@@ -109,11 +110,18 @@ namespace Brian.FrameVideo.Tests
                     int size = header.frameSizes[i];
                     int expectedPacked = size % 2 == 0 ? size - 1 : size;
                     Assert.AreEqual(expectedPacked, header.packedFrameSizes[i], $"frame {i}");
+                    if (i == 4)
+                    {
+                        Assert.AreEqual(header.frameOffsets[3], header.frameOffsets[i], "frame 4 is held, so it shares frame 3's bytes");
+                        continue;
+                    }
+
                     Assert.AreEqual(offset, header.frameOffsets[i], $"frame {i}");
                     offset += expectedPacked;
                 }
 
                 Assert.AreEqual(header.frameSizes[3], header.frameSizes[4]);
+                Assert.AreEqual(header.frameDataStart + offset, onThreads.Length, "the file holds frame 3's bytes once");
             }
         }
 
