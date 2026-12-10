@@ -20,5 +20,17 @@
     "name": "Brian Amadori",
     "url": "https://github.com/BrianAmadori"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "samples": [
+    {
+      "displayName": "URP Motion Shaders",
+      "description": "Unlit and Lit Shader Graphs for URP that show a video baked with Interpolate Motion. Lit shows the video as base color and as emission. Needs URP 12 and Shader Graph.",
+      "path": "Samples~/URP"
+    },
+    {
+      "displayName": "HDRP Motion Shaders",
+      "description": "Unlit and Lit Shader Graphs for HDRP that show a video baked with Interpolate Motion. Lit shows the video as base color and as emission. Needs HDRP 12 and Shader Graph.",
+      "path": "Samples~/HDRP"
+    }
+  ]
 }

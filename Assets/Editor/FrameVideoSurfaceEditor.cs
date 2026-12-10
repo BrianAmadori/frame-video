@@ -115,8 +115,19 @@ namespace Brian.FrameVideo
 
             FrameVideo video = surface.video;
             string rate = video.framesPerSecond.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-            EditorGUILayout.HelpBox($"{video.name} is baked with motion, but {material.shader.name} doesn't use it, so it plays stepped at {rate} fps. "
-                                    + "A material with the Frame Video/Unlit Motion shader blends between the stored frames.", MessageType.Info);
+            FrameVideoMotionMaterial.Pipeline pipeline = FrameVideoMotionMaterial.CurrentPipeline;
+            Shader motionShader = FrameVideoMotionMaterial.ShaderFor(pipeline);
+            string sampleName = FrameVideoMotionMaterial.SampleName(pipeline);
+            string offer = motionShader != null
+                ? $"A material with the {motionShader.name} shader blends between the stored frames."
+                : $"A material with the Unlit Motion graph of the package's {sampleName} sample blends between the stored frames, but the sample isn't imported.";
+            EditorGUILayout.HelpBox($"{video.name} is baked with motion, but {material.shader.name} doesn't use it, so it plays stepped at {rate} fps. {offer}", MessageType.Info);
+
+            if (motionShader == null && sampleName != null)
+            {
+                OfferSampleImport(sampleName);
+                return;
+            }
 
             if (GUILayout.Button("Create Motion Material"))
             {
@@ -125,28 +136,48 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>Offers to import the package sample with the motion graphs, or says where to get them when Package Manager doesn't list it.</summary>
+        static void OfferSampleImport(string sampleName)
+        {
+            UnityEditor.PackageManager.UI.Sample? sample = FrameVideoMotionMaterial.FindSample(sampleName);
+            if (sample == null)
+            {
+                EditorGUILayout.HelpBox($"Package Manager doesn't list the {sampleName} sample here. Copy the graphs from the package's Samples~ folder.", MessageType.Warning);
+                return;
+            }
+
+            if (GUILayout.Button($"Import {sampleName} Sample"))
+            {
+                sample.Value.Import(UnityEditor.PackageManager.UI.Sample.ImportOptions.HideImportWindow);
+                GUIUtility.ExitGUI();
+            }
+        }
+
         /// <summary>True when <paramref name="video"/> is baked with motion and <paramref name="material"/>'s shader has no motion field to show it with.</summary>
         internal static bool NeedsMotionMaterial(FrameVideo video, Material material)
         {
             bool hasMotion = video != null && video.isBaked && video.motionInterval > 0;
-            return hasMotion && material != null && !material.HasProperty("_FrameVideoMotion");
+            return hasMotion && material != null && !FrameVideoMotionMaterial.ShowsMotion(material.shader);
         }
 
         /// <summary>
-        /// Creates a material asset with the Frame Video/Unlit Motion shader beside the renderer's scene or prefab, or in Assets, and puts it in the
+        /// Creates a material asset with the motion shader of the project's pipeline beside the renderer's scene or prefab, or in Assets, and puts it in the
         /// surface's material slot, as one undo step. It copies the old material's color and the frame property's tiling and offset,
         /// and blends with alpha when the video has it. The old material asset isn't touched.
         /// </summary>
         internal static Material CreateMotionMaterial(FrameVideoSurface surface, Renderer renderer, Material oldMaterial)
         {
-            Shader shader = Shader.Find(FrameVideoMotionMaterial.ShaderName);
+            FrameVideoMotionMaterial.Pipeline pipeline = FrameVideoMotionMaterial.CurrentPipeline;
+            Shader shader = FrameVideoMotionMaterial.ShaderFor(pipeline);
             if (shader == null)
             {
-                Debug.LogError($"The {FrameVideoMotionMaterial.ShaderName} shader wasn't found, so no motion material was made.");
+                string sampleName = FrameVideoMotionMaterial.SampleName(pipeline);
+                string missing = sampleName != null ? $"Unlit Motion graph of the {sampleName} sample" : $"{FrameVideoMotionMaterial.ShaderName} shader";
+                Debug.LogError($"The {missing} wasn't found, so no motion material was made.");
                 return null;
             }
 
-            Material material = FrameVideoMotionMaterial.Make(shader, oldMaterial, surface.textureProperty, surface.video);
+            Material material = FrameVideoMotionMaterial.Make(shader, oldMaterial, surface.textureProperty, surface.video, pipeline);
             string path = AssetDatabase.GenerateUniqueAssetPath($"{FolderOf(renderer)}/{surface.video.name} Motion.mat");
             AssetDatabase.CreateAsset(material, path);
 
