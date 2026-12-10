@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using UnityEditor;
@@ -117,28 +118,60 @@ namespace Brian.FrameVideo
             if (shader.FindPropertyIndex("_FrameVideoMotion") >= 0)
                 return true;
 
-            string path = AssetDatabase.GetAssetPath(shader);
-            if (string.IsNullOrEmpty(path) || !path.EndsWith(".shadergraph", StringComparison.OrdinalIgnoreCase))
-                return false;
+            // The surface inspector asks on every repaint, so a graph's answer is kept until the project changes.
+            ForgetWhenTheProjectChanges();
+            if (graphShowsMotion.TryGetValue(shader, out bool shows))
+                return shows;
 
-            string subGraph = AssetDatabase.GUIDToAssetPath(SubGraphGuid);
-            string include = AssetDatabase.GUIDToAssetPath(ShaderGraphIncludeGuid);
-            return AssetDatabase.GetDependencies(path, true).Any(dependency => dependency == subGraph || dependency == include);
+            string path = AssetDatabase.GetAssetPath(shader);
+            shows = false;
+            if (!string.IsNullOrEmpty(path) && path.EndsWith(".shadergraph", StringComparison.OrdinalIgnoreCase))
+            {
+                string subGraph = AssetDatabase.GUIDToAssetPath(SubGraphGuid);
+                string include = AssetDatabase.GUIDToAssetPath(ShaderGraphIncludeGuid);
+                shows = AssetDatabase.GetDependencies(path, true).Any(dependency => dependency == subGraph || dependency == include);
+            }
+
+            graphShowsMotion[shader] = shows;
+            return shows;
         }
 
         /// <summary>
         /// The package sample named <paramref name="sampleName"/>, or null when Package Manager doesn't list it,
-        /// as in the package's own project, where the package is the project's Assets folder.
+        /// as in the package's own project, where the package is the project's Assets folder. Kept until the project changes, as an import does.
         /// </summary>
         internal static Sample? FindSample(string sampleName)
         {
+            ForgetWhenTheProjectChanges();
+            if (samples.TryGetValue(sampleName, out Sample? found))
+                return found;
+
+            found = null;
             foreach (Sample sample in Sample.FindByPackage(PackageName, null))
             {
                 if (sample.displayName == sampleName)
-                    return sample;
+                    found = sample;
             }
 
-            return null;
+            samples[sampleName] = found;
+            return found;
+        }
+
+        static readonly Dictionary<Shader, bool> graphShowsMotion = new Dictionary<Shader, bool>();
+        static readonly Dictionary<string, Sample?> samples = new Dictionary<string, Sample?>();
+        static bool isForgettingOnProjectChange;
+
+        static void ForgetWhenTheProjectChanges()
+        {
+            if (isForgettingOnProjectChange)
+                return;
+
+            isForgettingOnProjectChange = true;
+            EditorApplication.projectChanged += () =>
+            {
+                graphShowsMotion.Clear();
+                samples.Clear();
+            };
         }
 
         /// <summary>
@@ -172,7 +205,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Sets <paramref name="material"/> to draw opaque or to blend by alpha. The built-in shader takes its blend state from properties.
         /// The graphs take a surface type, which the pipeline's own material code turns into blend state, keywords, passes and render queue.
-        /// That code runs for opaque materials too: HDRP draws a material made from script wrongly until it has, a Lit one without its emission.
+        /// That code runs for opaque materials too, as the pipelines expect of a material made from script.
         /// </summary>
         static void SetUpSurface(Material material, Pipeline pipeline, bool isTransparent)
         {
