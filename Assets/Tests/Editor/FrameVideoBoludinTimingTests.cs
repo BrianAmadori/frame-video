@@ -46,7 +46,7 @@ namespace Brian.FrameVideo.Tests
             int neonIsBurst = 0;
             FrameVideoBoludinNeon.ReadPath(ref neonPath, ref neonIsBurst);
             report.AppendLine($"The vector decoder's path in Burst: {pathName}. The NEON class: Burst took the call: {neonIsBurst == 1}, NEON here: {neonPath == FrameVideoBoludinSsse3.NeonPath}.");
-            report.AppendLine("Tables without lookback. Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
+            report.AppendLine("Every frame of every decoder matched the LZ4-unpacked frame byte for byte.");
             report.AppendLine($"Native Snappy: {FrameVideoNativeCodecs.SnappyPath ?? "n/a"}. Sizes are % of the frames unpacked (block maps + stored blocks), tables included.");
             report.AppendLine("video | distinct frames | stored blocks per frame | tables | LZ4 % | Boludin % | Snappy % | LZ4 Burst avg | scalar Burst avg | vector Burst avg | scalar managed avg | Snappy avg | scalar / LZ4 | vector / LZ4 | vector ns per block | LZ4 ns per block | codes 0/1/2/3 per word kind | table build ms");
 
@@ -157,7 +157,7 @@ namespace Brian.FrameVideo.Tests
         static string MeasureCodeMixes()
         {
             StringBuilder lines = new StringBuilder();
-            lines.AppendLine($"Code mixes, {SyntheticBlocks} stored blocks per frame, 16 frames, microseconds per frame and ns per block, through Burst, no lookback:");
+            lines.AppendLine($"Code mixes, {SyntheticBlocks} stored blocks per frame, 16 frames, microseconds per frame and ns per block, through Burst:");
 
             Random random = new Random(1);
             uint[] tableWords = Enumerable.Range(0, FrameVideoBoludin.TableLength).Select(i => (uint)random.Next()).ToArray();
@@ -165,7 +165,7 @@ namespace Brian.FrameVideo.Tests
             foreach (int blockSize in new[] { FrameVideoBoludin.Bc1BlockSize, FrameVideoBoludin.Bc7BlockSize })
             foreach (BoludinDecoder decoder in new[] { BoludinDecoder.VectorBurst, BoludinDecoder.ScalarBurst })
             {
-                FrameVideoBoludinTables tables = new FrameVideoBoludinTables(blockSize, 0, Enumerable.Repeat(tableWords, blockSize >> 2).ToArray());
+                FrameVideoBoludinTables tables = new FrameVideoBoludinTables(blockSize, Enumerable.Repeat(tableWords, blockSize >> 2).ToArray());
 
                 foreach (string mix in new[] { "all 0", "all 1", "all 2", "all 3", "random", "random 1/2/3" })
                 {
@@ -328,11 +328,11 @@ namespace Brian.FrameVideo.Tests
             {
                 int packedSize = packed.Length - FrameVideoBoludin.Slack;
                 if (decoder == BoludinDecoder.VectorBurst)
-                    written = FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags, lookup);
+                    written = FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, lookup);
                 else if (decoder == BoludinDecoder.ScalarBurst)
-                    written = FrameVideoFrameUnpacker.DecodeBoludin(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags);
+                    written = FrameVideoFrameUnpacker.DecodeBoludin(from, packedSize, to, frameSize, blockCount, tables.blockSize, table);
                 else
-                    written = FrameVideoBoludin.Decode(from, packedSize, to, frameSize, blockCount, tables.blockSize, table, tables.flags);
+                    written = FrameVideoBoludin.Decode(from, packedSize, to, frameSize, blockCount, tables.blockSize, table);
             }
 
             if (written != frameSize)

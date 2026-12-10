@@ -4,7 +4,7 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// The inner loops of Boludin's table build and packer, as plain pointer code with no managed objects, so Burst compiles them.
-    /// <see cref="FrameVideoBoludinTables.Build(FrameVideoBoludinFrames, int, int, bool, int, FrameVideoBoludinKernels)"/> and
+    /// <see cref="FrameVideoBoludinTables.Build(FrameVideoBoludinFrames, int, int, int, FrameVideoBoludinKernels)"/> and
     /// <see cref="FrameVideoBoludinPacker.Pack"/> call them through an instance, whose delegates default to these managed methods.
     /// The editor's bake passes an instance whose delegates are Burst entry points, so this Unity-free assembly needs no Burst reference.
     /// </summary>
@@ -182,7 +182,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Packs a frame's stored words with tables that use no lookback, as <see cref="FrameVideoBoludin.Encode"/> does: per word a 2-bit code,
+        /// Packs a frame's stored words with the tables, as <see cref="FrameVideoBoludin.Encode"/> does: per word a 2-bit code,
         /// four to a code byte, and its data bytes. Code 0 repeats the word before of its kind, code 1 is a 1-byte table position,
         /// code 2 a 2-byte position past the first 256, and code 3 the word itself. Returns the cursor after the last data byte.
         /// </summary>

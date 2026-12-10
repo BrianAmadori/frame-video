@@ -55,7 +55,6 @@ namespace Brian.FrameVideo.Tests
             // Every frame three times, so most words reach the 3 uses a 2-byte position needs.
             List<byte[]> bakeFrames = frames.Concat(frames).Concat(frames).ToList();
             FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(bakeFrames, bakeFrames.Select(frame => frame.Length).ToList(), blockCount, blockSize);
-            Assert.AreEqual(0, tables.flags);
             Assert.AreEqual(kindCount, tables.kindCount);
 
             byte* lookup = FrameVideoBoludinSsse3.Lookup;
@@ -79,8 +78,8 @@ namespace Brian.FrameVideo.Tests
                 fixed (byte* toNeon = neon)
                 fixed (uint* table = tables.table)
                 {
-                    written = FrameVideoBoludinSsse3.Unpack(from, size, to, frame.Length, blockCount, blockSize, table, tables.flags, lookup);
-                    neonWritten = FrameVideoBoludinNeon.Unpack(from, size, toNeon, frame.Length, blockCount, blockSize, table, tables.flags, lookup);
+                    written = FrameVideoBoludinSsse3.Unpack(from, size, to, frame.Length, blockCount, blockSize, table, lookup);
+                    neonWritten = FrameVideoBoludinNeon.Unpack(from, size, toNeon, frame.Length, blockCount, blockSize, table, lookup);
                 }
 
                 Assert.AreEqual(frame.Length, written);

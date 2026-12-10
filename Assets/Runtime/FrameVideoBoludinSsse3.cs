@@ -16,7 +16,6 @@ namespace Brian.FrameVideo
     /// replace the scalar loop's four serial reads, and the four table reads are independent loads. The table is the same for BC1 and BC7.
     /// In BC1, the lanes are two blocks' endpoint and selector words, so code 0 takes two lane selects: block 0 from the carried words, then block 1
     /// from block 0. In BC7, the lanes are one block's four positions, so code 0 takes one select from the previous block's lanes.
-    /// The vector loops read no lookback, so a video whose tables use lookback takes the scalar loop.
     /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code.
     /// So <see cref="Unpack"/> and <see cref="ReadPath"/> sit apart from <see cref="FrameVideoFrameUnpacker"/>, and the NEON loop sits in its own class.
     /// </remarks>
@@ -101,20 +100,20 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, int, uint*, int)"/> does.
+        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, int, uint*)"/> does.
         /// Needs <see cref="FrameVideoBoludin.Slack"/> readable bytes after the packed frame.
         /// </summary>
         /// <param name="lookup">The table from <see cref="Lookup"/>.</param>
-        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags, byte* lookup)
+        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, byte* lookup)
         {
 #if FRAME_VIDEO_BURST
-            if (flags == 0 && blockSize == FrameVideoBoludin.Bc1BlockSize && Ssse3.IsSsse3Supported)
+            if (blockSize == FrameVideoBoludin.Bc1BlockSize && Ssse3.IsSsse3Supported)
                 return DecodeBc1(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
 
-            if (flags == 0 && blockSize == FrameVideoBoludin.Bc7BlockSize && Ssse3.IsSsse3Supported)
+            if (blockSize == FrameVideoBoludin.Bc7BlockSize && Ssse3.IsSsse3Supported)
                 return DecodeBc7(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
 #endif
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables);
         }
 
 #if FRAME_VIDEO_BURST
@@ -178,7 +177,7 @@ namespace Brian.FrameVideo
                 return frameSize;
             }
 
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables);
         }
 
         /// <summary>
@@ -232,7 +231,7 @@ namespace Brian.FrameVideo
                 return frameSize;
             }
 
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, tables, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, tables);
         }
 #endif
 
@@ -242,9 +241,9 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags, byte* lookup)
+        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, byte* lookup)
         {
-            return Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, flags, lookup);
+            return Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, lookup);
         }
 
         /// <summary>

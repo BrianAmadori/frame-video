@@ -26,16 +26,16 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags, byte* lookup)
+        public static int Unpack(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, byte* lookup)
         {
 #if FRAME_VIDEO_BURST
-            if (flags == 0 && blockSize == FrameVideoBoludin.Bc1BlockSize && IsNeonSupported)
+            if (blockSize == FrameVideoBoludin.Bc1BlockSize && IsNeonSupported)
                 return DecodeBc1(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
 
-            if (flags == 0 && blockSize == FrameVideoBoludin.Bc7BlockSize && IsNeonSupported)
+            if (blockSize == FrameVideoBoludin.Bc7BlockSize && IsNeonSupported)
                 return DecodeBc7(source, sourceLength, destination, frameSize, blockCount, tables, lookup);
 #endif
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, flags);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables);
         }
 
         /// <summary>
@@ -126,7 +126,7 @@ namespace Brian.FrameVideo
                 return frameSize;
             }
 
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables);
         }
 
         /// <summary>
@@ -182,7 +182,7 @@ namespace Brian.FrameVideo
                 return frameSize;
             }
 
-            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, tables, 0);
+            return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc7BlockSize, tables);
         }
 #endif
     }

@@ -47,7 +47,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_EachCode_GivesItsWord()
         {
-            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(EndpointWords(), SelectorWords());
 
             // Block 0: endpoint code 1 (position 5), selector code 3 (the word itself).
             // Block 1: endpoint code 0 (block 0's word), selector code 2 (2-byte position 0).
@@ -63,7 +63,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_CodeZeroAtTheFirstBlock_GivesZero()
         {
-            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(EndpointWords(), SelectorWords());
             byte[] packed = WithSlack(Map.Concat(new byte[] { 0x00, 0x00 }).ToArray());
 
             byte[] expected = Map.Concat(new byte[3 * 8]).ToArray();
@@ -71,25 +71,9 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Decode_EndpointLookback_ReadsTheWordTwoBlocksBack()
-        {
-            // With lookback, the stored table starts at 2-byte position 0: the endpoint table holds 0xE1000000 there.
-            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(FrameVideoBoludin.EndpointLookback, new[] { 0xE1000000u }, SelectorWords());
-
-            // Block 0: endpoint code 3 (0x11111111). Block 1: endpoint code 2 (position 0). Block 2: endpoint code 1, byte 0, 2 blocks back.
-            // Every selector is code 1 (position 7) or code 0.
-            byte firstCodes = (3 | (1 << 2)) | ((2 | (0 << 2)) << 4);
-            byte secondCodes = 1 | (0 << 2);
-            byte[] packed = WithSlack(Map.Concat(new byte[] { firstCodes, secondCodes, 0x11, 0x11, 0x11, 0x11, 0x07, 0x00, 0x00, 0x00 }).ToArray());
-
-            byte[] expected = Map.Concat(Block(0x11111111, 0x50000007)).Concat(Block(0xE1000000, 0x50000007)).Concat(Block(0x11111111, 0x50000007)).ToArray();
-            CollectionAssert.AreEqual(expected, Decode(packed, tables));
-        }
-
-        [Test]
         public void Decode_DataLengthNotMatchingTheCodes_Fails()
         {
-            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, EndpointWords(), SelectorWords());
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(EndpointWords(), SelectorWords());
             byte[] output = new byte[FrameSize];
 
             // Codes that ask for 1 byte, followed by 2.
@@ -144,21 +128,14 @@ namespace Brian.FrameVideo.Tests
             return frames;
         }
 
-        [TestCase(FrameVideoBoludin.Bc1BlockSize, false)]
-        [TestCase(FrameVideoBoludin.Bc1BlockSize, true)]
-        [TestCase(FrameVideoBoludin.Bc7BlockSize, false)]
-        [TestCase(FrameVideoBoludin.Bc7BlockSize, true)]
-        public void EncodeThenDecode_GivesEveryFrameBack(int blockSize, bool allowLookback)
+        [TestCase(FrameVideoBoludin.Bc1BlockSize)]
+        [TestCase(FrameVideoBoludin.Bc7BlockSize)]
+        public void EncodeThenDecode_GivesEveryFrameBack(int blockSize)
         {
             const int blockCount = 300;
             List<byte[]> frames = MixedFrames(12, blockCount, 7, blockSize);
             List<int> sizes = frames.Select(frame => frame.Length).ToList();
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, blockSize, allowLookback);
-
-            // Lookback is a BC1 option, so BC7 tables never use it.
-            if (!allowLookback || blockSize == FrameVideoBoludin.Bc7BlockSize)
-                Assert.AreEqual(0, tables.flags);
-
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, blockSize);
             Assert.AreEqual(blockSize / 4, tables.kindCount);
 
             byte[] packed = null;
@@ -189,7 +166,7 @@ namespace Brian.FrameVideo.Tests
             }
 
             byte[] bytes = frame.ToArray();
-            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(0, new[] { 0xE0000001u, 0xE0000002u }, new[] { 0x50000000u });
+            FrameVideoBoludinTables tables = new FrameVideoBoludinTables(new[] { 0xE0000001u, 0xE0000002u }, new[] { 0x50000000u });
 
             byte[] packed = null;
             int size = FrameVideoBoludin.Encode(bytes, bytes.Length, blockCount, tables, ref packed);
@@ -229,7 +206,7 @@ namespace Brian.FrameVideo.Tests
 
         static FrameVideoBoludinTables Bc7Tables()
         {
-            return new FrameVideoBoludinTables(FrameVideoBoludin.Bc7BlockSize, 0, Enumerable.Range(0, 4).Select(Bc7Words).ToArray());
+            return new FrameVideoBoludinTables(FrameVideoBoludin.Bc7BlockSize, Enumerable.Range(0, 4).Select(Bc7Words).ToArray());
         }
 
         static byte[] Words(params uint[] words)
@@ -290,10 +267,5 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(new byte[] { 0x03, 0x03, 0x00, 0x00, 0xA0, 0x00, 0x00, 0x09 }, packed.Skip(mapLength + 1).Take(size - mapLength - 1).ToArray());
         }
 
-        [Test]
-        public void Tables_Bc7WithLookbackFlag_Throws()
-        {
-            Assert.Throws<ArgumentException>(() => new FrameVideoBoludinTables(FrameVideoBoludin.Bc7BlockSize, FrameVideoBoludin.EndpointLookback, Enumerable.Range(0, 4).Select(Bc7Words).ToArray()));
-        }
     }
 }

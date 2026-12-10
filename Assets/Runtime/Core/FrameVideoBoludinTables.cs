@@ -10,9 +10,8 @@ namespace Brian.FrameVideo
     /// endpoint words and selector words. A BC7 video has four, one per 32-bit position of its blocks.
     /// </summary>
     /// <remarks>
-    /// Without lookback, a kind's table holds the 256 most used words, at the positions code 1 reads, then up to 65,536 more words
-    /// used at least <see cref="MinimumUses"/> times, at the positions code 2 reads. With lookback, a BC1 option, code 1 reads earlier words of the frame
-    /// instead, so the table holds up to 65,536 words, all at the positions code 2 reads. A use is a word that differs from the
+    /// A kind's table holds the 256 most used words, at the positions code 1 reads, then up to 65,536 more words
+    /// used at least <see cref="MinimumUses"/> times, at the positions code 2 reads. A use is a word that differs from the
     /// word before it of the same kind in its frame, because code 0 covers a repeat.
     /// </remarks>
     public sealed class FrameVideoBoludinTables
@@ -26,9 +25,6 @@ namespace Brian.FrameVideo
         /// <summary>The block size the tables pack: <see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</summary>
         public readonly int blockSize;
 
-        /// <summary><see cref="FrameVideoBoludin.EndpointLookback"/> and <see cref="FrameVideoBoludin.SelectorLookback"/> for BC1. Always 0 for BC7.</summary>
-        public readonly int flags;
-
         /// <summary>Each kind's table as the stream file stores it, kind 0 first.</summary>
         public readonly uint[][] words;
 
@@ -38,53 +34,43 @@ namespace Brian.FrameVideo
         /// </summary>
         public readonly uint[] table;
 
-        readonly Dictionary<uint, int>[] positions;
-
         /// <summary>
-        /// Makes the tables from the words a stream file stores. A lookback kind's words start at position 256, past the 1-byte positions.
+        /// Makes the tables from the words a stream file stores.
         /// </summary>
         /// <param name="blockSize"><see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</param>
-        /// <param name="flags">The lookback flags, BC1 only.</param>
         /// <param name="words">Each kind's stored table, kind 0 first: one per 4 bytes of a block.</param>
-        public FrameVideoBoludinTables(int blockSize, int flags, uint[][] words)
+        public FrameVideoBoludinTables(int blockSize, uint[][] words)
         {
             if (!FrameVideoBoludin.PacksBlockSize(blockSize))
                 throw new ArgumentException($"Boludin packs 8- or 16-byte blocks, but got {blockSize}.", nameof(blockSize));
-
-            int knownFlags = blockSize == FrameVideoBoludin.Bc1BlockSize ? FrameVideoBoludin.EndpointLookback | FrameVideoBoludin.SelectorLookback : 0;
-            if ((flags & ~knownFlags) != 0)
-                throw new ArgumentException($"The word table flags {flags} hold a bit {blockSize}-byte blocks don't use.", nameof(flags));
 
             if (words == null || words.Length != blockSize >> 2)
                 throw new ArgumentException($"{blockSize}-byte blocks need {blockSize >> 2} word tables.", nameof(words));
 
             this.blockSize = blockSize;
-            this.flags = flags;
             this.words = words;
-            positions = new Dictionary<uint, int>[words.Length];
             table = new uint[words.Length * FrameVideoBoludin.TableLength];
 
             for (int kind = 0; kind < words.Length; kind++)
             {
                 uint[] kindWords = words[kind] ?? throw new ArgumentNullException(nameof(words));
-                bool isLookback = IsLookback(flags, kind);
-                if (kindWords.Length > LongestStoredTable(isLookback))
-                    throw new ArgumentException($"A word table holds at most {LongestStoredTable(isLookback)} words, but got {kindWords.Length}.", nameof(words));
+                if (kindWords.Length > MaxStoredWords)
+                    throw new ArgumentException($"A word table holds at most {MaxStoredWords} words, but got {kindWords.Length}.", nameof(words));
 
-                Array.Copy(kindWords, 0, table, kind * FrameVideoBoludin.TableLength + (isLookback ? FrameVideoBoludin.HotWordCount : 0), kindWords.Length);
+                Array.Copy(kindWords, 0, table, kind * FrameVideoBoludin.TableLength, kindWords.Length);
             }
         }
 
         /// <summary>Makes BC1 tables from the stored endpoint and selector words.</summary>
-        public FrameVideoBoludinTables(int flags, uint[] endpointWords, uint[] selectorWords)
-            : this(FrameVideoBoludin.Bc1BlockSize, flags, new[] { endpointWords, selectorWords })
+        public FrameVideoBoludinTables(uint[] endpointWords, uint[] selectorWords)
+            : this(FrameVideoBoludin.Bc1BlockSize, new[] { endpointWords, selectorWords })
         {
         }
 
         /// <summary>The word kinds of a block: 2 for BC1, 4 for BC7.</summary>
         public int kindCount => words.Length;
 
-        /// <summary>The bytes the stream file spends on the tables: the flags, then per kind a count and the words.</summary>
+        /// <summary>The bytes the stream file spends on the tables: a reserved flags field, then per kind a count and the words.</summary>
         public int storedSize
         {
             get
@@ -99,34 +85,24 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The longest stored table a kind can have with or without lookback.</summary>
-        public static int LongestStoredTable(bool isLookback)
-        {
-            return isLookback ? FrameVideoBoludin.TableLength - FrameVideoBoludin.HotWordCount : FrameVideoBoludin.TableLength;
-        }
-
         /// <summary>
         /// Counts the words of every frame and builds the tables that pack the frames smallest.
-        /// With <paramref name="allowLookback"/> on BC1, for each word kind it packs the frames with and without lookback and keeps the smaller, tables included.
         /// The tables are the same whatever <paramref name="threadCount"/> is.
         /// </summary>
         /// <param name="frames">Each distinct frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameSizes">Each frame's size in bytes.</param>
         /// <param name="blockCount">The frames' block count.</param>
         /// <param name="blockSize"><see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</param>
-        /// <param name="allowLookback">
-        /// True to let a BC1 kind use lookback. Only the scalar decoder reads lookback, so tables built for the vector decoders leave it off.
-        /// </param>
         /// <param name="threadCount">The threads that count the words, or 0 for one per core.</param>
         /// <param name="kernels">The inner loops to run, such as their Burst entry points, or null for the managed ones. The tables don't depend on it.</param>
-        public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, int blockSize, bool allowLookback = false,
+        public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, int blockSize,
             int threadCount = 0, FrameVideoBoludinKernels kernels = null)
         {
-            return Build(new FrameVideoBoludinFrames.InMemory(frames, frameSizes), blockCount, blockSize, allowLookback, threadCount, kernels);
+            return Build(new FrameVideoBoludinFrames.InMemory(frames, frameSizes), blockCount, blockSize, threadCount, kernels);
         }
 
-        /// <summary>Builds the tables as <see cref="Build(IReadOnlyList{byte[]}, IReadOnlyList{int}, int, int, bool, int)"/> does, from frames read in batches.</summary>
-        internal static FrameVideoBoludinTables Build(FrameVideoBoludinFrames frames, int blockCount, int blockSize, bool allowLookback, int threadCount,
+        /// <summary>Builds the tables as <see cref="Build(IReadOnlyList{byte[]}, IReadOnlyList{int}, int, int, int, FrameVideoBoludinKernels)"/> does, from frames read in batches.</summary>
+        internal static FrameVideoBoludinTables Build(FrameVideoBoludinFrames frames, int blockCount, int blockSize, int threadCount,
             FrameVideoBoludinKernels kernels)
         {
             kernels = kernels ?? FrameVideoBoludinKernels.Managed;
@@ -136,51 +112,22 @@ namespace Brian.FrameVideo
             threadCount = FrameVideoBoludinFrames.ThreadsFor(threadCount);
             int[] mapLengths = new int[frames.Count];
             int kindCount = blockSize >> 2;
-            bool triesLookback = allowLookback && blockSize == FrameVideoBoludin.Bc1BlockSize;
-            int flags = 0;
             uint[][] words = new uint[kindCount][];
 
             // One kind at a time, so only one kind's counts sit in memory: on a long BC7 video, tens of millions of words.
             for (int kind = 0; kind < kindCount; kind++)
             {
                 long[] order = CountWords(frames, mapLengths, kind == 0, blockCount, kind, blockSize, threadCount, kernels);
-
-                uint[] plain = PlainTable(order);
-                words[kind] = plain;
-                if (!triesLookback)
-                    continue;
-
-                uint[] lookback = LookbackTable(order);
-                long plainSize = 4L * plain.Length + CountDataBytes(frames, mapLengths, kind, blockSize, PositionsOf(plain, false), false, threadCount);
-                long lookbackSize = 4L * lookback.Length + CountDataBytes(frames, mapLengths, kind, blockSize, PositionsOf(lookback, true), true, threadCount);
-
-                bool isLookback = lookbackSize < plainSize;
-                words[kind] = isLookback ? lookback : plain;
-                if (isLookback)
-                    flags |= 1 << kind;
+                words[kind] = PlainTable(order);
             }
 
-            return new FrameVideoBoludinTables(blockSize, flags, words);
-        }
-
-        /// <summary>
-        /// Returns each table word's position in its kind's decoder table. The first position wins.
-        /// Safe from several threads at once: a thread that finds none makes the same positions, and the first one made stays.
-        /// </summary>
-        internal Dictionary<uint, int> PositionsOf(int kind)
-        {
-            Dictionary<uint, int> made = Volatile.Read(ref positions[kind]);
-            if (made != null)
-                return made;
-
-            made = PositionsOf(words[kind], IsLookback(flags, kind));
-            return Interlocked.CompareExchange(ref positions[kind], made, null) ?? made;
+            return new FrameVideoBoludinTables(blockSize, words);
         }
 
         /// <summary>
         /// Every kind's word positions as open-addressed tables, for <see cref="FrameVideoBoludinKernels.EncodeWords"/>: the slots' words,
-        /// their positions plus 1 (0 for an empty slot), and the slot mask. Each kind takes mask + 1 slots, kind 0 first. The first position wins,
-        /// as in <see cref="PositionsOf(int)"/>. Made once, and safe from several threads at once.
+        /// their positions plus 1 (0 for an empty slot), and the slot mask. Each kind takes mask + 1 slots, kind 0 first. A word the table holds
+        /// twice keeps its first position. Made once, and safe from several threads at once.
         /// </summary>
         internal KernelPositions kernelPositions
         {
@@ -219,7 +166,6 @@ namespace Brian.FrameVideo
 
                 for (int kind = 0; kind < tables.kindCount; kind++)
                 {
-                    int first = IsLookback(tables.flags, kind) ? FrameVideoBoludin.HotWordCount : 0;
                     uint[] kindWords = tables.words[kind];
                     for (int i = 0; i < kindWords.Length; i++)
                     {
@@ -241,29 +187,10 @@ namespace Brian.FrameVideo
                             continue;
 
                         words[kind * slots + slot] = word;
-                        values[kind * slots + slot] = first + i + 1;
+                        values[kind * slots + slot] = i + 1;
                     }
                 }
             }
-        }
-
-        static bool IsLookback(int flags, int kind)
-        {
-            return (flags & (1 << kind)) != 0;
-        }
-
-        static Dictionary<uint, int> PositionsOf(uint[] words, bool isLookback)
-        {
-            int start = isLookback ? FrameVideoBoludin.HotWordCount : 0;
-            Dictionary<uint, int> result = new Dictionary<uint, int>(words.Length);
-
-            for (int i = 0; i < words.Length; i++)
-            {
-                if (!result.ContainsKey(words[i]))
-                    result.Add(words[i], start + i);
-            }
-
-            return result;
         }
 
         /// <summary>
@@ -296,21 +223,6 @@ namespace Brian.FrameVideo
                 }
 
                 table.AddRange(warm);
-            }
-
-            return table.ToArray();
-        }
-
-        /// <summary>The words the plain table holds, without padding, up to 65,536.</summary>
-        static uint[] LookbackTable(long[] order)
-        {
-            List<uint> table = new List<uint>();
-            int longest = LongestStoredTable(true);
-
-            for (int i = 0; i < order.Length && i < FrameVideoBoludin.TableLength && table.Count < longest; i++)
-            {
-                if (i < FrameVideoBoludin.HotWordCount || UsesOf(order[i]) >= MinimumUses)
-                    table.Add(WordOf(order[i]));
             }
 
             return table.ToArray();
@@ -509,33 +421,6 @@ namespace Brian.FrameVideo
                 words = newWords;
                 counts = newCounts;
             }
-        }
-
-        static long CountDataBytes(FrameVideoBoludinFrames frames, int[] mapLengths, int kind, int blockSize, Dictionary<uint, int> tablePositions, bool isLookback, int threadCount)
-        {
-            long total = 0;
-
-            frames.ForEachBatch(threadCount, (first, batch) =>
-            {
-                for (int i = 0; i < batch.Count; i++)
-                {
-                    byte[] frame = batch[i];
-                    int frameSize = frames.FrameSize(first + i);
-                    FrameVideoBoludin.BoludinEncoder coder = new FrameVideoBoludin.BoludinEncoder(tablePositions, isLookback);
-                    int cursor = 0;
-                    int block = 0;
-
-                    for (int offset = mapLengths[first + i] + 4 * kind; offset < frameSize; offset += blockSize)
-                    {
-                        coder.Code(BitConverter.ToUInt32(frame, offset), block, null, ref cursor);
-                        block++;
-                    }
-
-                    total += cursor;
-                }
-            });
-
-            return total;
         }
     }
 }

@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 
 namespace Brian.FrameVideo
 {
@@ -13,7 +11,7 @@ namespace Brian.FrameVideo
     /// Every word in a frame gets a 2-bit code:
     /// <list type="bullet">
     /// <item>0: the previous block's word of the same kind, with no data bytes. Before the frame's first block, that word is 0.</item>
-    /// <item>1: one data byte. It is a position in the 256 most used words, or, when a BC1 kind uses lookback, it reads the word 2 to 257 blocks back in the same frame.</item>
+    /// <item>1: one data byte, a position in the table's 256 most used words.</item>
     /// <item>2: two data bytes, a position in the table's 2-byte part.</item>
     /// <item>3: four data bytes, the word itself.</item>
     /// </list>
@@ -35,12 +33,6 @@ namespace Brian.FrameVideo
 
         /// <summary>The words a 1-byte position reaches.</summary>
         public const int HotWordCount = 256;
-
-        /// <summary>A <see cref="FrameVideoBoludinTables.flags"/> bit, BC1 only: code 1 reads an earlier endpoint word of the frame, instead of the table.</summary>
-        public const int EndpointLookback = 1;
-
-        /// <summary>A <see cref="FrameVideoBoludinTables.flags"/> bit, BC1 only: code 1 reads an earlier selector word of the frame, instead of the table.</summary>
-        public const int SelectorLookback = 2;
 
         /// <summary>The block size of BC1: two words.</summary>
         public const int Bc1BlockSize = 8;
@@ -73,8 +65,7 @@ namespace Brian.FrameVideo
         /// <param name="blockCount">The frame's block count, which the block map's runs add up to.</param>
         /// <param name="blockSize"><see cref="Bc1BlockSize"/> or <see cref="Bc7BlockSize"/>.</param>
         /// <param name="tables">The decoder tables, <see cref="TableLength"/> words per kind, kind 0 first, as <see cref="FrameVideoBoludinTables.table"/> holds them.</param>
-        /// <param name="flags"><see cref="EndpointLookback"/> and <see cref="SelectorLookback"/>, as the video's tables set them. Always 0 for BC7.</param>
-        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, int flags)
+        public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables)
         {
             int mapLength = PrepareFrame(source, sourceLength, destination, frameSize, blockCount, blockSize, out int storedCount);
             if (mapLength < 0)
@@ -85,33 +76,9 @@ namespace Brian.FrameVideo
             uint* words = (uint*)(destination + mapLength);
 
             if (blockSize == Bc7BlockSize)
-            {
-                if (flags != 0)
-                    return -1;
-
                 DecodeBc7Blocks(codes, data, words, 0, storedCount, tables, 0, 0, 0, 0);
-                return frameSize;
-            }
-
-            uint* endpointTable = tables;
-            uint* selectorTable = tables + TableLength;
-
-            // Four copies of one loop, so Burst drops the lookback flags from each, and no word pays for a branch on them.
-            switch (flags & (EndpointLookback | SelectorLookback))
-            {
-                case 0:
-                    DecodeBc1Blocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, false, false);
-                    break;
-                case EndpointLookback:
-                    DecodeBc1Blocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, true, false);
-                    break;
-                case SelectorLookback:
-                    DecodeBc1Blocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, false, true);
-                    break;
-                default:
-                    DecodeBc1Blocks(codes, data, words, 0, storedCount, endpointTable, selectorTable, 0, 0, true, true);
-                    break;
-            }
+            else
+                DecodeBc1Blocks(codes, data, words, 0, storedCount, tables, 0, 0);
 
             return frameSize;
         }
@@ -165,7 +132,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Decodes BC1 blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/> of a frame with no lookback, starting from the previous block's words.
+        /// Decodes BC1 blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/> of a frame, starting from the previous block's words.
         /// A vector decoder calls it for the block it leaves.
         /// </summary>
         /// <param name="codes">The frame's first code byte.</param>
@@ -176,18 +143,12 @@ namespace Brian.FrameVideo
         /// <param name="tables">The two decoder tables, endpoints first, <see cref="TableLength"/> words each.</param>
         /// <param name="endpoints">The endpoint word of the block before <paramref name="firstBlock"/>, or 0.</param>
         /// <param name="selectors">The selector word of the block before <paramref name="firstBlock"/>, or 0.</param>
+        /// <remarks>The per-word code is written out twice, not in a helper, because Mono's JIT doesn't inline helpers.</remarks>
         public static void DecodeBc1Blocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* tables, uint endpoints, uint selectors)
         {
-            DecodeBc1Blocks(codes, data, words, firstBlock, endBlock, tables, tables + TableLength, endpoints, selectors, false, false);
-        }
+            uint* endpointTable = tables;
+            uint* selectorTable = tables + TableLength;
 
-        /// <summary>
-        /// Decodes BC1 blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/>. The per-word code is written out twice, not in a helper, because Mono's JIT doesn't inline helpers.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void DecodeBc1Blocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* endpointTable, uint* selectorTable, uint endpoints, uint selectors,
-            bool endpointLookback, bool selectorLookback)
-        {
             for (int block = firstBlock; block < endBlock; block++)
             {
                 uint blockCodes = (uint)codes[block >> 1] >> ((block & 1) << 2);
@@ -200,16 +161,6 @@ namespace Brian.FrameVideo
                 uint length = code + (code & (code >> 1));
                 uint position = (raw & ((1u << (int)(length << 3)) - 1)) + ((code & 2) << 7);
                 uint word = endpointTable[position];
-
-                if (endpointLookback)
-                {
-                    // The encoder only reaches back to blocks it already wrote. A damaged byte at an early block clamps to block 0.
-                    int back = block - 2 - (int)(raw & 0xFF);
-                    back &= ~(back >> 31);
-                    uint isLookback = 0u - (((code ^ 1) - 1) >> 31);
-                    word = (word & ~isLookback) | (words[back << 1] & isLookback);
-                }
-
                 uint isRaw = 0u - ((code + 1) >> 2);
                 uint isPrevious = 0u - ((code - 1) >> 31);
                 word = (word & ~isRaw) | (raw & isRaw);
@@ -221,15 +172,6 @@ namespace Brian.FrameVideo
                 length = code + (code & (code >> 1));
                 position = (raw & ((1u << (int)(length << 3)) - 1)) + ((code & 2) << 7);
                 word = selectorTable[position];
-
-                if (selectorLookback)
-                {
-                    int back = block - 2 - (int)(raw & 0xFF);
-                    back &= ~(back >> 31);
-                    uint isLookback = 0u - (((code ^ 1) - 1) >> 31);
-                    word = (word & ~isLookback) | (words[(back << 1) + 1] & isLookback);
-                }
-
                 isRaw = 0u - ((code + 1) >> 2);
                 isPrevious = 0u - ((code - 1) >> 31);
                 word = (word & ~isRaw) | (raw & isRaw);
@@ -400,7 +342,7 @@ namespace Brian.FrameVideo
             fixed (byte* to = destination)
             fixed (uint* table = tables.table)
             {
-                return Decode(from, sourceLength, to, frameSize, blockCount, tables.blockSize, table, tables.flags);
+                return Decode(from, sourceLength, to, frameSize, blockCount, tables.blockSize, table);
             }
         }
 
@@ -419,7 +361,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Packs one frame as <see cref="Encode(byte[], int, int, FrameVideoBoludinTables, ref byte[])"/> does, the words through
-        /// <paramref name="kernels"/>' encoder, such as its Burst entry point, when the tables use no lookback. The bytes are the same either way.
+        /// <paramref name="kernels"/>' encoder, such as its Burst entry point. The bytes are the same either way.
         /// </summary>
         /// <param name="kernels">The inner loops to run, or null for the managed ones.</param>
         public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination, FrameVideoBoludinKernels kernels)
@@ -439,111 +381,15 @@ namespace Brian.FrameVideo
             Buffer.BlockCopy(frame, 0, destination, 0, mapLength);
             Array.Clear(destination, mapLength, codeLength);
 
-            // The kernel holds no lookback state, so tables with lookback, a BC1 option the bake doesn't use, take the loop below.
-            if (tables.flags == 0)
+            FrameVideoBoludinTables.KernelPositions positions = tables.kernelPositions;
+            kernels = kernels ?? FrameVideoBoludinKernels.Managed;
+            fixed (byte* source = frame)
+            fixed (byte* packed = destination)
+            fixed (uint* positionWords = positions.words)
+            fixed (int* positionValues = positions.values)
             {
-                FrameVideoBoludinTables.KernelPositions positions = tables.kernelPositions;
-                kernels = kernels ?? FrameVideoBoludinKernels.Managed;
-                fixed (byte* source = frame)
-                fixed (byte* packed = destination)
-                fixed (uint* positionWords = positions.words)
-                fixed (int* positionValues = positions.values)
-                {
-                    return kernels.encodeWords((uint*)(source + mapLength), storedCount, kindCount, packed + mapLength, packed, mapLength + codeLength,
-                        positionWords, positionValues, positions.mask);
-                }
-            }
-
-            BoludinEncoder[] encoders = new BoludinEncoder[kindCount];
-            for (int kind = 0; kind < kindCount; kind++)
-            {
-                encoders[kind] = new BoludinEncoder(tables.PositionsOf(kind), (tables.flags & (1 << kind)) != 0);
-            }
-
-            int cursor = mapLength + codeLength;
-            for (int block = 0; block < storedCount; block++)
-            {
-                for (int kind = 0; kind < kindCount; kind++)
-                {
-                    int wordIndex = block * kindCount + kind;
-                    uint word = BitConverter.ToUInt32(frame, mapLength + 4 * wordIndex);
-                    uint code = encoders[kind].Code(word, block, destination, ref cursor);
-                    destination[mapLength + (wordIndex >> 2)] |= (byte)(code << ((wordIndex & 3) << 1));
-                }
-            }
-
-            return cursor;
-        }
-
-        /// <summary>Picks each word's code and writes its data bytes, for one word kind of one frame.</summary>
-        internal struct BoludinEncoder
-        {
-            readonly Dictionary<uint, int> positions;
-            readonly bool isLookback;
-            readonly Dictionary<uint, int> lastBlock;
-            uint previous;
-
-            /// <param name="positions">Each table word's position in the decoder's table.</param>
-            /// <param name="isLookback">True when code 1 reads an earlier word of the frame instead of the table.</param>
-            public BoludinEncoder(Dictionary<uint, int> positions, bool isLookback)
-            {
-                this.positions = positions;
-                this.isLookback = isLookback;
-                lastBlock = isLookback ? new Dictionary<uint, int>() : null;
-                previous = 0;
-            }
-
-            public uint Code(uint word, int block, byte[] destination, ref int cursor)
-            {
-                uint code;
-                int distance = int.MaxValue;
-                if (isLookback && lastBlock.TryGetValue(word, out int last))
-                    distance = block - last;
-
-                bool hasPosition = positions.TryGetValue(word, out int position);
-
-                uint data;
-                if (word == previous)
-                {
-                    code = 0;
-                    data = 0;
-                }
-                else if (isLookback && distance <= HotWordCount + 1)
-                {
-                    code = 1;
-                    data = (uint)(distance - 2);
-                }
-                else if (hasPosition && position < HotWordCount)
-                {
-                    code = 1;
-                    data = (uint)position;
-                }
-                else if (hasPosition)
-                {
-                    code = 2;
-                    data = (uint)(position - HotWordCount);
-                }
-                else
-                {
-                    code = 3;
-                    data = word;
-                }
-
-                // A null destination only counts the bytes, as the table builder does when it compares the lookback choices.
-                int length = (int)(code + (code & (code >> 1)));
-                for (int i = 0; i < length; i++)
-                {
-                    if (destination != null)
-                        destination[cursor] = (byte)(data >> (8 * i));
-
-                    cursor++;
-                }
-
-                if (isLookback)
-                    lastBlock[word] = block;
-
-                previous = word;
-                return code;
+                return kernels.encodeWords((uint*)(source + mapLength), storedCount, kindCount, packed + mapLength, packed, mapLength + codeLength,
+                    positionWords, positionValues, positions.mask);
             }
         }
     }

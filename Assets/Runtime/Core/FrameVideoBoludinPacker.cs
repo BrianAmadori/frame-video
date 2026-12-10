@@ -81,15 +81,10 @@ namespace Brian.FrameVideo
             threadCount = FrameVideoBoludinFrames.ThreadsFor(threadCount);
             Stopwatch time = Stopwatch.StartNew();
             FrameVideoBoludinFrames frames = new FrameVideoBoludinFrames.FromStream(source, sourceHeader, distinctFrames);
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sourceHeader.blockCount, sourceHeader.blockSize, false, threadCount, kernels);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sourceHeader.blockCount, sourceHeader.blockSize, threadCount, kernels);
             TimeSpan tableTime = time.Elapsed;
 
             // Every frame's encoder reads the tables' positions, so they are made once before the threads start.
-            for (int kind = 0; kind < tables.kindCount; kind++)
-            {
-                tables.PositionsOf(kind);
-            }
-
             FrameVideoBoludinTables.KernelPositions unused = tables.kernelPositions;
 
             long[] offsets = new long[distinctFrames.Count];

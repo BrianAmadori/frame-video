@@ -15,7 +15,7 @@ namespace Brian.FrameVideo
     /// A frame's data, unpacked, is its block map, then its stored blocks.
     /// With LZ4 compression, a frame's data is one LZ4 block, or the unpacked data when packing didn't make it smaller.
     /// With Boludin compression, a frame's data is one <see cref="FrameVideoBoludin"/> frame, or the unpacked data when packing didn't make it smaller.
-    /// Its word tables are the lookback flags, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
+    /// Its word tables are a reserved flags field, always 0, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
     /// two for BC1, endpoint words then selector words, and four for BC7, one per 32-bit position.
     /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
     /// </remarks>
@@ -148,19 +148,22 @@ namespace Brian.FrameVideo
         /// <summary>Reads a Boludin stream's word tables, which must fit the <paramref name="remaining"/> bytes of the file.</summary>
         static FrameVideoBoludinTables ReadBoludinTables(BinaryReader reader, long remaining, int blockSize)
         {
+            // A reserved field, always 0. No writer has set it, so a stream with another value comes from a newer or damaged writer.
             int flags = reader.ReadInt32();
             remaining -= sizeof(int);
+            if (flags != 0)
+                throw new InvalidDataException($"The stream's word tables set flags {flags}, which this code doesn't read. Reimport the video file.");
 
             // The block size was checked against the texture format, so it is BC1's 8 or BC7's 16 bytes: 2 or 4 word kinds.
             uint[][] words = new uint[blockSize >> 2][];
             for (int kind = 0; kind < words.Length; kind++)
             {
-                words[kind] = ReadWords(reader, ref remaining, (flags & (1 << kind)) != 0);
+                words[kind] = ReadWords(reader, ref remaining);
             }
 
             try
             {
-                return new FrameVideoBoludinTables(blockSize, flags, words);
+                return new FrameVideoBoludinTables(blockSize, words);
             }
             catch (ArgumentException exception)
             {
@@ -168,13 +171,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        static uint[] ReadWords(BinaryReader reader, ref long remaining, bool isLookback)
+        static uint[] ReadWords(BinaryReader reader, ref long remaining)
         {
             int count = reader.ReadInt32();
             remaining -= sizeof(int);
 
             // A damaged count must not make a reader allocate gigabytes.
-            bool fits = count >= 0 && count <= FrameVideoBoludinTables.LongestStoredTable(isLookback) && 4L * count <= remaining;
+            bool fits = count >= 0 && count <= FrameVideoBoludinTables.MaxStoredWords && 4L * count <= remaining;
             if (!fits)
                 throw new InvalidDataException($"The stream's word table holds {count} words, which doesn't fit the table or the file.");
 
@@ -289,7 +292,7 @@ namespace Brian.FrameVideo
 
             if (header.compression == CompressionBoludin)
             {
-                writer.Write(header.boludinTables.flags);
+                writer.Write(0); // The reserved flags field.
                 for (int kind = 0; kind < header.boludinTables.kindCount; kind++)
                 {
                     WriteWords(writer, header.boludinTables.words[kind]);
