@@ -17,9 +17,11 @@ namespace Brian.FrameVideo
         /// <summary>The name of the shader a motion video draws with.</summary>
         public const string MotionShaderName = "Frame Video/UI Motion";
 
-        [SerializeField, HideInInspector]
-        [Tooltip("The motion shader, kept here so a build includes it.")]
-        Shader motionShader;
+        /// <summary>
+        /// The motion shader's path under the package's Resources folder. A build always includes Resources, so the shader loads there
+        /// even when no scene or material references it, as for an image added at runtime.
+        /// </summary>
+        const string MotionShaderResource = "FrameVideoUIMotion";
 
         Texture frameTexture;
         Rect frameUv;
@@ -105,7 +107,7 @@ namespace Brian.FrameVideo
             if (motionMaterial != null)
                 return motionMaterial;
 
-            Shader shader = motionShader != null ? motionShader : Shader.Find(MotionShaderName);
+            Shader shader = Resources.Load<Shader>(MotionShaderResource);
             if (shader == null)
                 return null;
 
@@ -136,10 +138,13 @@ namespace Brian.FrameVideo
             target.SetVector(FrameVideoFrameTextures.ScaleId, motionScale);
         }
 
-        /// <inheritdoc />
-        protected override void OnDestroy()
+        /// <summary>
+        /// Destroys the runtime motion material. Unity disables the image before a script reload, which skips OnDestroy, so the material
+        /// goes here, and the image makes a new one when it draws again.
+        /// </summary>
+        protected override void OnDisable()
         {
-            base.OnDestroy();
+            base.OnDisable();
 
             if (motionMaterial == null)
                 return;
@@ -151,17 +156,6 @@ namespace Brian.FrameVideo
 
             motionMaterial = null;
         }
-
-#if UNITY_EDITOR
-        /// <inheritdoc />
-        protected override void OnValidate()
-        {
-            base.OnValidate();
-
-            if (motionShader == null)
-                motionShader = Shader.Find(MotionShaderName);
-        }
-#endif
 
         /// <inheritdoc />
         protected override void OnPopulateMesh(VertexHelper vh)

@@ -89,7 +89,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Builds the field between stored frames <paramref name="a"/> and <paramref name="b"/>, padded RGBA32 frames of <paramref name="width"/> x <paramref name="height"/>,
-        /// rows bottom first. <paramref name="between"/> holds the decoded frames between them, in order: the i-th sits at (i + 1) / <see cref="FrameVideoMotionSettings.interval"/>.
+        /// rows bottom first. <paramref name="between"/> holds the decoded frames between them, in order: with n of them, the i-th sits at (i + 1) / (n + 1)
+        /// of the way, so the pair before a video's last frame, which can be shorter than the interval, scales by its own gap.
         /// With no frame between, the field is empty and the pair crossfades.
         /// </summary>
         /// <param name="threads">The threads the search and the check run on, 1 for one.</param>
@@ -201,7 +202,7 @@ namespace Brian.FrameVideo
             {
                 byte[] truth = between[i];
                 int tNumerator = i + 1;
-                int tDenominator = settings.interval;
+                int tDenominator = between.Count + 1;
 
                 // Block rows rebuild apart, in slices of whole block rows, so each slice's errors land in its own blocks.
                 Parallel.For(0, gridHeight, options, row =>

@@ -18,8 +18,8 @@ namespace Brian.FrameVideo
     /// Its word tables are a reserved flags field, always 0, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
     /// two for BC1, endpoint words then selector words, and four for BC7, one per 32-bit position.
     /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
-    /// Version 4 adds motion: after the word tables come the motion flags, interval, block size and search range (32-bit integers) and the motion data's
-    /// 64-bit offset in the file; after the frame table, the motion table (per pair, a 64-bit offset from the motion data's start and a 32-bit size);
+    /// Version 4 adds motion: after the word tables come the motion flags, interval, block size, search range and decoded frame count (32-bit integers)
+    /// and the motion data's 64-bit offset in the file; after the frame table, the motion table (per pair, a 64-bit offset from the motion data's start and a 32-bit size);
     /// and after the last frame, the motion fields. A field unpacked is <see cref="FrameVideoMotion.PackField"/>'s layout, and the file stores it
     /// as one LZ4 block, unpacked when packing didn't make it smaller, or as nothing (size 0) when every block crossfades.
     /// A stream without motion is written as version 3, so its bytes don't change.
@@ -37,9 +37,6 @@ namespace Brian.FrameVideo
 
         /// <summary>A <see cref="FrameVideoStreamHeader.motionFlags"/> bit: the stream stores a motion field per pair of neighboring frames.</summary>
         public const int MotionFlagHasMotion = 1;
-
-        /// <summary>A <see cref="FrameVideoStreamHeader.motionFlags"/> bit: the stream also stores a field from its last frame to its first.</summary>
-        public const int MotionFlagLoopPair = 2;
 
         /// <summary>The oldest stream format version this code still reads. Version 1 has no compression field and 12-byte table entries.</summary>
         public const int OldestReadVersion = 1;
@@ -170,9 +167,10 @@ namespace Brian.FrameVideo
             header.motionInterval = reader.ReadInt32();
             header.motionBlockSize = reader.ReadInt32();
             header.motionSearchRange = reader.ReadInt32();
+            header.motionSourceFrameCount = reader.ReadInt32();
             header.motionDataStart = reader.ReadInt64();
 
-            bool hasKnownFlags = (header.motionFlags & ~(MotionFlagHasMotion | MotionFlagLoopPair)) == 0;
+            bool hasKnownFlags = (header.motionFlags & ~MotionFlagHasMotion) == 0;
             if (!hasKnownFlags)
                 throw new InvalidDataException($"The stream sets motion flags {header.motionFlags}, which this code doesn't read. Reimport the video file.");
 
@@ -183,6 +181,10 @@ namespace Brian.FrameVideo
                                     && FrameVideoMotion.IsBlockSize(header.motionBlockSize);
             if (!hasKnownSettings)
                 throw new InvalidDataException($"The stream's motion interval {header.motionInterval} or block size {header.motionBlockSize} isn't one this code reads.");
+
+            bool hasMatchingFrames = FrameVideoTiming.MotionStoredFrameCount(header.motionSourceFrameCount, header.motionInterval) == header.frameCount;
+            if (!hasMatchingFrames)
+                throw new InvalidDataException($"The stream stores {header.frameCount} frames, which doesn't match {header.motionSourceFrameCount} decoded frames at interval {header.motionInterval}.");
         }
 
         static void ReadMotionTable(BinaryReader reader, FrameVideoStreamHeader header, long fileLength)
@@ -214,7 +216,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Reads motion pair <paramref name="pair"/>'s field and unpacks it into <paramref name="field"/>, and returns true,
         /// or clears it and returns false when the pair's field is empty, which crossfades every block.
-        /// Pair k runs from frame k to frame k + 1, and pair <see cref="FrameVideoStreamHeader.frameCount"/> - 1, when the stream has it, from the last frame to frame 0.
+        /// Pair k runs from frame k to frame k + 1.
         /// Reads through <paramref name="stream"/>, as <see cref="ReadFrame"/> does. Throws <see cref="InvalidDataException"/> when the field is damaged.
         /// </summary>
         /// <param name="stream">The open stream file.</param>
@@ -429,6 +431,7 @@ namespace Brian.FrameVideo
                 writer.Write(header.motionInterval);
                 writer.Write(header.motionBlockSize);
                 writer.Write(header.motionSearchRange);
+                writer.Write(header.motionSourceFrameCount);
                 writer.Write(header.motionDataStart);
             }
 
@@ -468,7 +471,7 @@ namespace Brian.FrameVideo
             long tablesSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
 
             // Version 4 adds the motion fields, the motion data's offset and, with motion, the motion table.
-            long motionSize = header.version >= 4 ? 4 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
+            long motionSize = header.version >= 4 ? 5 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
             return fixedFieldsSize + header.blockSize + tablesSize + motionSize + (long)header.frameCount * tableEntrySize;
         }
     }

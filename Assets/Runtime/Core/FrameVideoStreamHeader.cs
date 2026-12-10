@@ -68,8 +68,8 @@ namespace Brian.FrameVideo
         public long frameDataStart;
 
         /// <summary>
-        /// From version 4: <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/> when the stream stores a motion field per pair of neighboring frames,
-        /// plus <see cref="FrameVideoStreamFormat.MotionFlagLoopPair"/> when it also stores one from the last frame to the first. 0 in older versions.
+        /// From version 4: <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/> when the stream stores a motion field per pair of neighboring frames.
+        /// 0 in older versions.
         /// </summary>
         public int motionFlags;
 
@@ -82,10 +82,16 @@ namespace Brian.FrameVideo
         /// <summary>The longest motion the bake searched for, in pixels between two stored frames, when the stream has motion. Recorded for the inspector.</summary>
         public int motionSearchRange;
 
+        /// <summary>
+        /// The number of decoded frames the stored frames stand for, when the stream has motion. The stream stores every <see cref="motionInterval"/>-th
+        /// of them and the last one, and lasts as long as they do: see <see cref="FrameVideoTiming.MotionPositionAt"/>.
+        /// </summary>
+        public int motionSourceFrameCount;
+
         /// <summary>The offset in the file where the motion fields start, after the last frame's data.</summary>
         public long motionDataStart;
 
-        /// <summary>Each pair's offset in bytes from <see cref="motionDataStart"/>. Pair k runs from frame k to frame k + 1, and the loop pair from the last frame to frame 0.</summary>
+        /// <summary>Each pair's offset in bytes from <see cref="motionDataStart"/>. Pair k runs from frame k to frame k + 1.</summary>
         public long[] motionOffsets = new long[0];
 
         /// <summary>Each pair's size in bytes in the file. 0 is an empty field, which crossfades everywhere. <see cref="motionFieldSize"/> is a field stored unpacked.</summary>
@@ -94,11 +100,8 @@ namespace Brian.FrameVideo
         /// <summary>True when the stream stores motion fields.</summary>
         public bool hasMotion => (motionFlags & FrameVideoStreamFormat.MotionFlagHasMotion) != 0;
 
-        /// <summary>True when the stream stores a field from its last frame to its first, for looping playback.</summary>
-        public bool hasLoopPair => hasMotion && (motionFlags & FrameVideoStreamFormat.MotionFlagLoopPair) != 0;
-
-        /// <summary>The number of motion fields: one per pair of neighboring frames, plus the loop pair. 0 without motion.</summary>
-        public int motionPairCount => hasMotion ? Math.Max(0, frameCount - 1) + (hasLoopPair ? 1 : 0) : 0;
+        /// <summary>The number of motion fields: one per pair of neighboring frames. 0 without motion.</summary>
+        public int motionPairCount => hasMotion ? Math.Max(0, frameCount - 1) : 0;
 
         /// <summary>The motion field's width in blocks, over the padded frame.</summary>
         public int motionGridWidth => hasMotion ? FrameVideoMotion.GridSize(width, motionBlockSize) : 0;

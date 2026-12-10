@@ -428,16 +428,16 @@ namespace Brian.FrameVideo
             {
                 FrameVideoMotionSettings motionSettings = MotionSettingsOf(video);
                 header.framesPerSecond = settings.framesPerSecond / motionSettings.interval;
-                header.motionFlags = FrameVideoStreamFormat.MotionFlagHasMotion | (video.wrap == FrameVideoWrap.Loop ? FrameVideoStreamFormat.MotionFlagLoopPair : 0);
+                header.motionFlags = FrameVideoStreamFormat.MotionFlagHasMotion;
                 header.motionInterval = motionSettings.interval;
                 header.motionBlockSize = motionSettings.blockSize;
                 header.motionSearchRange = motionSettings.searchRange;
 
                 int motionThreads = MotionThreadsForTests > 0 ? MotionThreadsForTests : MotionThreads;
                 motion = new FrameVideoMotionBake(readFrame, settings.contentWidth, settings.contentHeight, header.width, header.height, settings.hasAlpha,
-                    header.hasLoopPair, motionSettings, motionThreads, FrameVideoMotionBurst.Kernels);
+                    settings.blackThreshold, motionSettings, motionThreads, FrameVideoMotionBurst.Kernels);
                 readFrame = motion.Read;
-                expectedFrameCount = (expectedFrameCount + motionSettings.interval - 1) / motionSettings.interval;
+                expectedFrameCount = FrameVideoTiming.MotionStoredFrameCount(expectedFrameCount, motionSettings.interval);
             }
 
             try
@@ -532,6 +532,7 @@ namespace Brian.FrameVideo
                                     {
                                         List<byte[]> fields = motion.Finish(out long warpedBlocks, out long motionBlocks, out long fieldBytes);
                                         streamWriter.SetMotionFields(fields);
+                                        header.motionSourceFrameCount = motion.decodedFrameCount;
                                         motionWarpedShare = (double)warpedBlocks / Math.Max(1, motionBlocks);
                                         motionStep = $"; motion fields for {fields.Count} pairs took {motion.buildTimeTotal.TotalSeconds:0.0} s over up to {motion.threadCount} threads, "
                                                      + $"{motion.buildTimeTotal.TotalMilliseconds / Math.Max(1, fields.Count):0.0} ms per pair, {fieldBytes / Math.Max(1, fields.Count)} bytes per pair, "
@@ -687,6 +688,7 @@ namespace Brian.FrameVideo
             video.framesPerSecond = header.framesPerSecond;
             video.textureFormat = (TextureFormat)header.textureFormat;
             video.motionInterval = header.hasMotion ? header.motionInterval : 0;
+            video.motionSourceFrames = header.hasMotion ? header.motionSourceFrameCount : 0;
         }
 
         /// <summary>

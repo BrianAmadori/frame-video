@@ -62,7 +62,7 @@ Shader "Frame Video/UI Motion"
 
             #include "UnityCG.cginc"
             #include "UnityUI.cginc"
-            #include "FrameVideoSampleMotion.hlsl"
+            #include "../Shaders/FrameVideoSampleMotion.hlsl"
 
             #pragma multi_compile_local _ UNITY_UI_CLIP_RECT
             #pragma multi_compile_local _ UNITY_UI_ALPHACLIP

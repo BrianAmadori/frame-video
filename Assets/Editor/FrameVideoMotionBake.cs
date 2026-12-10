@@ -8,7 +8,8 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Stands between the decoder and the bake for a video baked with motion: it passes on every Nth decoded frame, which the bake compresses
-    /// and stores, and builds each pair's motion field from the two stored frames and the decoded frames between them, on worker threads.
+    /// and stores, plus the last decoded frame when the decode ends between them, so the video ends on the source's last frame.
+    /// It builds each pair's motion field from the two stored frames and the decoded frames between them, on worker threads.
     /// Fields build apart and land in pair order, so the stream doesn't depend on the thread count.
     /// </summary>
     sealed class FrameVideoMotionBake : IDisposable
@@ -16,7 +17,7 @@ namespace Brian.FrameVideo
         readonly FrameVideoBaker.FrameReader source;
         readonly int contentWidth, contentHeight, width, height;
         readonly bool hasAlpha;
-        readonly bool hasLoopPair;
+        readonly int blackThreshold;
         readonly FrameVideoMotionSettings settings;
         readonly FrameVideoMotionKernels kernels;
         readonly SemaphoreSlim slots;
@@ -24,9 +25,10 @@ namespace Brian.FrameVideo
         readonly List<byte[]> between = new List<byte[]>();
         readonly Stopwatch buildTime = new Stopwatch();
         long buildTicks;
-        byte[] firstStored;
         byte[] lastStored;
+        byte[] lastBetween;
         bool hasEnded;
+        int decodedFrames;
 
         /// <param name="source">The decoder's frames, every one, at the content size.</param>
         /// <param name="contentWidth">The decoded frames' width.</param>
@@ -34,11 +36,11 @@ namespace Brian.FrameVideo
         /// <param name="width">The stream's padded width, which the field covers.</param>
         /// <param name="height">The stream's padded height.</param>
         /// <param name="hasAlpha">True for a BC7 video with alpha, whose search ignores invisible color and whose check scores over gray.</param>
-        /// <param name="hasLoopPair">True to build a field from the last stored frame to the first too, for a looping video.</param>
+        /// <param name="blackThreshold">An opaque video's black threshold: blocks the bake stores as black are black in the frames the search and the check see too.</param>
         /// <param name="settings">The motion settings.</param>
         /// <param name="threads">The most fields that build at once, each on one thread.</param>
         /// <param name="kernels">The search's loops, such as their Burst entry points.</param>
-        public FrameVideoMotionBake(FrameVideoBaker.FrameReader source, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, bool hasLoopPair,
+        public FrameVideoMotionBake(FrameVideoBaker.FrameReader source, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, int blackThreshold,
             FrameVideoMotionSettings settings, int threads, FrameVideoMotionKernels kernels)
         {
             settings.Check();
@@ -48,7 +50,7 @@ namespace Brian.FrameVideo
             this.width = width;
             this.height = height;
             this.hasAlpha = hasAlpha;
-            this.hasLoopPair = hasLoopPair;
+            this.blackThreshold = hasAlpha ? 0 : blackThreshold;
             this.settings = settings;
             this.kernels = kernels;
             slots = new SemaphoreSlim(Math.Max(1, threads));
@@ -61,66 +63,85 @@ namespace Brian.FrameVideo
         /// <summary>The fields' build time summed over their threads.</summary>
         public TimeSpan buildTimeTotal => TimeSpan.FromTicks(Interlocked.Read(ref buildTicks));
 
+        /// <summary>The number of frames the decoder gave so far, stored or not.</summary>
+        public int decodedFrameCount => decodedFrames;
+
         /// <summary>
         /// A <see cref="FrameVideoBaker.FrameReader"/>: fills <paramref name="buffer"/> with the next stored frame, reading past the frames between,
-        /// and returns its size, 0 once the frames ended, or -1 when the read was canceled.
+        /// and returns its size, 0 once the frames ended, or -1 when the read was canceled. When the decode ends among the frames between,
+        /// the last of them is the video's last frame, so it is stored too, and its pair is shorter than the interval.
         /// </summary>
         public int Read(byte[] buffer, Func<bool> isCanceled)
         {
             if (hasEnded)
                 return 0;
 
-            if (firstStored != null)
+            if (lastStored != null)
             {
-                // The frames between this stored frame and the next. The decode can end among them.
                 while (between.Count < settings.interval - 1)
                 {
                     int readBetween = source(buffer, isCanceled);
-                    if (readBetween <= 0)
-                        return End(readBetween);
+                    if (readBetween < 0)
+                        return readBetween;
 
+                    if (readBetween == 0)
+                        return EndAmongFramesBetween(buffer);
+
+                    decodedFrames++;
                     between.Add(Padded(buffer));
+                    if (lastBetween == null || lastBetween.Length != buffer.Length)
+                        lastBetween = new byte[buffer.Length];
+
+                    Buffer.BlockCopy(buffer, 0, lastBetween, 0, buffer.Length);
                 }
             }
 
             int read = source(buffer, isCanceled);
-            if (read <= 0)
-                return End(read);
+            if (read < 0)
+                return read;
 
-            byte[] stored = Padded(buffer);
-            if (firstStored == null)
-            {
-                firstStored = stored;
-            }
-            else
+            if (read == 0)
+                return EndAmongFramesBetween(buffer);
+
+            decodedFrames++;
+            Store(buffer);
+            return read;
+        }
+
+        /// <summary>
+        /// Ends the frames after the decode ended: with frames read past the last stored one, the last of them becomes the last stored frame,
+        /// and its content goes into <paramref name="buffer"/>. Returns its size, or 0 when there was none.
+        /// </summary>
+        int EndAmongFramesBetween(byte[] buffer)
+        {
+            hasEnded = true;
+            if (between.Count == 0)
+                return 0;
+
+            between.RemoveAt(between.Count - 1);
+            Buffer.BlockCopy(lastBetween, 0, buffer, 0, buffer.Length);
+            Store(buffer);
+            return buffer.Length;
+        }
+
+        void Store(byte[] content)
+        {
+            byte[] stored = Padded(content);
+            if (lastStored != null)
             {
                 StartBuild(lastStored, between.ToArray(), stored);
                 between.Clear();
             }
 
             lastStored = stored;
-            return read;
-        }
-
-        int End(int read)
-        {
-            if (read < 0)
-                return read;
-
-            hasEnded = true;
-            return 0;
         }
 
         /// <summary>
-        /// Waits for every field, adds the loop pair's when the video loops, and returns their stored bytes in pair order.
-        /// Throws what a build threw. <paramref name="warpedBlocks"/> and <paramref name="blockCount"/> count over every pair.
+        /// Waits for every field and returns their stored bytes in pair order. Throws what a build threw.
+        /// <paramref name="warpedBlocks"/> and <paramref name="blockCount"/> count over every pair.
         /// </summary>
         public List<byte[]> Finish(out long warpedBlocks, out long blockCount, out long storedBytes)
         {
-            // The loop pair goes from the last stored frame to the first, through the frames the decode gave after the last stored one.
-            if (hasLoopPair && firstStored != null)
-                StartBuild(lastStored, between.ToArray(), firstStored);
-
             List<byte[]> fields = new List<byte[]>(builds.Count);
             warpedBlocks = 0;
             blockCount = 0;
@@ -175,7 +196,38 @@ namespace Brian.FrameVideo
                 }
             }
 
+            if (blackThreshold > 0)
+                BlackOutEmptyBlocks(padded);
+
             return padded;
+        }
+
+        /// <summary>Makes every block the bake stores as empty, at or below the black threshold, opaque black, as the stream shows it.</summary>
+        void BlackOutEmptyBlocks(byte[] padded)
+        {
+            int blocksWide = width / FrameVideoBlockMap.BlockPixels;
+            int blockRows = height / FrameVideoBlockMap.BlockPixels;
+            bool[] storedBlocks = new bool[blocksWide * blockRows];
+            FrameVideoBlockMap.FindStoredBlocks(padded, width, height, false, blackThreshold, storedBlocks, 0, blockRows);
+
+            for (int block = 0; block < storedBlocks.Length; block++)
+            {
+                if (storedBlocks[block])
+                    continue;
+
+                int x0 = block % blocksWide * FrameVideoBlockMap.BlockPixels, y0 = block / blocksWide * FrameVideoBlockMap.BlockPixels;
+                for (int y = y0; y < y0 + FrameVideoBlockMap.BlockPixels; y++)
+                {
+                    for (int x = x0; x < x0 + FrameVideoBlockMap.BlockPixels; x++)
+                    {
+                        int i = (y * width + x) * 4;
+                        padded[i] = 0;
+                        padded[i + 1] = 0;
+                        padded[i + 2] = 0;
+                        padded[i + 3] = 255;
+                    }
+                }
+            }
         }
 
         /// <summary>Waits for the fields still building, as after a cancel, so none runs on once the bake ends.</summary>

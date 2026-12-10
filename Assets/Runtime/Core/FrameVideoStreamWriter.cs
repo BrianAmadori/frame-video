@@ -115,10 +115,10 @@ namespace Brian.FrameVideo
         IReadOnlyList<byte[]> motionFields;
 
         /// <summary>
-        /// Gives the stream's motion fields, as <see cref="FrameVideoMotionField.Build"/> stores them, one per pair in order:
-        /// frame k to frame k + 1 for every frame but the last, then, when the header sets <see cref="FrameVideoStreamFormat.MotionFlagLoopPair"/>,
-        /// the last frame to frame 0. Call it before <see cref="Finish"/>, which writes them after the frames, when the header sets
-        /// <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/>. It touches nothing <see cref="CommitFrame"/> does, so frames may still be committing.
+        /// Gives the stream's motion fields, as <see cref="FrameVideoMotionField.Build"/> stores them, one per pair in order: frame k to frame k + 1
+        /// for every frame but the last. Call it before <see cref="Finish"/>, which writes them after the frames, when the header sets
+        /// <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/>, and set <see cref="FrameVideoStreamHeader.motionSourceFrameCount"/> by then too.
+        /// It touches nothing <see cref="CommitFrame"/> does, so frames may still be committing.
         /// </summary>
         public void SetMotionFields(IReadOnlyList<byte[]> fields)
         {

@@ -51,6 +51,18 @@ namespace Brian.FrameVideo
         /// <summary>The motion field's texture, or a black one before the first field.</summary>
         public Texture motion => motionTexture != null ? (Texture)motionTexture : Texture2D.blackTexture;
 
+        /// <summary>
+        /// True while a frame between this one and the next should show, at <paramref name="fraction"/> above 0, but the next frame or the field
+        /// isn't uploaded yet, as just after a jump: the surface then calls <see cref="UpdateNext"/> each frame until it is.
+        /// </summary>
+        public bool IsWaitingForNext(double fraction)
+        {
+            if (!hasMotionStream || currentFrame < 0 || fraction <= 0 || canBlend)
+                return false;
+
+            return currentFrame + 1 < header.frameCount;
+        }
+
         /// <summary>True when the next frame and the field are both uploaded, so a shader may blend toward the next frame.</summary>
         public bool canBlend => isNextReady && motionFrame == currentFrame && currentFrame >= 0;
 
@@ -143,9 +155,6 @@ namespace Brian.FrameVideo
 
             int following = currentFrame + 1;
             if (following >= header.frameCount)
-                following = header.hasLoopPair ? 0 : -1;
-
-            if (following < 0)
                 return;
 
             if (motionFrame != currentFrame)
@@ -160,7 +169,7 @@ namespace Brian.FrameVideo
 
             if (!isNextReady)
             {
-                byte[] pixels = reader.PeekReadyFrame(following);
+                byte[] pixels = reader.PeekOrRequestFrame(following);
                 if (pixels == null)
                     return;
 

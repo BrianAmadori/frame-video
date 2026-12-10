@@ -148,6 +148,7 @@ namespace Brian.FrameVideo
                 motionInterval = sourceHeader.motionInterval,
                 motionBlockSize = sourceHeader.motionBlockSize,
                 motionSearchRange = sourceHeader.motionSearchRange,
+                motionSourceFrameCount = sourceHeader.motionSourceFrameCount,
                 motionOffsets = sourceHeader.motionOffsets,
                 motionPackedSizes = sourceHeader.motionPackedSizes,
                 width = sourceHeader.width,

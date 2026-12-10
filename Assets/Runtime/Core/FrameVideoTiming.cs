@@ -42,29 +42,75 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the stored frame shown at <paramref name="time"/> seconds and how far playback has moved from it toward the next one, 0 to below 1,
-        /// for a video whose shader blends between neighboring frames. The frame is <see cref="FrameAt"/>'s.
-        /// Hold gives 0 at and past the last frame, and before the start. Loop moves from the last frame toward frame 0 only when
-        /// <paramref name="hasLoopPair"/>, since only then is there a field between them; otherwise it gives 0 there.
+        /// The number of frames a motion bake stores from <paramref name="sourceFrameCount"/> decoded frames at <paramref name="interval"/>:
+        /// frames 0, interval, 2 x interval and so on, plus the last decoded frame when it isn't among them, so the video ends on it.
+        /// </summary>
+        public static int MotionStoredFrameCount(int sourceFrameCount, int interval)
+        {
+            if (sourceFrameCount <= 0)
+                return 0;
+
+            int last = sourceFrameCount - 1;
+            return last / interval + 1 + (last % interval != 0 ? 1 : 0);
+        }
+
+        /// <summary>
+        /// The length in seconds of a video baked with motion: its decoded frames at the decode rate, the stored rate times the interval,
+        /// the same as the source's, whatever the interval.
+        /// </summary>
+        public static double MotionLength(double framesPerSecond, int interval, int sourceFrameCount)
+        {
+            return sourceFrameCount / (framesPerSecond * interval);
+        }
+
+        /// <summary>
+        /// The time in seconds at which stored frame <paramref name="frame"/> of a video baked with motion starts to show: its decoded frame's time.
+        /// Stored frames sit every <paramref name="interval"/> decoded frames, and the last one on the last decoded frame.
+        /// </summary>
+        public static double MotionFrameStart(int frame, double framesPerSecond, int interval, int frameCount, int sourceFrameCount)
+        {
+            double sourceFrame = frame >= frameCount - 1 ? sourceFrameCount - 1 : (double)frame * interval;
+            return sourceFrame / (framesPerSecond * interval);
+        }
+
+        /// <summary>
+        /// Returns the stored frame a video baked with motion shows at <paramref name="time"/> seconds, and how far playback has moved from it
+        /// toward the next stored frame, 0 to below 1. Stored frame k stands for decoded frame k x interval, and the last stored frame for the
+        /// last decoded frame, which shows for one decoded frame's time, as in the source. So the pair before it can be shorter than the interval,
+        /// and its fraction counts in its own decoded frames. The video lasts as long as its source: Hold shows the last frame alone from its
+        /// decoded frame's time on and frame 0 before the start, and Loop repeats every <see cref="MotionLength"/>.
         /// </summary>
         /// <param name="time">Playback time in seconds.</param>
-        /// <param name="framesPerSecond">The video's stored frame rate. Must be above 0.</param>
-        /// <param name="frameCount">The video's number of stored frames. Must be above 0.</param>
+        /// <param name="framesPerSecond">The stored frame rate, the decode rate divided by <paramref name="interval"/>. Must be above 0.</param>
+        /// <param name="frameCount">The number of stored frames.</param>
+        /// <param name="interval">How many decoded frames a stored frame stands for.</param>
+        /// <param name="sourceFrameCount">The number of decoded frames.</param>
         /// <param name="wrap">What the video shows past its last frame.</param>
-        /// <param name="hasLoopPair">True when the video blends from its last frame to its first.</param>
         /// <param name="fraction">Receives how far playback is from the returned frame toward the next.</param>
-        public static int PositionAt(double time, double framesPerSecond, int frameCount, FrameVideoWrap wrap, bool hasLoopPair, out double fraction)
+        public static int MotionPositionAt(double time, double framesPerSecond, int frameCount, int interval, int sourceFrameCount, FrameVideoWrap wrap, out double fraction)
         {
-            int frame = FrameAt(time, framesPerSecond, frameCount, wrap);
-            double position = time * framesPerSecond;
-            fraction = position - Math.Floor(position);
+            if (framesPerSecond <= 0)
+                throw new ArgumentOutOfRangeException(nameof(framesPerSecond), framesPerSecond, "A frame video needs a frame rate above 0.");
 
-            bool isBeforeStart = wrap == FrameVideoWrap.Hold && position < 0;
-            bool isAtLastFrame = frame == frameCount - 1;
-            bool blendsPastLast = wrap == FrameVideoWrap.Loop && hasLoopPair;
-            if (isBeforeStart || (isAtLastFrame && !blendsPastLast))
-                fraction = 0;
+            if (frameCount <= 0 || interval <= 0 || sourceFrameCount <= 0)
+                throw new ArgumentOutOfRangeException(nameof(frameCount), frameCount, "A motion video needs stored frames, an interval and decoded frames.");
 
+            fraction = 0;
+            double position = time * framesPerSecond * interval;
+            if (wrap == FrameVideoWrap.Loop)
+                position -= Math.Floor(position / sourceFrameCount) * sourceFrameCount;
+
+            int last = frameCount - 1;
+            if (position < 0)
+                return 0;
+
+            if (position >= sourceFrameCount - 1)
+                return last;
+
+            int frame = Math.Min((int)Math.Floor(position / interval), last);
+            int start = frame * interval;
+            int gap = frame == last - 1 ? sourceFrameCount - 1 - start : interval;
+            fraction = gap > 0 ? Math.Min((position - start) / gap, 1) : 0;
             return frame;
         }
 

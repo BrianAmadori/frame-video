@@ -135,7 +135,8 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(5, header.frameCount);
             Assert.AreEqual(5f, header.framesPerSecond);
             Assert.AreEqual(4, header.motionPairCount);
-            Assert.IsFalse(header.hasLoopPair);
+            Assert.AreEqual(9, header.motionSourceFrameCount);
+            Assert.AreEqual(0.9f, video.length, 1e-5f);
             Assert.AreEqual(2, video.motionInterval);
             Assert.AreEqual(5f, video.framesPerSecond);
             StringAssert.StartsWith("every 2nd frame", video.motionResult);
@@ -167,17 +168,51 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(one, four);
         }
 
-        [Test]
-        public void BakeFrames_LoopingWithMotion_AddsThePairFromTheLastFrameToTheFirst()
+        // D decoded frames at interval N store 0, N, 2N and so on plus the last decoded frame, and last D / 10 s at 10 fps decoded.
+        // The pair before the last frame is (D - 1) - (stored - 2) x N decoded frames long, and moves 4 px per decoded frame.
+        [TestCase(5, 2)] // 0, 2, 4: the last pair is 2 frames long, 8 px.
+        [TestCase(7, 2)] // 0, 2, 4, 6: 8 px.
+        [TestCase(5, 3)] // 0, 3, 4: the last pair is 1 frame long, with no frame between, so it crossfades.
+        [TestCase(7, 3)] // 0, 3, 6: 12 px.
+        public void BakeFrames_WithMotion_KeepsTheSourcesLength(int decodedFrames, int interval)
         {
-            // 8 frames store 0, 2, 4 and 6. Frame 7 sits between frame 6 and the loop back to frame 0.
-            video.wrap = FrameVideoWrap.Loop;
-            string path = Bake(MovingNoise(8), "Loop.fvstream");
+            video.storedFrameInterval = interval;
+            if (interval == 3)
+                video.motionSearchRange = FrameVideoMotionSearchRange.Pixels16;
 
-            FrameVideoStreamHeader header = ReadHeader(path, out byte[][] _);
-            Assert.AreEqual(4, header.frameCount);
-            Assert.IsTrue(header.hasLoopPair);
-            Assert.AreEqual(4, header.motionPairCount);
+            FrameVideoStreamHeader header = ReadHeader(Bake(MovingNoise(decodedFrames), $"Length{decodedFrames}x{interval}.fvstream"), out byte[][] fields);
+
+            int stored = FrameVideoTiming.MotionStoredFrameCount(decodedFrames, interval);
+            Assert.AreEqual(stored, header.frameCount);
+            Assert.AreEqual(decodedFrames, header.motionSourceFrameCount);
+            Assert.AreEqual(decodedFrames / 10f, video.length, 1e-5f);
+            Assert.AreEqual(stored - 1, video.FrameAt(video.length - 0.01f), "the last decoded frame's time shows the last stored frame");
+            Assert.AreEqual(stored - 1, video.FrameAt(video.length + 1), "Hold ends on the last stored frame");
+
+            int lastGap = decodedFrames - 1 - (stored - 2) * interval;
+            if (lastGap == 1)
+            {
+                Assert.AreEqual(0, header.motionPackedSizes[stored - 2], "a pair with no frame between crossfades");
+                return;
+            }
+
+            int blockCount = header.motionGridWidth * header.motionGridHeight;
+            int block = 3 * 8 + 3;
+            Assert.AreEqual(4 * lastGap, (sbyte)fields[stored - 2][block], "the last pair's vector spans its own gap");
+            Assert.AreEqual(1, (fields[stored - 2][blockCount * 2 + (block >> 3)] >> (block & 7)) & 1);
+        }
+
+        [Test]
+        public void BakeFrames_LoopingWithMotion_RepeatsEveryDecodedFrame()
+        {
+            // 8 frames store 0, 2, 4, 6 and 7, and loop every 0.8 s.
+            video.wrap = FrameVideoWrap.Loop;
+            ReadHeader(Bake(MovingNoise(8), "Loop.fvstream"), out byte[][] _);
+
+            Assert.AreEqual(5, video.frameCount);
+            Assert.AreEqual(0.8f, video.length, 1e-5f);
+            Assert.AreEqual(0, video.FrameAt(0.85f));
+            Assert.AreEqual(4, video.FrameAt(0.75f));
         }
 
         [Test]
@@ -243,10 +278,52 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreNotEqual(block.GetTexture("_BaseMap"), block.GetTexture("_FrameVideoNext"));
                 Assert.IsNotNull(block.GetTexture("_FrameVideoMotion"));
 
-                // The video's last frame has no pair after it, so it shows alone.
-                surface.Show(video, 0.9f);
+                // The video's last frame shows alone, for its own decoded frame.
+                surface.Show(video, 0.85f);
                 meshRenderer.GetPropertyBlock(block, 0);
                 Assert.AreEqual(0f, block.GetVector("_FrameVideoMotionParams").x);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(owner);
+                UnityEngine.Object.DestroyImmediate(material);
+            }
+        }
+
+        [Test]
+        public void Surface_JumpingBackward_BlendsOnceTheNextFrameIsReadWithoutAnotherShow()
+        {
+            // A scrubbed Timeline or a paused director shows a time once. After a jump backward, the read-ahead turns backward,
+            // yet the surface must still get the frame after the shown one and start blending on its own.
+            video.streamId = "motion-id";
+            video.streamPathOverride = Bake(MovingNoise(9), "Backward.fvstream");
+
+            Material material = new Material(Shader.Find(FrameVideoMotionMaterial.ShaderName));
+            GameObject owner = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            try
+            {
+                MeshRenderer meshRenderer = owner.GetComponent<MeshRenderer>();
+                meshRenderer.sharedMaterial = material;
+                FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
+                surface.textureProperty = "_BaseMap";
+
+                // Stored frames sit every 0.2 s. Show the last one, then jump back to half way between stored frames 1 and 2.
+                surface.Show(video, 0.85f);
+                surface.Show(video, 0.3f);
+
+                // Only polling runs from here on, as the surface's update does: no other Show.
+                MaterialPropertyBlock block = new MaterialPropertyBlock();
+                float t = 0;
+                for (int attempt = 0; attempt < 200 && t == 0; attempt++)
+                {
+                    surface.PollBlendFrame();
+                    meshRenderer.GetPropertyBlock(block, 0);
+                    t = block.GetVector("_FrameVideoMotionParams").x;
+                    if (t == 0)
+                        Thread.Sleep(10);
+                }
+
+                Assert.AreEqual(0.5f, t, 1e-4f, "the frame after the shown one arrived and the blend started");
             }
             finally
             {

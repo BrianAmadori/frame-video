@@ -401,6 +401,10 @@ namespace Brian.FrameVideo
 
         void OnEnable()
         {
+#if UNITY_EDITOR
+            EditorApplication.update -= PollBlendFrameInEditor;
+            EditorApplication.update += PollBlendFrameInEditor;
+#endif
             playbackState = FrameVideoPlaybackState.Stopped;
             usesClock = false;
             RestartClock();
@@ -418,6 +422,9 @@ namespace Brian.FrameVideo
 
         void OnDisable()
         {
+#if UNITY_EDITOR
+            EditorApplication.update -= PollBlendFrameInEditor;
+#endif
             // A disabled surface is stopped, with its clock at the start, as after Stop.
             FrameVideoPlaybackState previous = playbackState;
             int version = SetState(FrameVideoPlaybackState.Stopped);
@@ -516,6 +523,9 @@ namespace Brian.FrameVideo
         /// <summary>The video's length from its frame count and rate, in double precision. Call it only with a baked video.</summary>
         double ClockLength()
         {
+            if (video.hasMotionTiming)
+                return FrameVideoTiming.MotionLength(video.framesPerSecond, video.motionInterval, video.motionSourceFrames);
+
             return video.frameCount / (double)video.framesPerSecond;
         }
 
@@ -527,9 +537,19 @@ namespace Brian.FrameVideo
 
             SyncClockToVideo();
             StartClock();
-            int frame = FrameVideoPlaybackClock.FrameAt(clock, video.framesPerSecond, video.frameCount, video.wrap, playsBackward);
-            shownFraction = ClockFraction(clock, frame);
-            return frame;
+            shownFraction = 0;
+
+            // A video baked with motion blends while playing forward. Backward it shows its stored frames, since the fields run forward.
+            if (video.hasMotionTiming)
+            {
+                int motionFrame = MotionFrameAt(video, clock, out double fraction);
+                if (!playsBackward)
+                    shownFraction = fraction;
+
+                return motionFrame;
+            }
+
+            return FrameVideoPlaybackClock.FrameAt(clock, video.framesPerSecond, video.frameCount, video.wrap, playsBackward);
         }
 
         void Seek(double position)
@@ -550,6 +570,12 @@ namespace Brian.FrameVideo
             SyncClockToVideo();
             StartClock();
             int clamped = Mathf.Clamp(target, 0, video.frameCount - 1);
+            if (video.hasMotionTiming)
+            {
+                SeekTo(FrameVideoTiming.MotionFrameStart(clamped, video.framesPerSecond, video.motionInterval, video.frameCount, video.motionSourceFrames));
+                return;
+            }
+
             SeekTo(FrameVideoPlaybackClock.FrameStart(clamped, video.framesPerSecond, playsBackward));
         }
 
@@ -768,6 +794,8 @@ namespace Brian.FrameVideo
 
         void LateUpdate()
         {
+            PollBlendFrame();
+
             // Shows a time that code wrote, after any Animator has written its keys this frame.
             if (!usesClock)
                 ShowFields(time);
@@ -866,36 +894,18 @@ namespace Brian.FrameVideo
             if (frameVideo == null || !frameVideo.isBaked)
                 return -1;
 
-            if (frameVideo.motionInterval <= 0)
+            if (!frameVideo.hasMotionTiming)
                 return frameVideo.FrameAt(shownTime);
 
-            int frame = FrameVideoTiming.PositionAt(shownTime, frameVideo.framesPerSecond, frameVideo.frameCount, frameVideo.wrap, HasLoopPair(frameVideo), out double fraction);
+            int frame = MotionFrameAt(frameVideo, shownTime, out double fraction);
             shownFraction = fraction;
             return frame;
         }
 
-        /// <summary>True when <paramref name="frameVideo"/> blends from its last frame to its first: a motion bake adds that pair when the video loops.</summary>
-        static bool HasLoopPair(FrameVideo frameVideo)
+        static int MotionFrameAt(FrameVideo frameVideo, double shownTime, out double fraction)
         {
-            return frameVideo.motionInterval > 0 && frameVideo.wrap == FrameVideoWrap.Loop;
-        }
-
-        /// <summary>
-        /// How far clock position <paramref name="position"/> is past <paramref name="frame"/>, 0 to below 1, for a video baked with motion playing forward.
-        /// Backward play shows stored frames alone, since the fields run forward.
-        /// </summary>
-        double ClockFraction(double position, int frame)
-        {
-            if (video.motionInterval <= 0 || playsBackward)
-                return 0;
-
-            bool isAtEnd = frame == video.frameCount - 1 && !HasLoopPair(video);
-            if (isAtEnd)
-                return 0;
-
-            double frames = position * video.framesPerSecond;
-            double fraction = frames - Math.Floor(frames + 1e-6);
-            return fraction < 0 ? 0 : fraction;
+            return FrameVideoTiming.MotionPositionAt(shownTime, frameVideo.framesPerSecond, frameVideo.frameCount, frameVideo.motionInterval,
+                frameVideo.motionSourceFrames, frameVideo.wrap, out fraction);
         }
 
         /// <summary>
@@ -967,6 +977,22 @@ namespace Brian.FrameVideo
                 frameTextures.UpdateNext(reader);
 
             // Pushed on every call, so a filter mode change, an image added after the frame showed, or a new t takes effect.
+            PushShownFrame(frameVideo);
+
+            if (isShown)
+                return;
+
+            // The step that showed it queues its events after its state events.
+            shownFrameSequence++;
+            hasUnreportedFrame = true;
+            unreportedSequence = shownFrameSequence;
+            unreportedFrame = frame;
+            isUnreportedFrameLate = isReadLate;
+        }
+
+        /// <summary>Puts the shown frame, and for a motion video the next frame, the field and t, on the image and the renderer.</summary>
+        void PushShownFrame(FrameVideo frameVideo)
+        {
             frameTextures.SetFilterMode(frameVideo.filterMode);
 
             if (TryGetComponent(out FrameVideoImage image))
@@ -980,17 +1006,44 @@ namespace Brian.FrameVideo
 
             if (TryGetComponent(out Renderer targetRenderer))
                 ShowOnRenderer(targetRenderer);
+        }
 
-            if (isShown)
+        /// <summary>
+        /// While the shown frame of a motion video waits for the next stored frame to blend toward, as after a jump or a scrub, uploads it once
+        /// the reader has it and pushes the frame again, then asks the editor to draw. Nothing else may show the surface again meanwhile:
+        /// a paused director or a scrubbed Timeline in edit mode evaluates once. Returns true when the blend started.
+        /// </summary>
+        internal bool PollBlendFrame()
+        {
+            bool isWaiting = reader != null && shownVideo != null && frameTextures.IsWaitingForNext(shownFraction);
+            if (!isWaiting)
+                return false;
+
+            frameTextures.UpdateNext(reader);
+            if (!frameTextures.canBlend)
+                return false;
+
+            PushShownFrame(shownVideo);
+#if UNITY_EDITOR
+            if (!Application.isPlaying)
+            {
+                EditorApplication.QueuePlayerLoopUpdate();
+                UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+            }
+#endif
+            return true;
+        }
+
+#if UNITY_EDITOR
+        /// <summary>Polls for the blend frame in edit mode, where LateUpdate runs only when something else changes.</summary>
+        void PollBlendFrameInEditor()
+        {
+            if (this == null || Application.isPlaying)
                 return;
 
-            // The step that showed it queues its events after its state events.
-            shownFrameSequence++;
-            hasUnreportedFrame = true;
-            unreportedSequence = shownFrameSequence;
-            unreportedFrame = frame;
-            isUnreportedFrameLate = isReadLate;
+            PollBlendFrame();
         }
+#endif
 
         /// <summary>
         /// Raises <see cref="OnError"/> for a frame of <paramref name="frameVideo"/> that couldn't be read,

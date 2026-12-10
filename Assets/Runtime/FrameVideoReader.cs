@@ -20,6 +20,12 @@ namespace Brian.FrameVideo
 
         const int ReadAheadCount = RingSize - 1;
 
+        /// <summary>
+        /// The ring plus one spare buffer, used only in a motion stream: it holds the frame after the shown one, which the shader blends toward,
+        /// whichever way the video plays or scrubs.
+        /// </summary>
+        const int SlotCount = RingSize + 1;
+
         enum SlotState
         {
             Free,
@@ -49,7 +55,7 @@ namespace Brian.FrameVideo
         /// <summary>Guards the open file and the packed and frame data buffers, which one read at a time uses.</summary>
         readonly object fileGate = new object();
 
-        readonly Slot[] slots = new Slot[RingSize];
+        readonly Slot[] slots = new Slot[SlotCount];
         readonly List<int> heldFrames = new List<int>(RingSize);
         readonly List<int> framesToDrop = new List<int>(RingSize);
         readonly List<int> framesToRequest = new List<int>(RingSize);
@@ -86,7 +92,7 @@ namespace Brian.FrameVideo
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
         {
-            for (int i = 0; i < RingSize; i++)
+            for (int i = 0; i < slots.Length; i++)
             {
                 slots[i] = new Slot();
             }
@@ -136,7 +142,7 @@ namespace Brian.FrameVideo
             {
                 heldFrames.Clear();
 
-                for (int i = 0; i < RingSize; i++)
+                for (int i = 0; i < slots.Length; i++)
                 {
                     if (slots[i].state != SlotState.Free)
                         heldFrames.Add(slots[i].frame);
@@ -144,7 +150,16 @@ namespace Brian.FrameVideo
 
                 FrameVideoReadAhead.Plan(frame, frameCount, video.wrap, ReadAheadCount, direction, heldFrames, framesToDrop, framesToRequest);
 
-                for (int i = 0; i < RingSize; i++)
+                // A motion stream keeps the frame after the shown one too, which the shader blends toward, even while playing or scrubbing backward.
+                int following = FollowingFrame(headerValue, frame);
+                if (following >= 0)
+                {
+                    framesToDrop.Remove(following);
+                    if (!heldFrames.Contains(following) && !framesToRequest.Contains(following))
+                        framesToRequest.Insert(0, following);
+                }
+
+                for (int i = 0; i < slots.Length; i++)
                 {
                     Slot slot = slots[i];
                     bool isDropped = slot.state != SlotState.Free && framesToDrop.Contains(slot.frame);
@@ -221,16 +236,39 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns <paramref name="frame"/>'s pixels when the reader already read it, as the frame after the shown one while playing forward, or null.
-        /// Neither waits nor changes what the reader reads ahead. The returned buffer stays valid until the next <see cref="Take"/>.
+        /// Returns <paramref name="frame"/>'s pixels when the reader has read it, as the frame after the shown one, or null.
+        /// When the reader doesn't hold it yet, asks the worker to read it into a free buffer, so a later call gets it. Never waits.
+        /// The returned buffer stays valid until the next <see cref="Take"/>.
         /// </summary>
-        public byte[] PeekReadyFrame(int frame)
+        public byte[] PeekOrRequestFrame(int frame)
         {
             lock (gate)
             {
+                if (headerValue == null || frame < 0 || frame >= headerValue.frameCount)
+                    return null;
+
                 Slot slot = FindHeld(frame);
-                return slot != null && slot.state == SlotState.Ready ? slot.pixels : null;
+                if (slot != null)
+                    return slot.state == SlotState.Ready ? slot.pixels : null;
+
+                Slot free = FindFreeSlot(false);
+                if (free != null)
+                {
+                    Claim(free, frame);
+                    FrameVideoWorker.Enqueue(this, Array.IndexOf(slots, free), free.generation);
+                }
+
+                return null;
             }
+        }
+
+        /// <summary>The frame a motion stream blends toward from <paramref name="frame"/>, or -1 when it has none, as without motion.</summary>
+        static int FollowingFrame(FrameVideoStreamHeader header, int frame)
+        {
+            if (header == null || !header.hasMotion)
+                return -1;
+
+            return frame + 1 < header.frameCount ? frame + 1 : -1;
         }
 
         /// <summary>
@@ -305,8 +343,17 @@ namespace Brian.FrameVideo
 
                 lock (gate)
                 {
-                    for (int i = 0; i < RingSize; i++)
+                    for (int i = 0; i < slots.Length; i++)
                     {
+                        // The spare buffer is for motion streams only.
+                        bool isUsed = i < RingSize || openedHeader.hasMotion;
+                        if (!isUsed)
+                        {
+                            slots[i].pixels = null;
+                            slots[i].motion = null;
+                            continue;
+                        }
+
                         byte[] pixels = slots[i].pixels;
                         bool fits = pixels != null && pixels.Length == openedHeader.expandedFrameSize;
 
@@ -349,7 +396,7 @@ namespace Brian.FrameVideo
         {
             lock (gate)
             {
-                for (int i = 0; i < RingSize; i++)
+                for (int i = 0; i < slots.Length; i++)
                 {
                     Release(slots[i]);
                 }
@@ -382,7 +429,7 @@ namespace Brian.FrameVideo
 
             lock (gate)
             {
-                for (int i = 0; i < RingSize; i++)
+                for (int i = 0; i < slots.Length; i++)
                 {
                     if (slots[i].state != SlotState.Free)
                         held.Add(slots[i].frame);
@@ -459,17 +506,14 @@ namespace Brian.FrameVideo
             if (!header.hasMotion)
                 return -1;
 
-            if (frame < header.frameCount - 1)
-                return frame;
-
-            return header.hasLoopPair ? header.frameCount - 1 : -1;
+            return frame < header.frameCount - 1 ? frame : -1;
         }
 
         // Call the methods below while holding the gate.
 
         Slot FindHeld(int frame)
         {
-            for (int i = 0; i < RingSize; i++)
+            for (int i = 0; i < slots.Length; i++)
             {
                 Slot slot = slots[i];
                 bool isHeld = slot.state != SlotState.Free && slot.frame == frame;
@@ -491,10 +535,10 @@ namespace Brian.FrameVideo
             {
                 Slot readingSlot = null;
 
-                for (int i = 0; i < RingSize; i++)
+                for (int i = 0; i < slots.Length; i++)
                 {
                     Slot slot = slots[i];
-                    if (slot.state != SlotState.Free)
+                    if (slot.state != SlotState.Free || slot.pixels == null)
                         continue;
 
                     if (!slot.isReading)
@@ -530,7 +574,7 @@ namespace Brian.FrameVideo
 
         bool IsAnySlotReading()
         {
-            for (int i = 0; i < RingSize; i++)
+            for (int i = 0; i < slots.Length; i++)
             {
                 if (slots[i].isReading)
                     return true;

@@ -436,7 +436,8 @@ namespace Brian.FrameVideo.Tests
             return field;
         }
 
-        static FrameVideoStreamHeader MotionHeader(int frameCount, bool hasLoopPair)
+        /// <summary>A motion header at interval 2: <paramref name="frameCount"/> stored frames stand for 2 x frameCount - 1 decoded frames.</summary>
+        static FrameVideoStreamHeader MotionHeader(int frameCount)
         {
             return new FrameVideoStreamHeader
             {
@@ -449,8 +450,9 @@ namespace Brian.FrameVideo.Tests
                 textureFormat = Bc1TextureFormat,
                 blockSize = 8,
                 emptyBlock = new byte[8],
-                motionFlags = FrameVideoStreamFormat.MotionFlagHasMotion | (hasLoopPair ? FrameVideoStreamFormat.MotionFlagLoopPair : 0),
+                motionFlags = FrameVideoStreamFormat.MotionFlagHasMotion,
                 motionInterval = 2,
+                motionSourceFrameCount = 2 * frameCount - 1,
                 motionBlockSize = 8,
                 motionSearchRange = 16,
             };
@@ -475,7 +477,7 @@ namespace Brian.FrameVideo.Tests
             using (MemoryStream stream = new MemoryStream())
             using (MemoryStream frameData = new MemoryStream())
             {
-                FrameVideoStreamHeader written = MotionHeader(3, false);
+                FrameVideoStreamHeader written = MotionHeader(3);
                 FrameVideoStreamWriter writer = isFrameCountKnown ? new FrameVideoStreamWriter(stream, written) : new FrameVideoStreamWriter(stream, frameData, written);
                 WriteEmptyFrames(writer, 3);
                 writer.SetMotionFields(fields);
@@ -485,8 +487,8 @@ namespace Brian.FrameVideo.Tests
 
                 Assert.AreEqual(4, read.version);
                 Assert.IsTrue(read.hasMotion);
-                Assert.IsFalse(read.hasLoopPair);
                 Assert.AreEqual(2, read.motionPairCount);
+                Assert.AreEqual(5, read.motionSourceFrameCount);
                 Assert.AreEqual(2, read.motionInterval);
                 Assert.AreEqual(8, read.motionBlockSize);
                 Assert.AreEqual(16, read.motionSearchRange);
@@ -508,20 +510,19 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void MotionStream_LoopFlag_AddsAPairFromTheLastFrameToTheFirst()
+        public void MotionStream_DecodedFramesThatDontMatchTheStoredOnes_Throw()
         {
+            // 3 stored frames at interval 2 stand for 4 or 5 decoded frames, not 8.
             using (MemoryStream stream = new MemoryStream())
             {
-                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, MotionHeader(3, true));
+                FrameVideoStreamHeader header = MotionHeader(3);
+                header.motionSourceFrameCount = 8;
+                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, header);
                 WriteEmptyFrames(writer, 3);
-                writer.SetMotionFields(new[] { new byte[0], new byte[0], new byte[] { 1, 2, 1 } });
+                writer.SetMotionFields(new[] { new byte[0], new byte[0] });
                 writer.Finish();
 
-                FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
-
-                Assert.IsTrue(read.hasLoopPair);
-                Assert.AreEqual(3, read.motionPairCount);
-                CollectionAssert.AreEqual(new[] { 0, 0, 3 }, read.motionPackedSizes);
+                Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
             }
         }
 
@@ -530,7 +531,7 @@ namespace Brian.FrameVideo.Tests
         {
             using (MemoryStream stream = new MemoryStream())
             {
-                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, MotionHeader(3, false));
+                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, MotionHeader(3));
                 WriteEmptyFrames(writer, 3);
                 writer.SetMotionFields(new[] { new byte[0] });
 
@@ -543,7 +544,7 @@ namespace Brian.FrameVideo.Tests
         {
             using (MemoryStream stream = new MemoryStream())
             {
-                FrameVideoStreamHeader header = MotionHeader(2, false);
+                FrameVideoStreamHeader header = MotionHeader(2);
                 header.motionFlags = 0;
                 FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, header);
                 WriteEmptyFrames(writer, 2);
@@ -568,8 +569,8 @@ namespace Brian.FrameVideo.Tests
             using (MemoryStream scratch = new MemoryStream())
             using (MemoryStream output = new MemoryStream())
             {
-                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(source, MotionHeader(3, true));
-                WriteEmptyFrames(writer, 3);
+                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(source, MotionHeader(4));
+                WriteEmptyFrames(writer, 4);
                 writer.SetMotionFields(new[] { fieldZero, new byte[0], fieldTwo });
                 writer.Finish();
 
@@ -590,20 +591,78 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        // A stored rate of 2 fps over 3 frames, 1.5 s.
-        [TestCase(0.25, FrameVideoWrap.Hold, false, 0, 0.5)]
-        [TestCase(-0.25, FrameVideoWrap.Hold, false, 0, 0.0)]
-        [TestCase(2.0, FrameVideoWrap.Hold, false, 2, 0.0)]
-        [TestCase(1.25, FrameVideoWrap.Hold, true, 2, 0.0)]
-        [TestCase(1.25, FrameVideoWrap.Loop, true, 2, 0.5)]
-        [TestCase(1.25, FrameVideoWrap.Loop, false, 2, 0.0)]
-        [TestCase(1.75, FrameVideoWrap.Loop, true, 0, 0.5)]
-        public void PositionAt_GivesTheFrameAndTheWayToTheNext(double time, FrameVideoWrap wrap, bool hasLoopPair, int frame, double fraction)
+        // Decoded frames D at interval N store 0, N, 2N and so on, plus the last decoded frame.
+        [TestCase(5, 2, 3)]  // 0, 2, 4
+        [TestCase(7, 2, 4)]  // 0, 2, 4, 6
+        [TestCase(5, 3, 3)]  // 0, 3, 4
+        [TestCase(7, 3, 3)]  // 0, 3, 6
+        [TestCase(8, 2, 5)]  // 0, 2, 4, 6, 7
+        [TestCase(1, 2, 1)]
+        public void MotionStoredFrameCount_StoresEveryNthFrameAndTheLast(int sourceFrames, int interval, int stored)
         {
-            int position = FrameVideoTiming.PositionAt(time, 2, 3, wrap, hasLoopPair, out double actualFraction);
+            Assert.AreEqual(stored, FrameVideoTiming.MotionStoredFrameCount(sourceFrames, interval));
+        }
+
+        // Decoded at 10 fps, so a stored frame rate of 10 / N, and the video lasts D / 10 s whatever N is.
+        // D = 5, N = 2 stores 0, 2, 4: at 0.3 s (decoded frame 3) it is half way from stored frame 1 (2) to 2 (4).
+        [TestCase(5, 2, 0.30, FrameVideoWrap.Hold, 1, 0.5)]
+        // Decoded frame 4.5 is in the last frame's own decoded frame, which shows alone, and Hold keeps it past the end.
+        [TestCase(5, 2, 0.45, FrameVideoWrap.Hold, 2, 0.0)]
+        [TestCase(5, 2, 0.60, FrameVideoWrap.Hold, 2, 0.0)]
+        // Loop repeats every 0.5 s: 0.55 s is decoded frame 0.5, a quarter of the way from stored frame 0 (0) to 1 (2).
+        [TestCase(5, 2, 0.55, FrameVideoWrap.Loop, 0, 0.25)]
+        // D = 7, N = 2 stores 0, 2, 4, 6: decoded frame 5 is half way from 4 to 6.
+        [TestCase(7, 2, 0.50, FrameVideoWrap.Hold, 2, 0.5)]
+        [TestCase(7, 2, 0.65, FrameVideoWrap.Hold, 3, 0.0)]
+        // D = 5, N = 3 stores 0, 3, 4: the last pair is 1 decoded frame long, so decoded frame 3.5 is half way through it,
+        // and decoded frame 2 is two thirds of the way from 0 to 3.
+        [TestCase(5, 3, 0.35, FrameVideoWrap.Hold, 1, 0.5)]
+        [TestCase(5, 3, 0.20, FrameVideoWrap.Hold, 0, 2.0 / 3)]
+        [TestCase(5, 3, 0.45, FrameVideoWrap.Hold, 2, 0.0)]
+        // D = 7, N = 3 stores 0, 3, 6: decoded frame 4.5 is half way from 3 to 6. Loop repeats every 0.7 s: 0.75 s is decoded frame 0.5.
+        [TestCase(7, 3, 0.45, FrameVideoWrap.Hold, 1, 0.5)]
+        [TestCase(7, 3, 0.62, FrameVideoWrap.Hold, 2, 0.0)]
+        [TestCase(7, 3, 0.75, FrameVideoWrap.Loop, 0, 1.0 / 6)]
+        [TestCase(7, 3, -0.10, FrameVideoWrap.Hold, 0, 0.0)]
+        public void MotionPositionAt_KeepsTheSourcesTiming(int sourceFrames, int interval, double time, FrameVideoWrap wrap, int frame, double fraction)
+        {
+            int stored = FrameVideoTiming.MotionStoredFrameCount(sourceFrames, interval);
+            int position = FrameVideoTiming.MotionPositionAt(time, 10.0 / interval, stored, interval, sourceFrames, wrap, out double actualFraction);
 
             Assert.AreEqual(frame, position);
             Assert.AreEqual(fraction, actualFraction, 1e-9);
+        }
+
+        [TestCase(5, 2)]
+        [TestCase(7, 2)]
+        [TestCase(5, 3)]
+        [TestCase(7, 3)]
+        public void MotionLength_IsTheSourcesLength(int sourceFrames, int interval)
+        {
+            Assert.AreEqual(sourceFrames / 10.0, FrameVideoTiming.MotionLength(10.0 / interval, interval, sourceFrames), 1e-12);
+        }
+
+        [Test]
+        public void MotionFrameStart_PutsTheLastFrameOnTheLastDecodedFrame()
+        {
+            // D = 5, N = 3 stores 0, 3, 4 at 10 fps decoded: they start at 0, 0.3 and 0.4 s.
+            Assert.AreEqual(0.0, FrameVideoTiming.MotionFrameStart(0, 10.0 / 3, 3, 3, 5), 1e-12);
+            Assert.AreEqual(0.3, FrameVideoTiming.MotionFrameStart(1, 10.0 / 3, 3, 3, 5), 1e-12);
+            Assert.AreEqual(0.4, FrameVideoTiming.MotionFrameStart(2, 10.0 / 3, 3, 3, 5), 1e-12);
+        }
+
+        [Test]
+        public void Build_ShortLastPair_ChecksAtItsOwnGap()
+        {
+            // A pair 2 decoded frames apart with one frame between checks it at t = 1/2, whatever the interval: the move is kept.
+            byte[] a = Noise(64, 64, 23);
+            byte[] middle = Moved(a, 64, 64, 2, 0);
+            byte[] b = Moved(a, 64, 64, 4, 0);
+            FrameVideoMotionSettings settings = new FrameVideoMotionSettings { interval = 4, blockSize = 8, searchRange = 16 };
+
+            FrameVideoMotionResult result = FrameVideoMotionField.Build(a, b, new[] { middle }, 64, 64, false, settings);
+
+            Assert.Greater(result.warpedBlocks, 32);
         }
     }
 }
