@@ -46,7 +46,7 @@ namespace Brian.FrameVideo.Tests
         /// Frames of <see cref="BlockCount"/> blocks, about four in five stored, whose words repeat often enough to earn table positions,
         /// with some words used once.
         /// </summary>
-        static List<bool[]> StoredFlags(out List<byte[]> blocks, int blockSize = 8)
+        internal static List<bool[]> StoredFlags(out List<byte[]> blocks, int blockSize = 8)
         {
             Random random = new Random(11);
             List<bool[]> flags = new List<bool[]>();
@@ -79,7 +79,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Writes the frames as an unpacked BC1 or BC7 stream file, in the current version.</summary>
-        static byte[] UnpackedStream(List<bool[]> flags, List<byte[]> blocks, int blockSize = 8)
+        internal static byte[] UnpackedStream(List<bool[]> flags, List<byte[]> blocks, int blockSize = 8)
         {
             FrameVideoStreamHeader header = new FrameVideoStreamHeader
             {
@@ -108,7 +108,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Every frame of a stream file, unpacked.</summary>
-        static List<byte[]> ReadAllFrames(Stream stream, FrameVideoStreamHeader header)
+        internal static List<byte[]> ReadAllFrames(Stream stream, FrameVideoStreamHeader header)
         {
             List<byte[]> frames = new List<byte[]>();
             byte[] packed = new byte[header.packedBufferSize];
@@ -124,7 +124,7 @@ namespace Brian.FrameVideo.Tests
             return frames;
         }
 
-        static byte[] BoludinStream(byte[] source, out FrameVideoBoludinPacker packer)
+        internal static byte[] BoludinStream(byte[] source, out FrameVideoBoludinPacker packer)
         {
             using (MemoryStream input = new MemoryStream(source))
             using (MemoryStream scratch = new MemoryStream())
