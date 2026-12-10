@@ -356,7 +356,7 @@ namespace Brian.FrameVideo.Tests
 
         // 23 BC1 frames of 512x512 run past one chunk, so frames take their blocks and pixels from two chunks. Frame 5 repeats frame 4.
         [Test]
-        public void BakeFrames_RdoLambda_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
+        public void BakeFrames_CompressionStrength_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
         {
             const int Width = 512;
             const int Height = 512;
@@ -366,7 +366,7 @@ namespace Brian.FrameVideo.Tests
             video.losslessPass = FrameVideoLosslessPass.Lz4;
 
             byte[] plain = BakeOnThreads(frames, Width, Height, false, 4, "Plain.fvstream");
-            video.rdoLambda = Lambda;
+            video.compressionStrength = Lambda;
             byte[] oneThread = BakeOnThreads(frames, Width, Height, false, 1, "RdoOneThread.fvstream");
             byte[] fourThreads = BakeOnThreads(frames, Width, Height, false, 4, "RdoFourThreads.fvstream");
 
@@ -429,13 +429,13 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void BakeFrames_RdoLambdaOnBc7_WritesTheSameStreamAsWithout()
+        public void BakeFrames_CompressionStrengthOnBc7_WritesTheSameStreamAsWithout()
         {
             List<byte[]> frames = PatternFrames(256, 128, 7, true);
             video.losslessPass = FrameVideoLosslessPass.Lz4;
 
             byte[] without = BakeOnThreads(frames, 256, 128, true, 4, "Bc7.fvstream");
-            video.rdoLambda = 1000;
+            video.compressionStrength = 1000;
             byte[] with = BakeOnThreads(frames, 256, 128, true, 4, "Bc7Rdo.fvstream");
 
             CollectionAssert.AreEqual(without, with);

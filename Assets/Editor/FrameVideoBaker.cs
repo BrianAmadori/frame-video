@@ -382,8 +382,8 @@ namespace Brian.FrameVideo
                                 FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
-                                // The RDO pass rewrites BC1 blocks only. A BC7 video ignores its lambda.
-                                int rdoLambda = settings.hasAlpha ? 0 : Math.Max(0, video.rdoLambda);
+                                // The RDO pass rewrites BC1 blocks only. A BC7 video ignores its compression strength, the pass's lambda.
+                                int rdoLambda = settings.hasAlpha ? 0 : Math.Max(0, video.compressionStrength);
 
                                 // RDO runs on each frame just before LZ4 packs it, on the same threads.
                                 int lz4Threads = Lz4ThreadsForTests > 0 ? Lz4ThreadsForTests : Lz4Threads;
@@ -474,7 +474,7 @@ namespace Brian.FrameVideo
                                     {
                                         double changedShare = 100.0 * writer.rdoChangedBlocks / Math.Max(1, writer.rdoStoredBlocks);
                                         // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames RDO ran on.
-                                        rdoStep = $"; RDO at lambda {rdoLambda} changed {changedShare:0.0}% of the stored blocks in {writer.rdoTime.TotalSeconds:0.0} s "
+                                        rdoStep = $"; RDO at compression strength {rdoLambda} changed {changedShare:0.0}% of the stored blocks in {writer.rdoTime.TotalSeconds:0.0} s "
                                                   + $"over up to {writer.packThreadCount} threads, {writer.rdoTime.TotalMilliseconds / Math.Max(1, writer.rdoFrames):0.0} ms per frame over {writer.rdoFrames} frames";
                                         if (framePacker == null)
                                             rdoStep += $", and the writer waited {writer.packWaitTime.TotalSeconds:0.0} s for it";

@@ -48,9 +48,9 @@ namespace Brian.FrameVideo
         [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
-        [Tooltip("Lets a BC1 block take the bytes of one of the 64 stored blocks before it in the frame, which pack to almost nothing, when the picture loses less than lambda times the bytes saved. 0 keeps every block as the encoder made it. About 16 suits filmed footage. BC7 videos ignore it.")]
+        [Tooltip("Trades a little picture quality for a smaller file, using RDO compression. 0 = off. 8 = barely noticeable. 16 = a good default for filmed footage. Artifacts may show on large smooth gradients, such as skies. Higher values shrink the file more and show more. Any value above 0 makes bakes slower. BC7 videos ignore it.")]
         [Min(0)]
-        public int rdoLambda;
+        public int compressionStrength;
 
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
@@ -99,7 +99,7 @@ namespace Brian.FrameVideo
                 made.blackThreshold = blackThreshold;
                 made.wrap = wrap;
                 made.losslessPass = losslessPass;
-                made.rdoLambda = rdoLambda;
+                made.compressionStrength = compressionStrength;
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;

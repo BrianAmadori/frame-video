@@ -20,10 +20,8 @@ namespace Brian.FrameVideo
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
 
-        static readonly GUIContent RdoLambdaLabel = new GUIContent("RDO Lambda",
-            "Lets a BC1 block take the bytes of one of the 64 stored blocks before it in the frame, which pack to almost nothing, "
-            + "when the picture loses less than lambda times the bytes saved. 0 keeps every block as the encoder made it. "
-            + "About 16 suits filmed footage. BC7 videos ignore it, so it is disabled for them.");
+        /// <summary>The label of <see cref="FrameVideoImporter.compressionStrength"/>, whose tooltip comes from its field.</summary>
+        static readonly GUIContent CompressionStrengthLabel = new GUIContent("Compression Strength");
 
         /// <summary>The key of the Advanced foldout's open state, which lasts for the editor session.</summary>
         const string AdvancedFoldoutKey = "FrameVideo.ImporterEditor.Advanced";
@@ -78,7 +76,7 @@ namespace Brian.FrameVideo
                 using (new EditorGUI.IndentLevelScope())
                 {
                     DrawProperties(AdvancedSettingNames);
-                    DrawRdoLambda();
+                    DrawCompressionStrength();
                 }
             }
 
@@ -100,8 +98,8 @@ namespace Brian.FrameVideo
                 FrameVideoEncodeReviewWindow.Open(video);
         }
 
-        /// <summary>Draws the RDO lambda, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
-        void DrawRdoLambda()
+        /// <summary>Draws the compression strength, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
+        void DrawCompressionStrength()
         {
             SerializedProperty format = serializedObject.FindProperty(nameof(FrameVideoImporter.format));
             bool isBc7 = false;
@@ -115,7 +113,9 @@ namespace Brian.FrameVideo
 
             using (new EditorGUI.DisabledScope(isBc7))
             {
-                EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(FrameVideoImporter.rdoLambda)), RdoLambdaLabel);
+                SerializedProperty strength = serializedObject.FindProperty(nameof(FrameVideoImporter.compressionStrength));
+                CompressionStrengthLabel.tooltip = strength.tooltip;
+                EditorGUILayout.PropertyField(strength, CompressionStrengthLabel);
             }
         }
 
