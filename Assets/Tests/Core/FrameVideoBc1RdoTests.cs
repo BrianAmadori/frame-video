@@ -102,7 +102,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Apply_OpaqueBlock_NeverTakesATransparentBlock()
+        public void Apply_WithAlpha_OpaqueBlockNeverTakesATransparentBlock()
         {
             // Block 0 is in 3-color mode (color 0 = 0 is not above color 1 = 1) with every selector 3: transparent black, as are its pixels.
             // Block 1's pixels are opaque black, and its own bytes (both colors 0, selectors 0) decode to opaque black: error 0.
@@ -112,12 +112,12 @@ namespace Brian.FrameVideo.Tests
             byte[] blocks = Concat(transparent, opaqueBlack);
             byte[] pixels = Concat(Pixels(0, 0, 0, 0), Pixels(0, 0, 0, Opaque));
 
-            Assert.AreEqual(0, Apply(blocks, pixels, 100000));
+            Assert.AreEqual(0, Apply(blocks, pixels, 100000, true));
             CollectionAssert.AreEqual(Concat(transparent, opaqueBlack), blocks);
         }
 
         [Test]
-        public void Apply_TransparentBlock_NeverTakesAnOpaqueBlock()
+        public void Apply_WithAlpha_TransparentBlockNeverTakesAnOpaqueBlock()
         {
             // The mirror of the test above: the opaque block comes first, and the transparent block after it keeps its own bytes.
             byte[] transparent = Block(0x0000, 0x0001, 0xFFFFFFFF);
@@ -125,12 +125,12 @@ namespace Brian.FrameVideo.Tests
             byte[] blocks = Concat(opaqueBlack, transparent);
             byte[] pixels = Concat(Pixels(0, 0, 0, Opaque), Pixels(0, 0, 0, 0));
 
-            Assert.AreEqual(0, Apply(blocks, pixels, 100000));
+            Assert.AreEqual(0, Apply(blocks, pixels, 100000, true));
             CollectionAssert.AreEqual(Concat(opaqueBlack, transparent), blocks);
         }
 
         [Test]
-        public void Apply_TransparentBlock_TakesAnotherTransparentBlock()
+        public void Apply_WithAlpha_TransparentBlockTakesAnotherTransparentBlock()
         {
             // Two different 3-color blocks that both decode to transparent black: error 0 either way, and a copy costs 1 half byte against 16.
             byte[] first = Block(0x0000, 0x0001, 0xFFFFFFFF);
@@ -138,14 +138,36 @@ namespace Brian.FrameVideo.Tests
             byte[] blocks = Concat(first, second);
             byte[] pixels = Concat(Pixels(0, 0, 0, 0), Pixels(0, 0, 0, 0));
 
-            Assert.AreEqual(1, Apply(blocks, pixels, 1));
+            Assert.AreEqual(1, Apply(blocks, pixels, 1, true));
             CollectionAssert.AreEqual(Concat(first, first), blocks);
         }
 
-        [TestCase(1)]
-        [TestCase(16)]
-        [TestCase(128)]
-        public void Apply_SyntheticFrame_EveryBlockIsAnEarlierBlocksBytesAndStaysInTheErrorBound(int lambda)
+        [TestCase(false, 307, false)]
+        [TestCase(false, 308, true)]
+        [TestCase(true, 1, true)]
+        public void Apply_OpaqueNearBlack_SelectorThreeIsWeighedAsTheBlackItShows(bool hasAlpha, int lambda, bool copies)
+        {
+            // An opaque frame of near-black blocks. Block 0 is red 8, green 4, blue 8 (5:6:5 0x0821, selectors 0), its pixels the same.
+            // Block 1's pixels are opaque black, and its own bytes are in 3-color mode with every selector 3: transparent black, black on an opaque texture.
+            // Opaque video, alpha left out: its own bytes err 0, and copying block 0 errs 16 x (8^2 + 4^2 + 8^2) = 2,304.
+            // The copy wins only when 2 x 2,304 + lambda < 16 x lambda, above lambda 4,608 / 15 = 307.2, for its color alone.
+            // With alpha, its own bytes would err 16 x 255^2 = 1,040,400, so even lambda 1 would swap it, for its alpha alone.
+            byte[] nearBlack = Block(0x0821, 0, 0);
+            byte[] selectorThree = Block(0x0000, 0x0001, 0xFFFFFFFF);
+            byte[] blocks = Concat(nearBlack, selectorThree);
+            byte[] pixels = Concat(Pixels(8, 4, 8, Opaque), Pixels(0, 0, 0, Opaque));
+
+            int changed = Apply(blocks, pixels, lambda, hasAlpha);
+
+            CollectionAssert.AreEqual(Concat(nearBlack, copies ? nearBlack : selectorThree), blocks);
+            Assert.AreEqual(copies ? 1 : 0, changed);
+        }
+
+        [TestCase(1, false)]
+        [TestCase(16, false)]
+        [TestCase(128, false)]
+        [TestCase(16, true)]
+        public void Apply_SyntheticFrame_EveryBlockIsAnEarlierBlocksBytesAndStaysInTheErrorBound(int lambda, bool hasAlpha)
         {
             // Random BC1 blocks in both modes, each pixel its block's decode plus noise of up to 12 per channel, alpha left as decoded.
             // A block keeps its own bytes, or takes the bytes a block up to 64 before it holds once the pass is done with it, so the frame stays valid BC1.
@@ -169,7 +191,7 @@ namespace Brian.FrameVideo.Tests
             }
 
             byte[] blocks = (byte[])own.Clone();
-            int changed = Apply(blocks, pixels, lambda);
+            int changed = Apply(blocks, pixels, lambda, hasAlpha);
 
             int differing = 0;
             for (int i = 0; i < Count; i++)
@@ -188,8 +210,8 @@ namespace Brian.FrameVideo.Tests
 
                 Assert.IsTrue(isOwn || isEarlier, $"block {i} holds bytes no block within 64 before it holds");
 
-                int newError = Error(Decode(final), Slice(pixels, i * 64, 64));
-                int ownError = Error(Decode(original), Slice(pixels, i * 64, 64));
+                int newError = Error(Decode(final), Slice(pixels, i * 64, 64), hasAlpha);
+                int ownError = Error(Decode(original), Slice(pixels, i * 64, 64), hasAlpha);
                 Assert.Less(2 * newError, 2 * ownError + 15 * lambda, $"block {i}");
             }
 
@@ -220,14 +242,14 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        static int Apply(byte[] blocks, byte[] pixels, int lambda)
+        static int Apply(byte[] blocks, byte[] pixels, int lambda, bool hasAlpha = false)
         {
             byte[] scratch = new byte[FrameVideoBc1Rdo.ScratchBytes];
             fixed (byte* blockPointer = blocks)
             fixed (byte* pixelPointer = pixels)
             fixed (byte* scratchPointer = scratch)
             {
-                return FrameVideoBc1Rdo.Apply(blockPointer, pixelPointer, blocks.Length / 8, lambda, scratchPointer);
+                return FrameVideoBc1Rdo.Apply(blockPointer, pixelPointer, blocks.Length / 8, lambda, hasAlpha ? 1 : 0, scratchPointer);
             }
         }
 
@@ -243,11 +265,14 @@ namespace Brian.FrameVideo.Tests
             return rgba;
         }
 
-        static int Error(byte[] a, byte[] b)
+        static int Error(byte[] a, byte[] b, bool hasAlpha)
         {
             int sum = 0;
             for (int i = 0; i < 64; i++)
             {
+                if (!hasAlpha && i % 4 == 3)
+                    continue;
+
                 int difference = a[i] - b[i];
                 sum += difference * difference;
             }

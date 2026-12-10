@@ -185,7 +185,7 @@ A frame that repeats the frame just before it, as a drawing held for two or thre
 
 A BC1 video can trade a little picture for size with *RDO Lambda*, under *Advanced* in the video's inspector. After the BC1 encoder, the bake looks at each stored block in turn and lets it take the 8 bytes of one of the 64 stored blocks before it in the frame. A block that repeats an earlier block's bytes packs to almost nothing with LZ4 and Boludin. The bake scores each choice as error plus lambda times the bytes it would pack to, and keeps the cheapest:
 
-- The error is the summed squared difference of the block's 16 pixels, red, green, blue and alpha, against the pixels the encoder was given. Alpha counts, so a block whose pixels decode transparent in BC1's 3-color mode never stands in for an opaque block.
+- The error is the summed squared difference of the block's 16 pixels, red, green and blue, against the pixels the encoder was given. A BC1 video is opaque, so alpha doesn't count: a block in BC1's 3-color mode whose selector 3 decodes transparent black is weighed as the black an opaque video shows. Unity's encoder wrote no such texel in the two videos below or in a 1136x768 ember effect, 21.9 million stored blocks in all, so the choice changes no measured size.
 - The bytes are estimated as LZ4 sees them: 8 for the block's own bytes, 2 for a copy of an earlier block, and half a byte for a copy of the block just before, which usually extends a match already running.
 
 The default, 0, keeps every block as the encoder made it, and bakes the same stream as without the setting. A higher lambda gives more blocks away for smaller files. BC7 videos ignore it, and the inspector disables it for them. Changing it bakes the video again, like any bake setting.

@@ -17,9 +17,9 @@ namespace Brian.FrameVideo
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
-        public static int Apply(byte* blocks, byte* pixels, int blockCount, int lambda, byte* scratch)
+        public static int Apply(byte* blocks, byte* pixels, int blockCount, int lambda, int hasAlpha, byte* scratch)
         {
-            return FrameVideoBc1Rdo.Apply(blocks, pixels, blockCount, lambda, scratch);
+            return FrameVideoBc1Rdo.Apply(blocks, pixels, blockCount, lambda, hasAlpha, scratch);
         }
 
         /// <summary>

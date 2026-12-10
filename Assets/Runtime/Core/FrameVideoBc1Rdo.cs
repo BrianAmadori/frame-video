@@ -10,9 +10,10 @@ namespace Brian.FrameVideo
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The error is the summed squared difference of the 16 pixels' red, green, blue and alpha, between a block's decoded bytes and the pixels
-    /// the encoder was given. Alpha counts, so a block in BC1's 3-color mode whose pixels decode transparent never stands in for an opaque one,
-    /// nor the other way round.
+    /// The error is the summed squared difference of the 16 pixels' red, green and blue between a block's decoded bytes and the pixels
+    /// the encoder was given, and of their alpha when the video has alpha. Then a block in BC1's 3-color mode whose pixels decode transparent
+    /// never stands in for an opaque one, nor the other way round. An opaque video's alpha doesn't count, so a block whose selector 3 decodes
+    /// transparent black is weighed as the black its texture shows, and alpha never makes the pass swap a block.
     /// </para>
     /// <para>
     /// The packed-bytes estimate follows LZ4: a block's own bytes are 8 literal bytes, a copy of an earlier block is one match, about 2 bytes,
@@ -38,8 +39,11 @@ namespace Brian.FrameVideo
         /// <summary>The size of one block's pixels as <see cref="Apply"/> reads them: 16 RGBA32 pixels, 4 rows of 4.</summary>
         public const int BlockPixelBytes = 64;
 
-        /// <summary>The scratch <see cref="Apply"/> needs: the decoded pixels of the blocks in the window and of the block being chosen.</summary>
-        public const int ScratchBytes = Ring * BlockPixelBytes;
+        /// <summary>
+        /// The scratch <see cref="Apply"/> needs: the decoded pixels of the blocks in the window and of the block being chosen,
+        /// and an opaque video's target pixels with their alpha set to 255.
+        /// </summary>
+        public const int ScratchBytes = (Ring + 1) * BlockPixelBytes;
 
         /// <summary>The block's own bytes, in half bytes: 8 literal bytes.</summary>
         public const int OwnHalfBytes = 16;
@@ -61,11 +65,15 @@ namespace Brian.FrameVideo
         /// <param name="pixels">The pixels the encoder compressed each block from, <see cref="BlockPixelBytes"/> per block, in the same order.</param>
         /// <param name="blockCount">The number of stored blocks.</param>
         /// <param name="lambda">How many units of squared error one byte saved is worth. 0 or less leaves every block as it is.</param>
+        /// <param name="hasAlpha">1 when the video has alpha, so alpha counts in the error. 0 for an opaque video, where it doesn't.</param>
         /// <param name="scratch"><see cref="ScratchBytes"/> bytes of scratch.</param>
-        public static int Apply(byte* blocks, byte* pixels, int blockCount, int lambda, byte* scratch)
+        public static int Apply(byte* blocks, byte* pixels, int blockCount, int lambda, int hasAlpha, byte* scratch)
         {
             if (lambda <= 0)
                 return 0;
+
+            // An opaque video compares every pixel at alpha 255, decoded and target alike, so alpha adds nothing to the error.
+            byte* opaqueTarget = scratch + Ring * BlockPixelBytes;
 
             int changed = 0;
             for (int block = 0; block < blockCount; block++)
@@ -74,6 +82,17 @@ namespace Brian.FrameVideo
                 byte* target = pixels + block * BlockPixelBytes;
                 byte* decoded = scratch + (block & (Ring - 1)) * BlockPixelBytes;
                 Decode(own, decoded);
+
+                if (hasAlpha == 0)
+                {
+                    for (int i = 0; i < BlockPixelBytes; i += 4)
+                    {
+                        *(uint*)(opaqueTarget + i) = *(uint*)(target + i) | 0xFF000000u;
+                        decoded[i + 3] = 255;
+                    }
+
+                    target = opaqueTarget;
+                }
 
                 long best = 2L * Error(decoded, target) + (long)lambda * OwnHalfBytes;
                 int bestFrom = -1;

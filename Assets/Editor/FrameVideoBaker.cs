@@ -473,8 +473,9 @@ namespace Brian.FrameVideo
                                     if (rdoLambda > 0)
                                     {
                                         double changedShare = 100.0 * writer.rdoChangedBlocks / Math.Max(1, writer.rdoStoredBlocks);
+                                        // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames RDO ran on.
                                         rdoStep = $"; RDO at lambda {rdoLambda} changed {changedShare:0.0}% of the stored blocks in {writer.rdoTime.TotalSeconds:0.0} s "
-                                                  + $"over up to {writer.packThreadCount} threads, {writer.rdoTime.TotalMilliseconds / frameCount:0.0} ms per frame";
+                                                  + $"over up to {writer.packThreadCount} threads, {writer.rdoTime.TotalMilliseconds / Math.Max(1, writer.rdoFrames):0.0} ms per frame over {writer.rdoFrames} frames";
                                         if (framePacker == null)
                                             rdoStep += $", and the writer waited {writer.packWaitTime.TotalSeconds:0.0} s for it";
                                     }
@@ -880,11 +881,17 @@ namespace Brian.FrameVideo
             /// <summary>The most frames going through RDO and LZ4 at once.</summary>
             public int packThreadCount => packing.threadCount;
 
-            /// <summary>The stored blocks RDO gave other bytes, over every frame written.</summary>
+            /// <summary>The stored blocks RDO gave other bytes, over the frames the stream stores: a held frame, stored once, counts once.</summary>
             public long rdoChangedBlocks { get; private set; }
 
-            /// <summary>The stored blocks of every frame written.</summary>
+            /// <summary>The stored blocks of the frames the stream stores.</summary>
             public long rdoStoredBlocks { get; private set; }
+
+            /// <summary>
+            /// The frames RDO ran on: every frame with a stored block. A held frame counts, since RDO runs before the writer finds it repeats
+            /// the frame before. An empty frame doesn't.
+            /// </summary>
+            public int rdoFrames { get; private set; }
 
             readonly FrameVideoStreamWriter streamWriter;
             readonly FrameVideoBlockSlicer slicer;
@@ -1142,7 +1149,8 @@ namespace Brian.FrameVideo
                     fixed (byte* pixels = frame.pixels)
                     fixed (byte* scratch = frame.scratch)
                     {
-                        frame.changedBlocks = FrameVideoBc1RdoBurst.Apply(frameBytes + pending.storedBlocksStart, pixels, pending.storedBlockCount, rdoLambda, scratch);
+                        // A video with alpha bakes BC7, so every video the pass runs on is opaque, and alpha doesn't count.
+                        frame.changedBlocks = FrameVideoBc1RdoBurst.Apply(frameBytes + pending.storedBlocksStart, pixels, pending.storedBlockCount, rdoLambda, 0, scratch);
                     }
 
                     Interlocked.Add(ref rdoTicks, Stopwatch.GetTimestamp() - start);
@@ -1154,9 +1162,19 @@ namespace Brian.FrameVideo
             /// <summary>Writes a packed frame into the stream, in frame order, and keeps its buffers for a later frame.</summary>
             void CommitFrame(PackingFrame frame)
             {
+                int heldBefore = streamWriter.heldFramesWritten;
                 streamWriter.CommitFrame(frame.frame);
-                rdoChangedBlocks += frame.changedBlocks;
-                rdoStoredBlocks += frame.frame.storedBlockCount;
+
+                if (rdoLambda > 0 && frame.frame.storedBlockCount > 0)
+                    rdoFrames++;
+
+                bool isHeld = streamWriter.heldFramesWritten > heldBefore;
+                if (!isHeld)
+                {
+                    rdoChangedBlocks += frame.changedBlocks;
+                    rdoStoredBlocks += frame.frame.storedBlockCount;
+                }
+
                 freeFrames.Push(frame);
             }
         }

@@ -416,7 +416,7 @@ namespace Brian.FrameVideo.Tests
                         fixed (byte* pixelPointer = pixels)
                         fixed (byte* scratchPointer = scratch)
                         {
-                            changedBlocks += FrameVideoBc1Rdo.Apply(blocks + mapLength, pixelPointer, storedCount, Lambda, scratchPointer);
+                            changedBlocks += FrameVideoBc1Rdo.Apply(blocks + mapLength, pixelPointer, storedCount, Lambda, 0, scratchPointer);
                         }
                     }
 
