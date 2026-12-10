@@ -127,6 +127,12 @@ namespace Brian.FrameVideo
         public override void OnImportAsset(AssetImportContext ctx)
         {
             string guid = AssetDatabase.AssetPathToGUID(ctx.assetPath);
+            bool hasFfmpeg = FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _);
+
+            // The probe runs on every import, so a video that doesn't bake, as one over the bake-on-import limit, shows its rate too.
+            float sourceFramesPerSecond = 0;
+            if (hasFfmpeg)
+                sourceFramesPerSecond = ProbeFramesPerSecond(ffprobePath, ctx.assetPath);
 
             FrameVideo MakeUnbaked()
             {
@@ -143,13 +149,12 @@ namespace Brian.FrameVideo
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;
+                made.sourceFramesPerSecond = sourceFramesPerSecond;
                 made.streamId = guid;
                 return made;
             }
 
             FrameVideo video = MakeUnbaked();
-
-            bool hasFfmpeg = FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _);
             if (!hasFfmpeg)
             {
                 ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it from the video's inspector, or set its path in Preferences > Frame Video.");
@@ -185,6 +190,9 @@ namespace Brian.FrameVideo
                     {
                         string outputPath = ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.'));
                         FrameVideoFileRetry.WhileLocked(() => File.Copy(tempPath, outputPath, true));
+
+                        // Measured on the file the build copies, once every pass has run, so a pass added later can't make it stale.
+                        video.streamBytes = new FileInfo(outputPath).Length;
                     }
                 }
                 catch (Exception exception)
@@ -203,6 +211,21 @@ namespace Brian.FrameVideo
 
             ctx.AddObjectToAsset(VideoIdentifier, video);
             ctx.SetMainObject(video);
+        }
+
+        /// <summary>
+        /// Returns the source's own frame rate, as the bake reads it, or 0 when ffprobe can't read the file. The bake that follows logs why.
+        /// </summary>
+        static float ProbeFramesPerSecond(string ffprobePath, string assetPath)
+        {
+            try
+            {
+                return FrameVideoBaker.ProbeSource(ffprobePath, FrameVideoSources.PhysicalPath(assetPath)).framesPerSecond;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
+            {
+                return 0;
+            }
         }
     }
 

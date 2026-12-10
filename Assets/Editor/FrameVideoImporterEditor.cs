@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.IO;
 using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
@@ -16,6 +18,9 @@ namespace Brian.FrameVideo
             nameof(FrameVideoImporter.maxSize), nameof(FrameVideoImporter.frameRate), nameof(FrameVideoImporter.format), nameof(FrameVideoImporter.blackThreshold),
         };
 
+        /// <summary>The label of <see cref="FrameVideoImporter.frameRate"/>, which names the source's own rate beside it.</summary>
+        static readonly GUIContent FrameRateLabel = new GUIContent();
+
         static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
@@ -30,8 +35,10 @@ namespace Brian.FrameVideo
         {
             nameof(FrameVideo.width), nameof(FrameVideo.height), nameof(FrameVideo.contentWidth), nameof(FrameVideo.contentHeight),
             nameof(FrameVideo.frameCount), nameof(FrameVideo.framesPerSecond), nameof(FrameVideo.textureFormat), nameof(FrameVideo.losslessPassResult),
-            nameof(FrameVideo.streamId),
         };
+
+        /// <summary>The bake results drawn after the size on disk.</summary>
+        static readonly string[] LastResultNames = { nameof(FrameVideo.streamId) };
 
         /// <summary>The imported frame video's serialized fields, for the read-only bake result. Rebuilt when an import replaces the frame video.</summary>
         SerializedObject result;
@@ -62,7 +69,7 @@ namespace Brian.FrameVideo
             serializedObject.Update();
 
             EditorGUILayout.LabelField("Bake Settings", EditorStyles.boldLabel);
-            DrawProperties(BakeSettingNames);
+            DrawBakeSettings();
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Playback Settings", EditorStyles.boldLabel);
@@ -119,6 +126,64 @@ namespace Brian.FrameVideo
             }
         }
 
+        /// <summary>Draws the bake settings, with the source's own frame rate in the label of Frame Rate.</summary>
+        void DrawBakeSettings()
+        {
+            for (int i = 0; i < BakeSettingNames.Length; i++)
+            {
+                SerializedProperty property = serializedObject.FindProperty(BakeSettingNames[i]);
+                if (BakeSettingNames[i] != nameof(FrameVideoImporter.frameRate))
+                {
+                    EditorGUILayout.PropertyField(property);
+                    continue;
+                }
+
+                FrameRateLabel.text = FrameRateText(targets.Length == 1 ? assetTarget as FrameVideo : null);
+                FrameRateLabel.tooltip = property.tooltip;
+                EditorGUILayout.PropertyField(property, FrameRateLabel);
+            }
+        }
+
+        /// <summary>
+        /// Returns the label of Frame Rate: "Frame Rate (source 29.97)" with the source's own rate, which is the images' rate for a video encoded from images,
+        /// or "Frame Rate" when the rate isn't known, as for several videos at once or one imported before the rate was recorded.
+        /// </summary>
+        internal static string FrameRateText(FrameVideo video)
+        {
+            if (video == null)
+                return "Frame Rate";
+
+            float sourceRate = video.sourceFramesPerSecond;
+            if (!string.IsNullOrEmpty(video.encodedFromGuid) && video.encodeFrameRate > 0)
+                sourceRate = video.encodeFrameRate;
+
+            if (sourceRate <= 0)
+                return "Frame Rate";
+
+            return $"Frame Rate (source {sourceRate.ToString("0.###", CultureInfo.InvariantCulture)})";
+        }
+
+        /// <summary>
+        /// Returns the stream file's size on disk, such as "1.2 MB", or "Not baked". A video baked before the size was recorded shows its stream file's size.
+        /// </summary>
+        internal static string SizeOnDiskText(FrameVideo video)
+        {
+            if (!video.isBaked)
+                return "Not baked";
+
+            long bytes = video.streamBytes;
+            if (bytes <= 0)
+            {
+                string streamPath = video.streamPath;
+                if (streamPath == null || !File.Exists(streamPath))
+                    return "Not baked";
+
+                bytes = new FileInfo(streamPath).Length;
+            }
+
+            return EditorUtility.FormatBytes(bytes);
+        }
+
         void DrawProperties(string[] names)
         {
             for (int i = 0; i < names.Length; i++)
@@ -143,6 +208,13 @@ namespace Brian.FrameVideo
                 for (int i = 0; i < ResultNames.Length; i++)
                 {
                     EditorGUILayout.PropertyField(result.FindProperty(ResultNames[i]));
+                }
+
+                EditorGUILayout.LabelField(new GUIContent("Size on Disk", result.FindProperty(nameof(FrameVideo.streamBytes)).tooltip), new GUIContent(SizeOnDiskText(video)));
+
+                for (int i = 0; i < LastResultNames.Length; i++)
+                {
+                    EditorGUILayout.PropertyField(result.FindProperty(LastResultNames[i]));
                 }
 
                 if (!string.IsNullOrEmpty(video.encodedFromGuid))
