@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
@@ -7,14 +8,26 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Imports a video file as a frame video, in place of Unity's video importer: the import bakes the video's frames, and the file's main object is a
-    /// <see cref="FrameVideo"/> instead of a VideoClip. A video uses it once its importer is set to Frame Video, in the importer dropdown of its inspector
-    /// or with <see cref="AssetDatabase.SetImporterOverride{T}"/>. The bake settings live in the video's .meta file, and the stream file in Unity's import results.
+    /// Imports a video file as a frame video: the import bakes the video's frames, and the file's main object is a <see cref="FrameVideo"/>.
+    /// It is the importer of every file in a format Unity doesn't import, such as .mkv, which bakes on import up to <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>.
+    /// A file Unity imports, such as an .mp4 or a .gif, uses it once its importer is set to Frame Video, in the importer dropdown of its inspector,
+    /// with Assets > Create > Frame Video, or with <see cref="AssetDatabase.SetImporterOverride{T}"/>.
+    /// The bake settings live in the video's .meta file, and the stream file in Unity's import results.
     /// </summary>
-    // The extensions are those of FrameVideoSources.IsVideoFile, without the dot.
-    [ScriptedImporter(ImporterVersion, (string[])null, new[] { "asf", "avi", "dv", "m4v", "mov", "mp4", "mpg", "mpeg", "ogv", "vp8", "webm", "wmv" })]
+    // FrameVideoSources reads both lists from this attribute, so the two can't drift apart. ffmpeg decodes every format, so any of them bakes the same way.
+    // .ts is left out: projects hold TypeScript files with that extension. Rename an MPEG-TS video to .m2ts, or remux it with ffmpeg -i in.ts -c copy out.m2ts.
+    [ScriptedImporter(ImporterVersion,
+        new[] { "mkv", "flv", "m2ts", "mxf", "apng" },                          // Unity imports none of these
+        new[] { "asf", "avi", "dv", "m4v", "mov", "mp4", "mpg", "mpeg",
+                "ogv", "vp8", "webm", "wmv", "gif" })]                          // Unity imports these: opt in per file
     public sealed class FrameVideoImporter : ScriptedImporter
     {
+        /// <summary>The extensions, without the dot, of the formats Unity doesn't import, whose files this importer imports by default.</summary>
+        internal static readonly string[] DefaultExtensions = typeof(FrameVideoImporter).GetCustomAttribute<ScriptedImporterAttribute>().fileExtensions ?? new string[0];
+
+        /// <summary>The extensions, without the dot, of the formats Unity imports, whose files this importer imports once the user sets it.</summary>
+        internal static readonly string[] OverrideExtensions = typeof(FrameVideoImporter).GetCustomAttribute<ScriptedImporterAttribute>().overrideFileExtensions ?? new string[0];
+
         /// <summary>
         /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
         /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
@@ -61,13 +74,40 @@ namespace Brian.FrameVideo
         [Tooltip("The frames per second this video was encoded at from its image folder: the rate the images play at.")]
         public float encodeFrameRate;
 
-        /// <summary>True when the asset at <paramref name="assetPath"/> is a video file set to import as a frame video.</summary>
+        /// <summary>
+        /// True when the asset at <paramref name="assetPath"/> is a video file that imports as a frame video: one in a format Unity doesn't import,
+        /// unless another importer is set for it, or one whose importer is set to Frame Video.
+        /// </summary>
         public static bool IsImportedBy(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath))
                 return false;
 
-            return AssetDatabase.GetImporterOverride(assetPath) == typeof(FrameVideoImporter);
+            Type importerOverride = AssetDatabase.GetImporterOverride(assetPath);
+            if (importerOverride != null)
+                return importerOverride == typeof(FrameVideoImporter);
+
+            return HasDefaultExtension(assetPath);
+        }
+
+        /// <summary>True when <paramref name="path"/> names a file in a format Unity doesn't import, which this importer imports by default.</summary>
+        public static bool HasDefaultExtension(string path)
+        {
+            string extension = Path.GetExtension(path ?? "").TrimStart('.').ToLowerInvariant();
+            return Array.IndexOf(DefaultExtensions, extension) >= 0;
+        }
+
+        /// <summary>
+        /// True when the video file at <paramref name="assetPath"/> doesn't bake as it lands in the project: it is in a format this importer imports
+        /// by default and larger than <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>. Bake still bakes it.
+        /// </summary>
+        public static bool IsOverBakeOnImportLimit(string assetPath)
+        {
+            if (!HasDefaultExtension(assetPath))
+                return false;
+
+            FileInfo file = new FileInfo(FrameVideoSources.PhysicalPath(assetPath));
+            return file.Exists && file.Length > FrameVideoImports.bakeOnImportLimitBytes;
         }
 
         /// <summary>
@@ -118,9 +158,13 @@ namespace Brian.FrameVideo
             {
                 // The caller sets this new video's settings next, and the import that follows bakes it once, with them.
             }
-            else if (!FrameVideoImports.CanBake(guid))
+            else if (!FrameVideoImports.CanBake(guid, out bool isForced))
             {
                 ctx.LogImportWarning($"{ctx.assetPath} isn't baked: a bake was canceled in this editor session, so imports don't bake. Click Bake in the video's inspector.");
+            }
+            else if (!isForced && IsOverBakeOnImportLimit(ctx.assetPath))
+            {
+                // A large file the user only dropped into the project waits for its Bake button, which the inspector shows beside the limit.
             }
             else
             {

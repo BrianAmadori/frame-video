@@ -79,6 +79,24 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Parse_Ffv1InMkvWithAlphaMode_KeepsItsAlphaAndTheDefaultDecoder()
+        {
+            // Trimmed from real ffprobe output for FFV1 in yuva420p inside an .mkv: Matroska adds the alpha_mode tag to any stream with alpha.
+            FfmpegProbe probe = FfmpegProbe.Parse(StreamJson("\"codec_name\": \"ffv1\", \"width\": 16, \"height\": 16, \"pix_fmt\": \"yuva420p\", \"avg_frame_rate\": \"10/1\", \"tags\": { \"alpha_mode\": \"1\" }"));
+
+            Assert.IsTrue(probe.hasAlpha);
+            Assert.IsNull(probe.decoder);
+        }
+
+        [Test]
+        public void Parse_H264InMkvWithoutAlpha_IsOpaque()
+        {
+            FfmpegProbe probe = FfmpegProbe.Parse(StreamJson("\"codec_name\": \"h264\", \"width\": 16, \"height\": 16, \"pix_fmt\": \"yuv420p\", \"avg_frame_rate\": \"10/1\""));
+
+            Assert.IsFalse(probe.hasAlpha);
+        }
+
+        [Test]
         public void Parse_VideoTurnedSideways_SwapsWidthAndHeight()
         {
             // A phone video stored 1920x1080 with a -90 degree display matrix decodes upright at 1080x1920.

@@ -173,7 +173,13 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            if (FrameVideoImports.isBakingPaused)
+            if (FrameVideoImporter.IsOverBakeOnImportLimit(assetPath))
+            {
+                long fileBytes = new System.IO.FileInfo(FrameVideoSources.PhysicalPath(assetPath)).Length;
+                EditorGUILayout.HelpBox($"Not baked: the file is {EditorUtility.FormatBytes(fileBytes)}, over the bake-on-import limit of "
+                                        + $"{FrameVideoImports.bakeOnImportLimitMegabytes} MB in Preferences > Frame Video. Click Bake.", MessageType.Info);
+            }
+            else if (FrameVideoImports.isBakingPaused)
             {
                 EditorGUILayout.HelpBox("Not baked: a bake was canceled in this editor session, so imports don't bake until you ask. Click Bake.", MessageType.Warning);
             }
