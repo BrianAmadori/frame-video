@@ -304,6 +304,24 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void FindRepeatedImages_SameLengthOtherBytes_IsNoRepeat_AndARepeatAfterALengthChangeIsFound()
+        {
+            // Image 1 has image 0's length but other bytes, so it is no repeat. Image 2 repeats image 1.
+            // Image 3's length differs, so neither it nor image 2 is compared; image 4 repeats image 3, which is read only then.
+            string[] contents = { "abc", "abd", "abd", "abcd", "abcd", "z" };
+            List<string> images = new List<string>();
+
+            for (int i = 0; i < contents.Length; i++)
+            {
+                string image = Path.Combine(folder, $"g{i}.png");
+                File.WriteAllText(image, contents[i]);
+                images.Add(image);
+            }
+
+            CollectionAssert.AreEqual(new[] { 2, 4 }, FrameVideoImageEncoder.FindRepeatedImages(images));
+        }
+
+        [Test]
         public void EncodeAndBake_RepeatedImages_BakesEveryFrameAndStoresTheRepeatOnce([Values(false, true)] bool hasAlpha)
         {
             // Image 1 repeats image 0, so the encode leaves it out. The video then averages 3 frames over 4/30 s, 22.5 fps,

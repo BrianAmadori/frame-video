@@ -314,19 +314,33 @@ namespace Brian.FrameVideo
         /// Returns the index of each of <paramref name="images"/> whose file holds the same bytes as the image before it, in rising order.
         /// The last image is never listed, so a video that leaves the listed images out keeps its length.
         /// A repeat saved with other bytes for the same pixels isn't found, and is encoded like any other image.
+        /// Only an image whose file length matches the image before it is read, so a folder without repeats costs one length lookup per image.
         /// </summary>
         internal static List<int> FindRepeatedImages(IReadOnlyList<string> images)
         {
             List<int> repeated = new List<int>();
-            byte[] previous = File.ReadAllBytes(images[0]);
+            long previousLength = new FileInfo(images[0]).Length;
+
+            // The previous image's bytes, or null while it hasn't been read.
+            byte[] previous = null;
 
             for (int i = 1; i < images.Count - 1; i++)
             {
-                byte[] current = File.ReadAllBytes(images[i]);
-                if (AreSameBytes(current, previous))
-                    repeated.Add(i);
+                long length = new FileInfo(images[i]).Length;
+                byte[] current = null;
+
+                if (length == previousLength)
+                {
+                    if (previous == null)
+                        previous = File.ReadAllBytes(images[i - 1]);
+
+                    current = File.ReadAllBytes(images[i]);
+                    if (AreSameBytes(current, previous))
+                        repeated.Add(i);
+                }
 
                 previous = current;
+                previousLength = length;
             }
 
             return repeated;
