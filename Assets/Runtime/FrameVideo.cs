@@ -38,6 +38,10 @@ namespace Brian.FrameVideo
         [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
+        [Tooltip("Trades a little picture quality for a smaller file, using RDO compression. 0 = off. 8 = barely noticeable. 16 = a good default for filmed footage. Artifacts may show on large smooth gradients, such as skies. Higher values shrink the file more and show more. Any value above 0 makes bakes slower. BC7 videos ignore it.")]
+        [Min(0)]
+        public int compressionStrength;
+
         [Header("Bake result")]
         [Tooltip("The frame width in pixels, padded to a multiple of 4.")]
         public int width;

@@ -20,6 +20,9 @@ namespace Brian.FrameVideo
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
 
+        /// <summary>The label of <see cref="FrameVideoImporter.compressionStrength"/>, whose tooltip comes from its field.</summary>
+        static readonly GUIContent CompressionStrengthLabel = new GUIContent("Compression Strength");
+
         /// <summary>The key of the Advanced foldout's open state, which lasts for the editor session.</summary>
         const string AdvancedFoldoutKey = "FrameVideo.ImporterEditor.Advanced";
 
@@ -73,6 +76,7 @@ namespace Brian.FrameVideo
                 using (new EditorGUI.IndentLevelScope())
                 {
                     DrawProperties(AdvancedSettingNames);
+                    DrawCompressionStrength();
                 }
             }
 
@@ -92,6 +96,27 @@ namespace Brian.FrameVideo
             bool canReview = video.isBaked && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.encodedFromGuid));
             if (canReview && GUILayout.Button("Review Against Source Images"))
                 FrameVideoEncodeReviewWindow.Open(video);
+        }
+
+        /// <summary>Draws the compression strength, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
+        void DrawCompressionStrength()
+        {
+            SerializedProperty format = serializedObject.FindProperty(nameof(FrameVideoImporter.format));
+            bool isBc7 = false;
+            if (!format.hasMultipleDifferentValues)
+            {
+                FrameVideoFormat chosen = (FrameVideoFormat)format.enumValueIndex;
+                FrameVideo video = assetTarget as FrameVideo;
+                bool isBakedAsBc7 = video != null && video.isBaked && video.textureFormat == TextureFormat.BC7;
+                isBc7 = chosen == FrameVideoFormat.BC7 || chosen == FrameVideoFormat.Auto && isBakedAsBc7;
+            }
+
+            using (new EditorGUI.DisabledScope(isBc7))
+            {
+                SerializedProperty strength = serializedObject.FindProperty(nameof(FrameVideoImporter.compressionStrength));
+                CompressionStrengthLabel.tooltip = strength.tooltip;
+                EditorGUILayout.PropertyField(strength, CompressionStrengthLabel);
+            }
         }
 
         void DrawProperties(string[] names)
