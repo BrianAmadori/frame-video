@@ -151,6 +151,33 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void GifSwitchedInTheImporterDropdown_TakesItsLoopCountOnce()
+        {
+            // The dropdown sets the importer override alone, with no Create menu. A GIF that loops forever loops.
+            string assetPath = WriteGif("Dropdown", 8, 8, new[] { Frame(1, 10), Frame(2, 10) }, 0);
+            AssetDatabase.ImportAsset(assetPath);
+
+            AssetDatabase.SetImporterOverride<FrameVideoImporter>(assetPath);
+
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(assetPath);
+            Assert.AreEqual(FrameVideoWrap.Loop, importer.wrap);
+            FrameVideo video = AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath);
+            Assert.AreEqual(FrameVideoWrap.Loop, video.wrap);
+            Assert.AreEqual(2, video.frameCount);
+
+            // The user picks Hold, and it stays through a re-import.
+            SerializedObject settings = new SerializedObject(importer);
+            settings.FindProperty(nameof(FrameVideoImporter.wrap)).enumValueIndex = (int)FrameVideoWrap.Hold;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            importer.SaveAndReimport();
+            AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate);
+
+            Assert.AreEqual(FrameVideoWrap.Hold, ((FrameVideoImporter)AssetImporter.GetAtPath(assetPath)).wrap);
+            Assert.AreEqual(FrameVideoWrap.Hold, AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).wrap);
+            Assert.IsTrue(AssetDatabase.LoadAssetAtPath<FrameVideo>(assetPath).isBaked);
+        }
+
+        [Test]
         public void GifOverTheLimit_StillBakesThroughCreate()
         {
             // A limit of 0 puts every file over it. Create > Frame Video is the user asking, so the GIF bakes anyway.

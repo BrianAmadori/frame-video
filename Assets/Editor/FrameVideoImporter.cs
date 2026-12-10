@@ -79,6 +79,10 @@ namespace Brian.FrameVideo
         [HideInInspector]
         public bool bakeApproved;
 
+        [Tooltip("True once a GIF's wrap was set from its loop count, on its first import as a frame video. A wrap the user picks afterwards stays.")]
+        [HideInInspector]
+        public bool wrapSettled;
+
         /// <summary>
         /// True when the asset at <paramref name="assetPath"/> is a video file that imports as a frame video: one in a format Unity doesn't import,
         /// unless another importer is set for it, or one whose importer is set to Frame Video.
@@ -173,6 +177,11 @@ namespace Brian.FrameVideo
             if (!hasFfmpeg)
             {
                 ctx.LogImportWarning($"{ctx.assetPath} isn't baked: ffmpeg wasn't found. Install it from the video's inspector, or set its path in Preferences > Frame Video.");
+            }
+            else if (FrameVideoImports.NeedsWrapFromSource(ctx.assetPath, this))
+            {
+                // A GIF's first import as a frame video waits for its wrap: FrameVideoGifWrap sets it from the loop count right after this import,
+                // and the import that follows bakes it once. A bake the user asked for stays asked for until then.
             }
             else if (guid == FrameVideoImports.deferredBakeGuid)
             {

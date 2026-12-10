@@ -113,31 +113,9 @@ namespace Brian.FrameVideo
                 ForceNextBake(guid);
                 AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
             }
-            else if (IsGif(videoPath))
-            {
-                // The GIF's own loop count sets its wrap. The switch imports it without a bake, and the import with the wrap bakes it once.
-                deferredBakeGuid = guid;
-
-                try
-                {
-                    AssetDatabase.SetImporterOverride<FrameVideoImporter>(videoPath);
-                }
-                finally
-                {
-                    deferredBakeGuid = null;
-                }
-
-                if (AssetImporter.GetAtPath(videoPath) is FrameVideoImporter importer)
-                {
-                    importer.wrap = GifWrap(videoPath);
-                    EditorUtility.SetDirty(importer);
-                    AssetDatabase.WriteImportSettingsIfDirty(videoPath);
-                    ForceNextBake(guid);
-                    AssetDatabase.ImportAsset(videoPath, ImportAssetOptions.ForceUpdate);
-                }
-            }
             else
             {
+                // A GIF's wrap comes from its loop count on this first import, as when the user picks Frame Video in the importer dropdown.
                 ForceNextBake(guid);
                 AssetDatabase.SetImporterOverride<FrameVideoImporter>(videoPath);
             }
@@ -159,6 +137,31 @@ namespace Brian.FrameVideo
             importer.bakeApproved = true;
             EditorUtility.SetDirty(importer);
             AssetDatabase.WriteImportSettingsIfDirty(videoPath);
+        }
+
+        /// <summary>
+        /// True when the import of the GIF at <paramref name="assetPath"/> by <paramref name="importer"/> is its first as a frame video,
+        /// so its wrap still has to come from its loop count.
+        /// </summary>
+        internal static bool NeedsWrapFromSource(string assetPath, FrameVideoImporter importer)
+        {
+            return IsGif(assetPath) && !importer.wrapSettled;
+        }
+
+        /// <summary>
+        /// Sets the wrap of the GIF at <paramref name="gifPath"/> from its loop count, once: Loop for a GIF that loops forever, Hold otherwise.
+        /// Records that in its .meta, so a wrap the user picks later stays through re-imports and fresh clones, then imports it again, which bakes it.
+        /// </summary>
+        internal static void SettleGifWrap(string gifPath)
+        {
+            FrameVideoImporter importer = AssetImporter.GetAtPath(gifPath) as FrameVideoImporter;
+            if (importer == null || !NeedsWrapFromSource(gifPath, importer))
+                return;
+
+            importer.wrap = GifWrap(gifPath);
+            importer.wrapSettled = true;
+            EditorUtility.SetDirty(importer);
+            importer.SaveAndReimport();
         }
 
         static bool IsGif(string path)
@@ -287,6 +290,21 @@ namespace Brian.FrameVideo
             // A bake the user canceled as the editor loaded counts as their answer for this session.
             if (!isBakingPaused)
                 OfferToBakeUnbaked();
+        }
+    }
+
+    /// <summary>
+    /// Sets a GIF's wrap from its loop count right after its first import as a frame video, however the importer was set:
+    /// with Create > Frame Video or in the importer dropdown of its inspector.
+    /// </summary>
+    class FrameVideoGifWrap : AssetPostprocessor
+    {
+        static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths)
+        {
+            for (int i = 0; i < importedAssets.Length; i++)
+            {
+                FrameVideoImports.SettleGifWrap(importedAssets[i]);
+            }
         }
     }
 }
