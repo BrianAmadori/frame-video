@@ -48,6 +48,10 @@ namespace Brian.FrameVideo
         [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
+        [Tooltip("Lets a BC1 block take the bytes of one of the 64 stored blocks before it in the frame, which pack to almost nothing, when the picture loses less than lambda times the bytes saved. 0 keeps every block as the encoder made it. About 16 suits filmed footage. BC7 videos ignore it.")]
+        [Min(0)]
+        public int rdoLambda;
+
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
 
@@ -95,6 +99,7 @@ namespace Brian.FrameVideo
                 made.blackThreshold = blackThreshold;
                 made.wrap = wrap;
                 made.losslessPass = losslessPass;
+                made.rdoLambda = rdoLambda;
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;

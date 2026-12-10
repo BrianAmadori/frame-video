@@ -24,7 +24,7 @@ Frame Video sits between the two:
 
 In a UI canvas, the surface draws through a *Frame Video Image*. Adding a surface to a UI object with no graphic adds the image too, and *GameObject > UI > Frame Video* makes an object with both. An object that already draws with another graphic, such as an `Image`, shows nothing, and the surface's inspector offers to replace that graphic.
 
-The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*, and *Lossless Pass* under *Advanced*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
+The bake settings (*Max Size*, *Frame Rate*, *Format*, *Black Threshold*, and *Lossless Pass* and *RDO Lambda* under *Advanced*) and the playback settings (*Filter Mode*, *Wrap*) live in the video's `.meta` file, like any importer's settings. Edit them in the video's inspector, then click *Apply*, which imports the video again and bakes it, or *Revert*. Changing the video file bakes it again too. Clearing the importer override gives the file back to Unity's video importer as a VideoClip.
 
 The bake shows a progress bar. Canceling it leaves the frame video unbaked, and later imports skip their bake for the rest of the editor session. A frame video imported while ffmpeg is missing stays unbaked too. Each unbaked frame video says why in its inspector, beside its *Bake* button. Once per editor session, and again once ffmpeg is installed or its path changes, the editor lists the frame videos that aren't baked and offers to bake them.
 
@@ -127,7 +127,7 @@ Android and WebGL builds stop when the project has frame videos: their Streaming
 
 ## How the bake runs
 
-A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level. The encoder is a port of liblz4 1.9.4's, which runs through Burst when it is installed and packs the same bytes as liblz4. Then, for a BC1 video, the bake packs the stream with Boludin too, and keeps the smaller (see below).
+A background thread reads the frames ffmpeg decodes, pads each to whole 4x4 blocks, finds the blocks with content, and packs them, from many frames, into 2048x2048 chunks. The main thread compresses each chunk to BC1 or BC7 and cuts each frame's blocks back out. BC1 and BC7 compress every block on its own, so a block compresses the same in a chunk as in its frame, and a mostly empty effect compresses a small fraction of its pixels. The empty block is a constant: opaque black in BC1, transparent black in BC7. Unity's compressor compresses the chunks, and the console logs each bake's time per step. A second background thread writes each frame to the stream file, packed with LZ4 at its high-compression level. Frames pack on a third of the cores, and in a BC1 video with an RDO lambda above 0, each frame goes through the RDO pass on the same thread just before LZ4 (see below). The encoder is a port of liblz4 1.9.4's, which runs through Burst when it is installed and packs the same bytes as liblz4. Then, for a BC1 video, the bake packs the stream with Boludin too, and keeps the smaller (see below).
 
 ## How the format works
 
@@ -180,6 +180,29 @@ Auto keeps Boludin for the fire and LZ4 for the flat shapes, whose blocks mostly
 The bake's Boludin step reads the written stream again and packs it. In the editor it took 0.7 s on the spark effect, 1.8 s on the BC7 fire, and 15.9 s on the 721-frame filmed clip.
 
 A frame that repeats the frame just before it, as a drawing held for two or three frames does, is stored once: its entry in the frame table points at the earlier frame's bytes. Animation on twos stores about half its frames, and on threes about a third. Each held frame still costs one table entry, and it still unpacks and uploads at playback like any other. Only exact repeats count. A video encoder changes a repeated frame slightly when it encodes it again, so an image folder's encode leaves out each image whose file repeats the image before, and the bake's decode shows the frame before again in its place, an exact copy. The bake then plays at the images' frame rate. A video file made elsewhere keeps only the repeats its own encoder left exact, and a bake above a video's own frame rate repeats frames exactly.
+
+### RDO
+
+A BC1 video can trade a little picture for size with *RDO Lambda*, under *Advanced* in the video's inspector. After the BC1 encoder, the bake looks at each stored block in turn and lets it take the 8 bytes of one of the 64 stored blocks before it in the frame. A block that repeats an earlier block's bytes packs to almost nothing with LZ4 and Boludin. The bake scores each choice as error plus lambda times the bytes it would pack to, and keeps the cheapest:
+
+- The error is the summed squared difference of the block's 16 pixels, red, green, blue and alpha, against the pixels the encoder was given. Alpha counts, so a block whose pixels decode transparent in BC1's 3-color mode never stands in for an opaque block.
+- The bytes are estimated as LZ4 sees them: 8 for the block's own bytes, 2 for a copy of an earlier block, and half a byte for a copy of the block just before, which usually extends a match already running.
+
+The default, 0, keeps every block as the encoder made it, and bakes the same stream as without the setting. A higher lambda gives more blocks away for smaller files. BC7 videos ignore it, and the inspector disables it for them. Changing it bakes the video again, like any bake setting.
+
+Measured outside Unity with Unity's own BC1 encoder and the package's pass, on the two filmed BC1 videos above. PSNR compares the decoded frames' red, green and blue with the source frames', higher is closer:
+
+| Lambda | Full-frame sunrise, Boludin | PSNR | Filmed clip, Boludin | PSNR |
+|---|---|---|---|---|
+| 0 | 42.9% | 44.62 dB | 60.9% | 36.76 dB |
+| 8 | 33.0% | 44.66 dB | 55.2% | 36.75 dB |
+| 16 | 29.2% | 44.05 dB | 53.2% | 36.70 dB |
+| 32 | 24.9% | 42.88 dB | 50.6% | 36.57 dB |
+| 128 | 16.8% | 39.15 dB | 43.8% | 35.67 dB |
+
+About 16 suits filmed footage: it costs about half a dB on the sunrise and less on the clip. At 8 the error barely moves, and on the sunrise even drops, since the encoder's own block isn't always the closest one in squared error. Copies within a frame can change from one frame to the next, which can shimmer in a flat sky, so check the video in motion before raising the lambda further. Effects with mostly empty or flat blocks gain less, and were not measured.
+
+The pass runs on each frame on the threads that pack it with LZ4. On one thread, as plain C# on .NET 10 outside Unity, it took 40 to 48 ms per frame on the 960x540 sunrise at lambda 16, and 22 to 24 ms on the 768x432 clip. In the editor it runs through Burst when that is installed, and as slower Mono code otherwise. The bake log gives its time.
 
 ## Burst
 

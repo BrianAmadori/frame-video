@@ -23,12 +23,19 @@ namespace Brian.FrameVideo.Tests
         {
             Assert.AreEqual(1, IsBurstOnWorkerThread(FrameVideoBoludinBurst.IsBurst, 100), "Boludin's kernels ran as managed code on a worker thread with Burst on.");
         }
+
+        [Test]
+        public void Bc1Rdo_OnAWorkerThread_RunsAsBurstCompiledCode()
+        {
+            Assert.AreEqual(1, IsBurstOnWorkerThread(FrameVideoBc1RdoBurst.IsBurst, 100), "The BC1 RDO pass ran as managed code on a worker thread with Burst on.");
+        }
 #else
         [Test]
         public void Encoders_WithoutBurst_RunAsManagedCode()
         {
             Assert.AreEqual(0, IsBurstOnWorkerThread(FrameVideoLz4HcBurst.IsBurst, 1));
             Assert.AreEqual(0, IsBurstOnWorkerThread(FrameVideoBoludinBurst.IsBurst, 1));
+            Assert.AreEqual(0, IsBurstOnWorkerThread(FrameVideoBc1RdoBurst.IsBurst, 1));
         }
 #endif
 

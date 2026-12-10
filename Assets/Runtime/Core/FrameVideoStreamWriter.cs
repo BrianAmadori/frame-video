@@ -181,6 +181,8 @@ namespace Brian.FrameVideo
             frame.bytes.Write(storedBlockData, offset, storedBytes);
             frame.size = size + storedBytes;
             frame.packedSize = 0;
+            frame.storedBlocksStart = size;
+            frame.storedBlockCount = storedCount;
         }
 
         /// <summary>
@@ -330,5 +332,20 @@ namespace Brian.FrameVideo
 
         /// <summary>The packed size, or 0 or less when the frame wasn't packed or didn't fit.</summary>
         internal int packedSize;
+
+        /// <summary>
+        /// The frame unpacked, from index 0 to <see cref="unpackedSize"/>: its block map, then its stored blocks from <see cref="storedBlocksStart"/>.
+        /// A pass may change the stored blocks in place between <see cref="FrameVideoStreamWriter.PrepareFrame"/> and <see cref="FrameVideoStreamWriter.PackFrame"/>.
+        /// </summary>
+        public byte[] unpacked => bytes.GetBuffer();
+
+        /// <summary>The frame's unpacked size, its block map and stored blocks together.</summary>
+        public int unpackedSize => size;
+
+        /// <summary>Where the frame's stored blocks start in <see cref="unpacked"/>.</summary>
+        public int storedBlocksStart { get; internal set; }
+
+        /// <summary>The number of blocks the frame stores.</summary>
+        public int storedBlockCount { get; internal set; }
     }
 }

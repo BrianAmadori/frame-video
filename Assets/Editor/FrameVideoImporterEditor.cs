@@ -20,6 +20,11 @@ namespace Brian.FrameVideo
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
 
+        static readonly GUIContent RdoLambdaLabel = new GUIContent("RDO Lambda",
+            "Lets a BC1 block take the bytes of one of the 64 stored blocks before it in the frame, which pack to almost nothing, "
+            + "when the picture loses less than lambda times the bytes saved. 0 keeps every block as the encoder made it. "
+            + "About 16 suits filmed footage. BC7 videos ignore it, so it is disabled for them.");
+
         /// <summary>The key of the Advanced foldout's open state, which lasts for the editor session.</summary>
         const string AdvancedFoldoutKey = "FrameVideo.ImporterEditor.Advanced";
 
@@ -73,6 +78,7 @@ namespace Brian.FrameVideo
                 using (new EditorGUI.IndentLevelScope())
                 {
                     DrawProperties(AdvancedSettingNames);
+                    DrawRdoLambda();
                 }
             }
 
@@ -92,6 +98,25 @@ namespace Brian.FrameVideo
             bool canReview = video.isBaked && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(video.encodedFromGuid));
             if (canReview && GUILayout.Button("Review Against Source Images"))
                 FrameVideoEncodeReviewWindow.Open(video);
+        }
+
+        /// <summary>Draws the RDO lambda, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
+        void DrawRdoLambda()
+        {
+            SerializedProperty format = serializedObject.FindProperty(nameof(FrameVideoImporter.format));
+            bool isBc7 = false;
+            if (!format.hasMultipleDifferentValues)
+            {
+                FrameVideoFormat chosen = (FrameVideoFormat)format.enumValueIndex;
+                FrameVideo video = assetTarget as FrameVideo;
+                bool isBakedAsBc7 = video != null && video.isBaked && video.textureFormat == TextureFormat.BC7;
+                isBc7 = chosen == FrameVideoFormat.BC7 || chosen == FrameVideoFormat.Auto && isBakedAsBc7;
+            }
+
+            using (new EditorGUI.DisabledScope(isBc7))
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(FrameVideoImporter.rdoLambda)), RdoLambdaLabel);
+            }
         }
 
         void DrawProperties(string[] names)
