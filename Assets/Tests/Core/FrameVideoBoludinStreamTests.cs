@@ -202,7 +202,6 @@ namespace Brian.FrameVideo.Tests
 
                 Assert.AreEqual(3, read.version);
                 Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, read.compression);
-                Assert.AreEqual(0, read.boludinTables.flags);
                 Assert.AreEqual(2, read.boludinTables.kindCount);
                 CollectionAssert.AreEqual(packer.header.boludinTables.words[0], read.boludinTables.words[0]);
                 CollectionAssert.AreEqual(packer.header.boludinTables.words[1], read.boludinTables.words[1]);
@@ -288,9 +287,24 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void ReadHeader_NonZeroWordTableFlags_Throws()
+        {
+            // The tables follow the 11 fixed fields (44 bytes) and the 8-byte empty block: the reserved flags field at 52, always 0.
+            List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
+            byte[] boludin = BoludinStream(UnpackedStream(flags, blocks), out FrameVideoBoludinPacker _);
+            Assert.AreEqual(0, BitConverter.ToInt32(boludin, 52));
+            BitConverter.GetBytes(1).CopyTo(boludin, 52);
+
+            using (MemoryStream stream = new MemoryStream(boludin))
+            {
+                Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
+            }
+        }
+
+        [Test]
         public void ReadHeader_WordTableCountPastTheFile_Throws()
         {
-            // The tables follow the 11 fixed fields (44 bytes) and the 8-byte empty block: the flags at 52, then the endpoint word count at 56.
+            // The tables follow the 11 fixed fields (44 bytes) and the 8-byte empty block: the reserved flags field at 52, then the endpoint word count at 56.
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
             byte[] boludin = BoludinStream(UnpackedStream(flags, blocks), out FrameVideoBoludinPacker _);
             BitConverter.GetBytes(60000).CopyTo(boludin, 56);

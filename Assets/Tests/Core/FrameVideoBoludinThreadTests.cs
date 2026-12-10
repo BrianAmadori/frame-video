@@ -21,9 +21,8 @@ namespace Brian.FrameVideo.Tests
             List<byte[]> frames = Frames(155, blockCount, FrameVideoBoludin.Bc1BlockSize, 120000, 3);
             List<int> sizes = frames.Select(frame => frame.Length).ToList();
 
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc1BlockSize, false, threadCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc1BlockSize, threadCount);
 
-            Assert.AreEqual(0, tables.flags);
             for (int kind = 0; kind < 2; kind++)
             {
                 CollectionAssert.AreEqual(PlainTableByTheRules(frames, blockCount, FrameVideoBoludin.Bc1BlockSize, kind), tables.words[kind], $"kind {kind}");
@@ -41,27 +40,12 @@ namespace Brian.FrameVideo.Tests
             List<byte[]> frames = Frames(13, blockCount, FrameVideoBoludin.Bc7BlockSize, 700, 5);
             List<int> sizes = frames.Select(frame => frame.Length).ToList();
 
-            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc7BlockSize, false, threadCount);
+            FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc7BlockSize, threadCount);
 
             for (int kind = 0; kind < 4; kind++)
             {
                 CollectionAssert.AreEqual(PlainTableByTheRules(frames, blockCount, FrameVideoBoludin.Bc7BlockSize, kind), tables.words[kind], $"kind {kind}");
             }
-        }
-
-        [Test]
-        public void Build_WithLookbackOnSeveralThreads_GivesTheTablesOfOneThread()
-        {
-            const int blockCount = 2048;
-            List<byte[]> frames = Frames(9, blockCount, FrameVideoBoludin.Bc1BlockSize, 3000, 9);
-            List<int> sizes = frames.Select(frame => frame.Length).ToList();
-
-            FrameVideoBoludinTables one = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc1BlockSize, true, 1);
-            FrameVideoBoludinTables five = FrameVideoBoludinTables.Build(frames, sizes, blockCount, FrameVideoBoludin.Bc1BlockSize, true, 5);
-
-            Assert.AreEqual(one.flags, five.flags);
-            CollectionAssert.AreEqual(one.words[0], five.words[0]);
-            CollectionAssert.AreEqual(one.words[1], five.words[1]);
         }
 
         // 7 frames is no multiple of 2, 3 or 4. Frame 4 shares frame 3's bytes in the source, as a held frame does.
