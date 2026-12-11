@@ -231,7 +231,7 @@ namespace Brian.FrameVideo.Tests
             }
 
             byte[] destination = new byte[70];
-            FrameVideoBc1Rdo.CopyBlockPixels(chunk, 3, 1, destination, 6);
+            FrameVideoBlockPacker.CopyBlockPixels(chunk, 3, 1, destination, 6);
 
             for (int row = 0; row < 4; row++)
             {
