@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Playables;
+using UnityEngine.Serialization;
 #if UNITY_EDITOR
 using UnityEditor;
 using UnityEngine.UI;
@@ -31,8 +32,9 @@ namespace Brian.FrameVideo
         [Tooltip("The frame video this surface shows.")]
         public FrameVideo video;
 
-        [Tooltip(LoadIntoMemoryTooltip)]
-        public bool loadIntoMemory;
+        [Tooltip(CompressedInMemoryTooltip)]
+        [FormerlySerializedAs("loadIntoMemory")]
+        public bool compressedInMemory;
 
         [Tooltip("In play mode, call Play each time the object is enabled, so the video plays from its start. Turn it off to key Time instead, or to call Play from code.")]
         public bool playOnEnable = true;
@@ -50,7 +52,7 @@ namespace Brian.FrameVideo
         [Min(0)]
         public int materialIndex;
 
-        internal const string LoadIntoMemoryTooltip = "Loads the video into memory when this surface is enabled, before its first play, "
+        internal const string CompressedInMemoryTooltip = "Loads the video's packed stream into memory when this surface is enabled, before its first play, "
             + "whatever the video's Load Type, so its first loop has no hitch. Every surface playing the video then reads that copy. "
             + "It can only raise the video's setting: off, the video's Load Type decides.";
 
@@ -421,7 +423,7 @@ namespace Brian.FrameVideo
             usesClock = false;
             RestartClock();
             isShowingExternalFrame = false;
-            PrepareLoadIntoMemory();
+            PrepareCompressedInMemory();
 
             if (isInPlayMode && playOnEnable)
             {
@@ -962,7 +964,7 @@ namespace Brian.FrameVideo
                 if (reader == null)
                     reader = new FrameVideoReader();
 
-                reader.loadIntoMemory = loadIntoMemory;
+                reader.compressedInMemory = compressedInMemory;
                 int missesBefore = reader.missCount;
                 byte[] pixels;
                 using (TakeMarker.Auto())
@@ -1294,18 +1296,18 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// With <see cref="loadIntoMemory"/> set, opens the reader's stream file now, so its load into memory starts before the first play.
+        /// With <see cref="compressedInMemory"/> set, opens the reader's stream file now, so loading its video into memory starts before the first play.
         /// </summary>
-        void PrepareLoadIntoMemory()
+        void PrepareCompressedInMemory()
         {
-            bool isWanted = loadIntoMemory && video != null && video.isBaked && CanShow();
+            bool isWanted = compressedInMemory && video != null && video.isBaked && CanShow();
             if (!isWanted)
                 return;
 
             if (reader == null)
                 reader = new FrameVideoReader();
 
-            reader.loadIntoMemory = true;
+            reader.compressedInMemory = true;
             reader.Prepare(video);
         }
 

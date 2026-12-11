@@ -2,7 +2,7 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Whether a frame video's stream file plays from disk or from memory, like an audio clip's Load Type.
-    /// A surface's Load Into Memory overrides it.
+    /// A surface's Compressed In Memory overrides it.
     /// </summary>
     public enum FrameVideoLoadType
     {
@@ -16,8 +16,9 @@ namespace Brian.FrameVideo
         Streaming,
 
         /// <summary>
-        /// Loads the file when the first reader opens it, whatever its size and the budget. Taking the cache past its budget logs one warning.
+        /// Keeps the packed stream file in system memory, loaded when the first reader opens it, whatever its size and the budget.
+        /// Taking the cache past its budget logs one warning.
         /// </summary>
-        LoadIntoMemory,
+        CompressedInMemory,
     }
 }

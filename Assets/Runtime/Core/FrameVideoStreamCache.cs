@@ -41,7 +41,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Receives the cache's warnings, as when a video set to <see cref="FrameVideoLoadType.LoadIntoMemory"/> takes it past
+        /// Receives the cache's warnings, as when a video set to <see cref="FrameVideoLoadType.CompressedInMemory"/> takes it past
         /// <see cref="maxHeldBytes"/>. The runtime logs them to the console. Called on the thread that opened the stream.
         /// </summary>
         public static event Action<string> warning;
@@ -58,7 +58,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// The most bytes the cache loads across all files. An Auto load that would pass it waits for a later Acquire.
-        /// A <see cref="FrameVideoLoadType.LoadIntoMemory"/> load passes it, with a <see cref="warning"/>. Project Settings > Frame Video sets it.
+        /// A <see cref="FrameVideoLoadType.CompressedInMemory"/> load passes it, with a <see cref="warning"/>. Project Settings > Frame Video sets it.
         /// </summary>
         public static long maxHeldBytes
         {
@@ -135,7 +135,7 @@ namespace Brian.FrameVideo
         /// <item><see cref="FrameVideoLoadType.Auto"/> returns null for a file over <see cref="maxStreamSize"/>. It starts the load once the file has
         /// <see cref="minReadersToLoad"/> readers and fits <see cref="maxHeldBytes"/>.</item>
         /// <item><see cref="FrameVideoLoadType.Streaming"/> returns null unless the load has started.</item>
-        /// <item><see cref="FrameVideoLoadType.LoadIntoMemory"/> starts the load at once, past both limits, and warns when it takes the cache past the budget.</item>
+        /// <item><see cref="FrameVideoLoadType.CompressedInMemory"/> starts the load at once, past both limits, and warns when it takes the cache past the budget.</item>
         /// </list>
         /// </summary>
         internal static FrameVideoSharedStream Acquire(string path, FrameVideoLoadType loadType = FrameVideoLoadType.Auto, string name = null)
@@ -175,7 +175,7 @@ namespace Brian.FrameVideo
 
                 shared.readerCount++;
 
-                bool isWanted = loadType == FrameVideoLoadType.LoadIntoMemory
+                bool isWanted = loadType == FrameVideoLoadType.CompressedInMemory
                     || (shared.readerCount >= minReadersToLoadValue && heldBytesValue + length <= maxHeldBytesValue);
 
                 if (!shared.isLoadStarted && isWanted)
@@ -219,7 +219,7 @@ namespace Brian.FrameVideo
                 parts.Add($"{shared.name} ({FormatSize(shared.length)})");
 
             return $"Frame videos loaded into memory hold {FormatSize(heldBytesValue)}, past the cache budget of {FormatSize(maxHeldBytesValue)} "
-                + $"in Project Settings > Frame Video, because a video or surface is set to Load Into Memory. Loaded: {string.Join(", ", parts)}.";
+                + $"in Project Settings > Frame Video, because a video or surface is set to Compressed In Memory. Loaded: {string.Join(", ", parts)}.";
         }
 
         /// <summary>A size for a message: whole bytes, KB or MB, with 1024 bytes to the KB.</summary>

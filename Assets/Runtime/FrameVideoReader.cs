@@ -97,18 +97,18 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Loads the stream file into memory when this reader opens it, whatever the video's <see cref="FrameVideo.loadType"/>.
-        /// A surface sets it from its own Load Into Memory. It takes effect the next time the reader opens a file.
+        /// A surface sets it from its own Compressed In Memory. It takes effect the next time the reader opens a file.
         /// </summary>
-        public bool loadIntoMemory { get; set; }
+        public bool compressedInMemory { get; set; }
 
-        /// <summary>The load type this reader opens its file with: Load Into Memory when <see cref="loadIntoMemory"/> is set, otherwise the video's.</summary>
+        /// <summary>The load type this reader opens its file with: Compressed In Memory when <see cref="compressedInMemory"/> is set, otherwise the video's.</summary>
         FrameVideoLoadType LoadTypeOf(FrameVideo video)
         {
-            return loadIntoMemory ? FrameVideoLoadType.LoadIntoMemory : video.loadType;
+            return compressedInMemory ? FrameVideoLoadType.CompressedInMemory : video.loadType;
         }
 
         /// <summary>
-        /// Opens <paramref name="video"/>'s stream file now, without reading a frame, so a load into memory starts before the first <see cref="Take"/>.
+        /// Opens <paramref name="video"/>'s stream file now, without reading a frame, so loading it into memory starts before the first <see cref="Take"/>.
         /// Returns false when the file can't be opened. Call it on the thread that calls Take.
         /// </summary>
         public bool Prepare(FrameVideo video)

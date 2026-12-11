@@ -12,7 +12,7 @@ namespace Brian.FrameVideo
     [CustomEditor(typeof(FrameVideoSurface))]
     class FrameVideoSurfaceEditor : Editor
     {
-        static readonly GUIContent LoadIntoMemoryLabel = new GUIContent("Load Into Memory (overrides the video)", FrameVideoSurface.LoadIntoMemoryTooltip);
+        static readonly GUIContent CompressedInMemoryLabel = new GUIContent("Compressed In Memory (overrides the video)", FrameVideoSurface.CompressedInMemoryTooltip);
 
         static readonly GUIContent FramesReadLateLabel = new GUIContent("Frames Read Late", "Frames the surface waited for since it was enabled, because the read-ahead hadn't read them yet. The first frame and a jump count. Steady playback, forward or backward, shouldn't add to it. A frame that fails to read isn't counted: it's an error.");
 
@@ -35,11 +35,11 @@ namespace Brian.FrameVideo
             }
 
             if (hasRenderer)
-                DrawPropertiesExcluding(serializedObject, "m_Script", nameof(FrameVideoSurface.loadIntoMemory));
+                DrawPropertiesExcluding(serializedObject, "m_Script", nameof(FrameVideoSurface.compressedInMemory));
             else
-                DrawPropertiesExcluding(serializedObject, "m_Script", nameof(FrameVideoSurface.loadIntoMemory), nameof(FrameVideoSurface.textureProperty));
+                DrawPropertiesExcluding(serializedObject, "m_Script", nameof(FrameVideoSurface.compressedInMemory), nameof(FrameVideoSurface.textureProperty));
 
-            EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(FrameVideoSurface.loadIntoMemory)), LoadIntoMemoryLabel);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(FrameVideoSurface.compressedInMemory)), CompressedInMemoryLabel);
 
             serializedObject.ApplyModifiedProperties();
 

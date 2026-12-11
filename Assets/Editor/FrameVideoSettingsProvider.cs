@@ -38,8 +38,8 @@ namespace Brian.FrameVideo
             FrameVideoSettings settings = FrameVideoSettings.Current;
             SerializedObject serialized = new SerializedObject(settings);
 
-            EditorGUILayout.LabelField("Which videos play from memory. A video's Load Type picks Auto, Streaming or Load Into Memory, "
-                + "and a surface's Load Into Memory overrides it. These limits apply to Auto videos. They ship with builds.", EditorStyles.wordWrappedLabel);
+            EditorGUILayout.LabelField("Which videos play from memory. A video's Load Type picks Auto, Streaming or Compressed In Memory, "
+                + "and a surface's Compressed In Memory overrides it. These limits apply to Auto videos. They ship with builds.", EditorStyles.wordWrappedLabel);
             EditorGUILayout.Space();
 
             EditorGUI.BeginChangeCheck();

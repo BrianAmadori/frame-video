@@ -8,8 +8,8 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// The load type's engine side: the Project Settings asset's defaults, a video set to Load Into Memory,
-    /// and a surface's Load Into Memory, which loads its video when the surface is enabled.
+    /// The load type's engine side: the Project Settings asset's defaults, a video set to Compressed In Memory,
+    /// and a surface's Compressed In Memory, which loads its video when the surface is enabled.
     /// </summary>
     public class FrameVideoLoadTypeTests
     {
@@ -71,10 +71,10 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Take_VideoSetToLoadIntoMemory_LoadsOnTheFirstReader()
+        public void Take_VideoSetToCompressedInMemory_LoadsOnTheFirstReader()
         {
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
-            video.loadType = FrameVideoLoadType.LoadIntoMemory;
+            video.loadType = FrameVideoLoadType.CompressedInMemory;
             FrameVideoReader reader = NewReader();
 
             Assert.IsNotNull(reader.Take(video, 0));
@@ -97,7 +97,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Enable_SurfaceWithLoadIntoMemory_LoadsBeforeItsFirstPlay()
+        public void Enable_SurfaceWithCompressedInMemory_LoadsBeforeItsFirstPlay()
         {
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
             video.loadType = FrameVideoLoadType.Streaming;
@@ -106,7 +106,7 @@ namespace Brian.FrameVideo.Tests
             FrameVideoSurface surface = holder.AddComponent<FrameVideoSurface>();
             surface.video = video;
             surface.playOnEnable = false;
-            surface.loadIntoMemory = true;
+            surface.compressedInMemory = true;
 
             holder.SetActive(true);
 
