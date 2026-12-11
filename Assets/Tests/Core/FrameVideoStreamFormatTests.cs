@@ -259,7 +259,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Packs frame 0's 34 bytes to <see cref="FrameZeroPacked"/>, and fails to pack anything else.</summary>
-        static int TablePacker(byte[] source, int sourceLength, byte[] destination, int destinationLength)
+        internal static int TablePacker(byte[] source, int sourceLength, byte[] destination, int destinationLength)
         {
             byte[] frameZero = FrameBytes(0);
             bool isFrameZero = sourceLength == frameZero.Length;
@@ -283,7 +283,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        static byte[] WriteThreeFramesToBytes(FrameVideoFramePacker packer)
+        internal static byte[] WriteThreeFramesToBytes(FrameVideoFramePacker packer)
         {
             using (MemoryStream stream = new MemoryStream())
             {
@@ -295,7 +295,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>Reads every frame through <see cref="FrameVideoStreamFormat.UnpackFrame"/> and asserts it expands to the frame written.</summary>
-        static void AssertFramesExpand(Stream stream, FrameVideoStreamHeader read)
+        internal static void AssertFramesExpand(Stream stream, FrameVideoStreamHeader read)
         {
             byte[] packed = new byte[read.largestPackedFrameSize];
             byte[] frameData = new byte[read.largestFrameSize + FrameVideoLz4Decoder.Slack];

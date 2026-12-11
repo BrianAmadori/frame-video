@@ -60,7 +60,7 @@ namespace Brian.FrameVideo
         readonly List<int> framesToDrop = new List<int>(RingSize);
         readonly List<int> framesToRequest = new List<int>(RingSize);
 
-        FileStream stream;
+        Stream stream;
         FrameVideoStreamHeader headerValue;
 
         /// <summary>Receives a frame's data as the file stores it. It is <see cref="frameData"/> itself for a stream with no compression.</summary>
@@ -88,6 +88,36 @@ namespace Brian.FrameVideo
 
         int missCountValue;
         string lastErrorValue;
+
+        static FrameVideoReader()
+        {
+            // The cache can't log from Core, which has no engine references.
+            FrameVideoStreamCache.warning += message => Debug.LogWarning(message);
+        }
+
+        /// <summary>
+        /// Loads the stream file into memory when this reader opens it, whatever the video's <see cref="FrameVideo.loadType"/>.
+        /// A surface sets it from its own Compressed In Memory. It takes effect the next time the reader opens a file.
+        /// </summary>
+        public bool compressedInMemory { get; set; }
+
+        /// <summary>The load type this reader opens its file with: Compressed In Memory when <see cref="compressedInMemory"/> is set, otherwise the video's.</summary>
+        FrameVideoLoadType LoadTypeOf(FrameVideo video)
+        {
+            return compressedInMemory ? FrameVideoLoadType.CompressedInMemory : video.loadType;
+        }
+
+        /// <summary>
+        /// Opens <paramref name="video"/>'s stream file now, without reading a frame, so loading it into memory starts before the first <see cref="Take"/>.
+        /// Returns false when the file can't be opened. Call it on the thread that calls Take.
+        /// </summary>
+        public bool Prepare(FrameVideo video)
+        {
+            if (isDisposed)
+                throw new ObjectDisposedException(nameof(FrameVideoReader));
+
+            return Open(video);
+        }
 
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
@@ -322,14 +352,14 @@ namespace Brian.FrameVideo
 
             Close();
 
-            FileStream opened = null;
+            Stream opened = null;
 
             try
             {
                 if (path == null)
                     throw new FileNotFoundException("The frame video has no stream file to read.");
 
-                opened = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                opened = FrameVideoStreamCache.Open(path, LoadTypeOf(video), video.name);
                 FrameVideoStreamHeader openedHeader = FrameVideoStreamFormat.ReadHeader(opened);
 
                 lock (fileGate)
@@ -420,6 +450,18 @@ namespace Brian.FrameVideo
             openPath = null;
             lastFrame = -1;
             direction = FrameVideoReadAhead.Forward;
+        }
+
+        /// <summary>The open stream, or null before a <see cref="Take"/> opens one, for tests.</summary>
+        internal Stream openStream
+        {
+            get
+            {
+                lock (fileGate)
+                {
+                    return stream;
+                }
+            }
         }
 
         /// <summary>The frames the reader's buffers hold or are reading, for tests.</summary>

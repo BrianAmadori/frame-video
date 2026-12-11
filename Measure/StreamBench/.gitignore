@@ -1,0 +1,19 @@
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/Build/
+/Build-il2cpp/
+/Results/
+/*.csproj
+/*.sln
+# The videos are game art, copied in by Setup-StreamBench.ps1.
+/Assets/Videos/
+/Assets/Videos.meta
+# StreamBenchSetup.CreateScenes writes the scenes and the material.
+/Assets/Bench/Generated/
+/Assets/Bench/Generated.meta
+# Unity writes the other settings files with their defaults. Only the editor version is pinned.
+/ProjectSettings/*
+!/ProjectSettings/ProjectVersion.txt
