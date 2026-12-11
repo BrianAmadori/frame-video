@@ -22,10 +22,18 @@ namespace Brian.FrameVideo
 
         static readonly object Gate = new object();
         static readonly Dictionary<string, FrameVideoSharedStream> Entries = new Dictionary<string, FrameVideoSharedStream>();
+
+        /// <summary>Every handle with readers, in the table or not. A file written again leaves the table, but its readers keep its handle.</summary>
+        static readonly HashSet<FrameVideoSharedStream> Live = new HashSet<FrameVideoSharedStream>();
         static long maxStreamSizeValue = DefaultMaxStreamSize;
         static long maxHeldBytesValue = DefaultMaxHeldBytes;
         static int minReadersToLoadValue = DefaultMinReadersToLoad;
         static int loadCountValue;
+
+        static FrameVideoStreamCache()
+        {
+            AppDomain.CurrentDomain.DomainUnload += FreeAll;
+        }
         static int loadedCountValue;
         static long heldBytesValue;
 
@@ -128,6 +136,7 @@ namespace Brian.FrameVideo
 
                     shared = new FrameVideoSharedStream(path, length, writeTime) { isInTable = true };
                     Entries[path] = shared;
+                    Live.Add(shared);
                 }
 
                 shared.readerCount++;
@@ -152,15 +161,44 @@ namespace Brian.FrameVideo
             return shared;
         }
 
-        /// <summary>Gives back a handle <see cref="Acquire"/> returned. The last reader's release drops the file from the table.</summary>
+        /// <summary>
+        /// Gives back a handle <see cref="Acquire"/> returned. The last reader's release drops the file from the table
+        /// and frees its bytes.
+        /// </summary>
         internal static void Release(FrameVideoSharedStream shared)
         {
+            bool isLast;
             lock (Gate)
             {
                 shared.readerCount--;
-                if (shared.readerCount == 0)
+                isLast = shared.readerCount == 0;
+                if (isLast)
+                {
                     Drop(shared);
+                    Live.Remove(shared);
+                }
             }
+
+            if (isLast)
+                shared.Free();
+        }
+
+        /// <summary>
+        /// Frees every handle's bytes when the domain unloads, as on a script reload in the editor, so no unmanaged memory
+        /// outlives it. A stream still open then throws <see cref="ObjectDisposedException"/> if read.
+        /// </summary>
+        static void FreeAll(object sender, EventArgs args)
+        {
+            FrameVideoSharedStream[] all;
+            lock (Gate)
+            {
+                all = new FrameVideoSharedStream[Live.Count];
+                Live.CopyTo(all);
+                Live.Clear();
+            }
+
+            foreach (FrameVideoSharedStream shared in all)
+                shared.Free();
         }
 
         // Call while holding Gate.
@@ -254,12 +292,25 @@ namespace Brian.FrameVideo
                 throw new NotSupportedException("A frame video stream is read-only.");
             }
 
+            /// <summary>
+            /// The backstop for a stream nobody disposed: it still gives its count back, so the last count frees the shared bytes.
+            /// The cache's table holds the handle, so the bytes' own finalizer can't run while a count is outstanding.
+            /// </summary>
+            ~SharedStream()
+            {
+                Dispose(false);
+            }
+
             protected override void Dispose(bool disposing)
             {
-                if (disposing && !isDisposed)
+                if (!isDisposed)
                 {
                     isDisposed = true;
-                    current.Dispose();
+
+                    // A finalizer leaves the file or byte stream to its own finalizer.
+                    if (disposing)
+                        current.Dispose();
+
                     Release(shared);
                 }
 
