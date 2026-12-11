@@ -103,6 +103,27 @@ namespace Brian.FrameVideo
         [HideInInspector]
         public bool wrapSettled;
 
+        /// <summary>Every bake setting, as the frame video the import makes keeps them.</summary>
+        internal FrameVideoBakeSettings bakeSettings => new FrameVideoBakeSettings
+        {
+            maxSize = maxSize,
+            frameRate = frameRate,
+            format = format,
+            filterMode = filterMode,
+            blackThreshold = blackThreshold,
+            wrap = wrap,
+            losslessPass = losslessPass,
+            compressionStrength = compressionStrength,
+            interpolateMotion = interpolateMotion,
+            motionBias = motionBias,
+            motionSearchRange = motionSearchRange,
+            motionBlockSize = motionBlockSize,
+            storedFrameInterval = storedFrameInterval,
+            encodedFromGuid = encodedFromGuid,
+            encodeQuality = encodeQuality,
+            encodeFrameRate = encodeFrameRate,
+        };
+
         /// <summary>
         /// True when the asset at <paramref name="assetPath"/> is a video file that imports as a frame video: one in a format Unity doesn't import,
         /// unless another importer is set for it, or one whose importer is set to Frame Video.
@@ -177,22 +198,7 @@ namespace Brian.FrameVideo
             {
                 FrameVideo made = ScriptableObject.CreateInstance<FrameVideo>();
                 made.name = Path.GetFileNameWithoutExtension(ctx.assetPath);
-                made.maxSize = maxSize;
-                made.frameRate = frameRate;
-                made.format = format;
-                made.filterMode = filterMode;
-                made.blackThreshold = blackThreshold;
-                made.wrap = wrap;
-                made.losslessPass = losslessPass;
-                made.compressionStrength = compressionStrength;
-                made.interpolateMotion = interpolateMotion;
-                made.motionBias = motionBias;
-                made.motionSearchRange = motionSearchRange;
-                made.motionBlockSize = motionBlockSize;
-                made.storedFrameInterval = storedFrameInterval;
-                made.encodedFromGuid = encodedFromGuid;
-                made.encodeQuality = encodeQuality;
-                made.encodeFrameRate = encodeFrameRate;
+                made.ApplySettings(bakeSettings);
                 made.sourceFramesPerSecond = sourceFramesPerSecond;
                 made.streamId = guid;
                 return made;
