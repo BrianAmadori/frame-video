@@ -1,0 +1,13 @@
+{
+  "dependencies": {
+    "com.brian.framevideo": "file:../../../Assets",
+    "com.unity.burst": "1.8.4",
+    "com.unity.timeline": "1.6.5",
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.ui": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0",
+    "com.unity.modules.video": "1.0.0"
+  }
+}
