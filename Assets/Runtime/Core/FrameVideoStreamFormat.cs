@@ -381,18 +381,55 @@ namespace Brian.FrameVideo
         /// </param>
         public static int UnpackFrame(FrameVideoStreamHeader header, int frame, byte[] packed, int packedSize, byte[] frameData)
         {
+            return UnpackFrame(header, frame, packed, packedSize, frameData, FrameVideoFrameDecoder.Managed);
+        }
+
+        /// <summary>
+        /// Unpacks a frame as <see cref="UnpackFrame(FrameVideoStreamHeader, int, byte[], int, byte[])"/> does, through <paramref name="decoder"/>.
+        /// Every compression's checks live here, so they are the same whichever decoder runs.
+        /// When <paramref name="packed"/> is <paramref name="frameData"/> itself, as a reader of a stream with no compression reads it, a frame the file
+        /// stores unpacked is already in place.
+        /// </summary>
+        public static unsafe int UnpackFrame(FrameVideoStreamHeader header, int frame, byte[] packed, int packedSize, byte[] frameData, FrameVideoFrameDecoder decoder)
+        {
             int frameSize = header.frameSizes[frame];
 
             bool isStoredUnpacked = packedSize == frameSize;
             if (isStoredUnpacked)
             {
-                Buffer.BlockCopy(packed, 0, frameData, 0, frameSize);
+                if (packed != frameData)
+                    Buffer.BlockCopy(packed, 0, frameData, 0, frameSize);
+
                 return frameSize;
             }
 
-            int written = header.compression == CompressionBoludin
-                ? FrameVideoBoludin.Decode(packed, packedSize, frameData, frameSize, header.blockCount, header.boludinTables)
-                : FrameVideoLz4Decoder.Decode(packed, packedSize, frameData, frameSize, frameData.Length);
+            bool fitsArrays = packedSize > 0 && packedSize <= packed.Length && frameSize <= frameData.Length;
+            if (!fitsArrays)
+                throw new InvalidDataException($"Frame {frame}'s packed data ({packedSize} bytes) or its unpacked size ({frameSize} bytes) doesn't fit its buffer.");
+
+            int written;
+            if (header.compression == CompressionBoludin)
+            {
+                bool hasSlack = (long)packedSize + FrameVideoBoludin.Slack <= packed.Length;
+                if (!hasSlack)
+                    throw new InvalidDataException($"Frame {frame}'s buffer holds {packed.Length} bytes, too few for its {packedSize} bytes and the decoder's {FrameVideoBoludin.Slack} spare bytes.");
+
+                fixed (byte* from = packed)
+                fixed (byte* to = frameData)
+                fixed (uint* table = header.boludinTables.table)
+                {
+                    written = decoder.DecodeBoludin(from, packedSize, to, frameSize, header.blockCount, header.blockSize, table);
+                }
+            }
+            else
+            {
+                fixed (byte* from = packed)
+                fixed (byte* to = frameData)
+                {
+                    written = decoder.DecodeLz4(from, packedSize, to, frameSize, frameData.Length);
+                }
+            }
+
             if (written != frameSize)
                 throw new InvalidDataException($"Frame {frame}'s packed data unpacks to {written} bytes instead of {frameSize}.");
 
@@ -403,6 +440,34 @@ namespace Brian.FrameVideo
         /// Writes the header and the frame table to <paramref name="writer"/> at its current position, in the current format version.
         /// </summary>
         internal static void WriteHeader(BinaryWriter writer, FrameVideoStreamHeader header)
+        {
+            WriteHeaderFields(writer, header);
+
+            for (int i = 0; i < header.frameCount; i++)
+            {
+                writer.Write(header.frameOffsets[i]);
+                writer.Write(header.packedFrameSizes[i]);
+                writer.Write(header.frameSizes[i]);
+            }
+
+            for (int i = 0; i < header.motionPairCount; i++)
+            {
+                writer.Write(header.motionOffsets[i]);
+                writer.Write(header.motionPackedSizes[i]);
+            }
+        }
+
+        /// <summary>The bytes of one frame table entry from version 2: a 64-bit offset, the 32-bit size in the file and the 32-bit size unpacked.</summary>
+        const int FrameEntrySize = sizeof(long) + 2 * sizeof(int);
+
+        /// <summary>The bytes of one motion table entry: a 64-bit offset and a 32-bit size.</summary>
+        const int MotionEntrySize = sizeof(long) + sizeof(int);
+
+        /// <summary>
+        /// Writes everything before the frame table: the fixed fields, the empty block, the word tables of a Boludin stream and, from version 5,
+        /// the motion fields. <see cref="HeaderSize"/> measures what this writes, so the two can't disagree.
+        /// </summary>
+        static void WriteHeaderFields(BinaryWriter writer, FrameVideoStreamHeader header)
         {
             writer.Write(Magic);
             writer.Write(header.version);
@@ -435,19 +500,6 @@ namespace Brian.FrameVideo
                 writer.Write(header.motionSourceFrameCount);
                 writer.Write(header.motionDataStart);
             }
-
-            for (int i = 0; i < header.frameCount; i++)
-            {
-                writer.Write(header.frameOffsets[i]);
-                writer.Write(header.packedFrameSizes[i]);
-                writer.Write(header.frameSizes[i]);
-            }
-
-            for (int i = 0; i < header.motionPairCount; i++)
-            {
-                writer.Write(header.motionOffsets[i]);
-                writer.Write(header.motionPackedSizes[i]);
-            }
         }
 
         static void WriteWords(BinaryWriter writer, uint[] words)
@@ -461,19 +513,54 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the size in bytes of the header and the frame table for <paramref name="header"/>, in its format version.
+        /// From version 2 it is what <see cref="WriteHeader"/> writes, measured rather than worked out, so a field added there is counted here.
         /// </summary>
         internal static long HeaderSize(FrameVideoStreamHeader header)
         {
-            // Version 2 added the compression field and each frame's unpacked size.
-            bool isVersion1 = header.version < 2;
-            int fixedFieldsSize = (isVersion1 ? 10 : 11) * sizeof(int);
-            int tableEntrySize = sizeof(long) + (isVersion1 ? 1 : 2) * sizeof(int);
+            // Version 1, which this code reads but no longer writes, has no compression field and 12-byte table entries.
+            if (header.version < 2)
+                return 10 * sizeof(int) + header.blockSize + (long)header.frameCount * (sizeof(long) + sizeof(int));
 
-            long tablesSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
+            long fieldsSize;
+            using (CountingStream counter = new CountingStream())
+            using (BinaryWriter writer = new BinaryWriter(counter, Encoding.UTF8, true))
+            {
+                WriteHeaderFields(writer, header);
+                writer.Flush();
+                fieldsSize = counter.Length;
+            }
 
-            // Version 5 adds the motion fields, the motion data's offset and, with motion, the motion table.
-            long motionSize = header.version >= 5 ? 5 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
-            return fixedFieldsSize + header.blockSize + tablesSize + motionSize + (long)header.frameCount * tableEntrySize;
+            return fieldsSize + (long)header.frameCount * FrameEntrySize + (long)header.motionPairCount * MotionEntrySize;
+        }
+
+        /// <summary>A stream that only counts the bytes written to it, to measure a header without building it.</summary>
+        sealed class CountingStream : Stream
+        {
+            long length;
+
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => length;
+
+            public override long Position
+            {
+                get => length;
+                set => throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                length += count;
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
         }
     }
 }
