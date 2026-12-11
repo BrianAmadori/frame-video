@@ -1,10 +1,12 @@
 # Runs the whole warm-SSD bench unattended: imports and bakes the videos, builds the Mono and IL2CPP players,
 # plays each video with the cache on and off, and runs the heap probe in both players.
 # Every result and log lands in Results\<time>\. Run Setup-StreamBench.ps1 once first.
+# -HeapDiagnoseOnly builds the players and runs only the heap probe with -heapDiagnose, for both videos.
 param(
     [string]$Unity = 'C:\Program Files\Unity\Hub\Editor\2021.3.24f1\Editor\Unity.exe',
     [int]$Repeats = 3,
-    [switch]$SkipIl2cpp
+    [switch]$SkipIl2cpp,
+    [switch]$HeapDiagnoseOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +65,14 @@ function Invoke-Player([string]$exe, [string]$label, [string[]]$extra)
 
 function Invoke-Runs([string]$exe, [string]$backend)
 {
+    if ($HeapDiagnoseOnly)
+    {
+        foreach ($video in 'ember', 'sunrise')
+            { Invoke-Player $exe "heap-diagnose-$backend-$video" @('-video', $video, '-heapDiagnose') }
+
+        return
+    }
+
     foreach ($video in 'ember', 'sunrise')
     {
         # The first run of each pair warms the OS file cache. Every run after it is warm.
@@ -90,8 +100,9 @@ try
         if (Invoke-UnityBuild 'StreamBenchSetup.BuildIl2cpp' 'il2cpp')
         {
             $exe = Join-Path $project 'Build-il2cpp\StreamBench.exe'
+            $probe = if ($HeapDiagnoseOnly) { @('heap-diagnose', '-heapDiagnose') } else { @('heap', '-heapProbe') }
             foreach ($video in 'ember', 'sunrise')
-                { Invoke-Player $exe "heap-il2cpp-$video" @('-video', $video, '-heapProbe') }
+                { Invoke-Player $exe "$($probe[0])-il2cpp-$video" @('-video', $video, $probe[1]) }
         }
     }
 }

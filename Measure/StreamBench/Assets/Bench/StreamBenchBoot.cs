@@ -35,6 +35,12 @@ public static class StreamBenchArgs
     /// <summary>True for -heapProbe: load cycles that measure the managed heap, instead of the two timed loops.</summary>
     public static bool isHeapProbe;
 
+    /// <summary>
+    /// True for -heapDiagnose, which also turns on the heap probe: a full collection after each cycle, then a check of whether the
+    /// earlier loads' bytes are still alive.
+    /// </summary>
+    public static bool isHeapDiagnose;
+
     public static void Read()
     {
         string[] args = Environment.GetCommandLineArgs();
@@ -55,6 +61,10 @@ public static class StreamBenchArgs
                     break;
                 case "-heapProbe":
                     isHeapProbe = true;
+                    break;
+                case "-heapDiagnose":
+                    isHeapProbe = true;
+                    isHeapDiagnose = true;
                     break;
             }
         }

@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Brian.FrameVideo;
 using Unity.Profiling;
@@ -16,6 +18,7 @@ using Debug = UnityEngine.Debug;
 /// Plays ten surfaces of one video, each a tenth of the video apart, for two loops, and writes what each frame cost.
 /// Runs first in every frame, so each row it writes describes the whole frame before.
 /// With -heapProbe it instead loads the video twenty times and records the managed heap after each load.
+/// -heapDiagnose adds a full collection to each cycle and checks whether the earlier loads' bytes are still alive.
 /// </summary>
 [DefaultExecutionOrder(-1000)]
 public class StreamBench : MonoBehaviour
@@ -253,10 +256,27 @@ public class StreamBench : MonoBehaviour
         text.AppendLine($"video: {StreamBenchArgs.video}");
         text.AppendLine($"streamBytes: {streamBytes}");
         text.AppendLine($"cacheLimit: {FrameVideoStreamCache.maxStreamSize}");
-        text.AppendLine("cycle,loaded,monoHeapBytes,monoUsedBytes");
+
+        HeapDiagnosis diagnosis = StreamBenchArgs.isHeapDiagnose ? new HeapDiagnosis(streamPath, surfaces) : null;
+        if (diagnosis != null)
+        {
+            text.AppendLine("diagnose: on. After each cycle's figures: a full collection, then the heap again and the earlier loads' bytes.");
+            if (diagnosis.missing != null)
+                text.AppendLine($"diagnose: can't see the cache's internals, missing {diagnosis.missing}. The weak-reference columns read -1.");
+
+            text.AppendLine("cycle,loaded,monoHeapBytes,monoUsedBytes,heapAfterCollect,usedAfterCollect,previousBytesAlive,oldBytesAlive,oldHandlesAlive,entries,heldBytes");
+        }
+        else
+            text.AppendLine("cycle,loaded,monoHeapBytes,monoUsedBytes");
 
         long firstHeap = 0;
         long lastHeap = 0;
+        long firstUsed = 0;
+        long lastUsed = 0;
+        long firstHeapAfterCollect = 0;
+        long lastHeapAfterCollect = 0;
+        long firstUsedAfterCollect = 0;
+        long lastUsedAfterCollect = 0;
 
         for (int cycle = 1; cycle <= HeapCycles; cycle++)
         {
@@ -278,14 +298,52 @@ public class StreamBench : MonoBehaviour
             }
 
             lastHeap = Profiler.GetMonoHeapSizeLong();
+            lastUsed = Profiler.GetMonoUsedSizeLong();
             if (cycle == 1)
+            {
                 firstHeap = lastHeap;
+                firstUsed = lastUsed;
+            }
 
-            text.AppendLine($"{cycle},{isLoaded},{lastHeap},{Profiler.GetMonoUsedSizeLong()}");
+            if (diagnosis == null)
+            {
+                text.AppendLine($"{cycle},{isLoaded},{lastHeap},{lastUsed}");
+                continue;
+            }
+
+            HeapDiagnosis.CollectAll();
+            lastHeapAfterCollect = Profiler.GetMonoHeapSizeLong();
+            lastUsedAfterCollect = Profiler.GetMonoUsedSizeLong();
+            if (cycle == 1)
+            {
+                firstHeapAfterCollect = lastHeapAfterCollect;
+                firstUsedAfterCollect = lastUsedAfterCollect;
+            }
+
+            // Checks the earlier cycles' bytes first. Only then tracks this cycle's, which the open surfaces still hold.
+            HeapDiagnosis.Check check = diagnosis.CheckOld();
+            text.AppendLine($"{cycle},{isLoaded},{lastHeap},{lastUsed},{lastHeapAfterCollect},{lastUsedAfterCollect},"
+                + $"{check.previousBytesAlive},{check.oldBytesAlive},{check.oldHandlesAlive},{check.entries},{FrameVideoStreamCache.heldBytes}");
+
+            if (check.oldBytesAlive > 0 || check.oldHandlesAlive > 0)
+                foreach (string line in diagnosis.DescribeHolders())
+                    text.AppendLine("# " + line);
+
+            diagnosis.Track(cycle);
         }
 
         long growth = lastHeap - firstHeap;
         text.AppendLine($"growth after cycle 1: {growth} bytes, {(double)growth / streamBytes:0.00} stream sizes");
+        text.AppendLine($"used growth after cycle 1: {lastUsed - firstUsed} bytes, {(double)(lastUsed - firstUsed) / streamBytes:0.00} stream sizes");
+        if (diagnosis != null)
+        {
+            long heapAfter = lastHeapAfterCollect - firstHeapAfterCollect;
+            long usedAfter = lastUsedAfterCollect - firstUsedAfterCollect;
+            text.AppendLine($"after a full collection: heap growth {heapAfter} bytes, {(double)heapAfter / streamBytes:0.00} stream sizes; "
+                + $"used growth {usedAfter} bytes, {(double)usedAfter / streamBytes:0.00} stream sizes");
+            text.AppendLine($"earlier loads' bytes still alive after the last collection: {diagnosis.lastOldBytesAlive} of {HeapCycles - 1}");
+        }
+
         text.AppendLine(growth <= 2 * streamBytes ? "PASS: within two stream sizes" : "FAIL: more than two stream sizes");
 
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(Application.dataPath), $"bench-{StreamBenchArgs.label}.txt"), text.ToString());
@@ -316,5 +374,202 @@ public class StreamBench : MonoBehaviour
     static string F(double value)
     {
         return value.ToString("0.###", CultureInfo.InvariantCulture);
+    }
+}
+
+/// <summary>
+/// For -heapDiagnose. Keeps a weak reference to each load's bytes and handle, and after a full collection counts the ones still alive.
+/// The cache's table and the shared bytes are internal to the package, so it reads them through reflection.
+/// </summary>
+sealed class HeapDiagnosis
+{
+    const BindingFlags InstanceFields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    const BindingFlags StaticFields = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    public struct Check
+    {
+        public int previousBytesAlive;  // 1 if the cycle before's bytes are alive, 0 if not, -1 if unknown
+        public int oldBytesAlive;       // of every earlier cycle's bytes
+        public int oldHandlesAlive;     // of every earlier cycle's handle
+        public int entries;             // handles in the cache's table
+    }
+
+    struct Tracked
+    {
+        public int cycle;
+        public WeakReference bytes;
+        public WeakReference handle;
+    }
+
+    readonly string fileName;
+    readonly FrameVideoSurface[] surfaces;
+    readonly List<Tracked> tracked = new List<Tracked>();
+
+    readonly object gate;
+    readonly IDictionary entries;
+    readonly FieldInfo bytesField;
+    readonly FieldInfo readerCountField;
+    readonly FieldInfo isInTableField;
+    readonly PropertyInfo pathProperty;
+    readonly FieldInfo surfaceReaderField;
+    readonly FieldInfo readerStreamField;
+    readonly FieldInfo sharedStreamHandleField;
+
+    /// <summary>The reflected members it couldn't find, or null when it sees them all.</summary>
+    public readonly string missing;
+
+    /// <summary>From the last <see cref="CheckOld"/>.</summary>
+    public int lastOldBytesAlive;
+
+    public HeapDiagnosis(string streamPath, FrameVideoSurface[] surfaces)
+    {
+        fileName = Path.GetFileName(streamPath);
+        this.surfaces = surfaces;
+
+        Type cache = typeof(FrameVideoStreamCache);
+        Type shared = cache.Assembly.GetType("Brian.FrameVideo.FrameVideoSharedStream");
+        Type sharedStream = cache.GetNestedType("SharedStream", BindingFlags.Public | BindingFlags.NonPublic);
+
+        gate = cache.GetField("Gate", StaticFields)?.GetValue(null);
+        entries = cache.GetField("Entries", StaticFields)?.GetValue(null) as IDictionary;
+        bytesField = shared?.GetField("bytesValue", InstanceFields);
+        readerCountField = shared?.GetField("readerCount", InstanceFields);
+        isInTableField = shared?.GetField("isInTable", InstanceFields);
+        pathProperty = shared?.GetProperty("path", InstanceFields);
+        surfaceReaderField = typeof(FrameVideoSurface).GetField("reader", InstanceFields);
+        readerStreamField = typeof(FrameVideoReader).GetField("stream", InstanceFields);
+        sharedStreamHandleField = sharedStream?.GetField("shared", InstanceFields);
+
+        var names = new List<string>();
+        if (gate == null) names.Add("FrameVideoStreamCache.Gate");
+        if (entries == null) names.Add("FrameVideoStreamCache.Entries");
+        if (bytesField == null) names.Add("FrameVideoSharedStream.bytesValue");
+        if (readerCountField == null) names.Add("FrameVideoSharedStream.readerCount");
+        if (isInTableField == null) names.Add("FrameVideoSharedStream.isInTable");
+        if (pathProperty == null) names.Add("FrameVideoSharedStream.path");
+        if (surfaceReaderField == null) names.Add("FrameVideoSurface.reader");
+        if (readerStreamField == null) names.Add("FrameVideoReader.stream");
+        if (sharedStreamHandleField == null) names.Add("FrameVideoStreamCache.SharedStream.shared");
+        missing = names.Count > 0 ? string.Join(", ", names) : null;
+    }
+
+    bool canSeeCache => gate != null && entries != null && bytesField != null && pathProperty != null;
+
+    /// <summary>A full, blocking collection, run twice around the finalizers.</summary>
+    public static void CollectAll()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    /// <summary>Counts which earlier cycles' bytes and handles are still alive. Call it after <see cref="CollectAll"/>.</summary>
+    public Check CheckOld()
+    {
+        Check check = new Check { previousBytesAlive = -1, oldBytesAlive = -1, oldHandlesAlive = -1, entries = -1 };
+        if (!canSeeCache)
+            return check;
+
+        check.oldBytesAlive = tracked.Count(t => t.bytes != null && t.bytes.IsAlive);
+        check.oldHandlesAlive = tracked.Count(t => t.handle.IsAlive);
+        if (tracked.Count > 0)
+        {
+            Tracked previous = tracked[tracked.Count - 1];
+            check.previousBytesAlive = previous.bytes != null && previous.bytes.IsAlive ? 1 : 0;
+        }
+
+        lock (gate)
+            check.entries = entries.Count;
+
+        lastOldBytesAlive = check.oldBytesAlive;
+        return check;
+    }
+
+    /// <summary>
+    /// Weakly tracks the current load's handle and bytes. Never inlined, and keeps no strong reference past its return,
+    /// so the coroutine's own state can't keep them alive.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void Track(int cycle)
+    {
+        if (!canSeeCache)
+            return;
+
+        object handle = FindHandle();
+        if (handle == null)
+            return;
+
+        object bytes = bytesField.GetValue(handle);
+        tracked.Add(new Tracked
+        {
+            cycle = cycle,
+            bytes = bytes != null ? new WeakReference(bytes) : null,
+            handle = new WeakReference(handle),
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    object FindHandle()
+    {
+        lock (gate)
+        {
+            foreach (object handle in entries.Values)
+                if (string.Equals(Path.GetFileName((string)pathProperty.GetValue(handle)), fileName, StringComparison.OrdinalIgnoreCase))
+                    return handle;
+        }
+
+        return null;
+    }
+
+    /// <summary>What might hold the earlier loads alive: the table's handles, the surfaces' open streams, and each live earlier load.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public IEnumerable<string> DescribeHolders()
+    {
+        var lines = new List<string>();
+
+        lock (gate)
+        {
+            lines.Add($"table: {entries.Count} handles, heldBytes {FrameVideoStreamCache.heldBytes}");
+            foreach (object handle in entries.Values)
+                lines.Add($"  handle {Path.GetFileName((string)pathProperty.GetValue(handle))}: readers {readerCountField?.GetValue(handle)}, "
+                    + $"in table {isInTableField?.GetValue(handle)}, loaded {bytesField.GetValue(handle) != null}, {WhichCycle(handle)}");
+        }
+
+        for (int k = 0; k < surfaces.Length; k++)
+        {
+            object reader = surfaceReaderField?.GetValue(surfaces[k]);
+            object stream = reader != null ? readerStreamField?.GetValue(reader) : null;
+            object handle = stream != null && sharedStreamHandleField != null && sharedStreamHandleField.DeclaringType.IsInstanceOfType(stream)
+                ? sharedStreamHandleField.GetValue(stream)
+                : null;
+
+            string streamText = stream == null ? "no open stream" : handle == null ? stream.GetType().Name : $"shared stream on {WhichCycle(handle)}";
+            lines.Add($"  surface {k}: active {surfaces[k].isActiveAndEnabled}, reader {(reader != null ? "open" : "none")}, {streamText}");
+        }
+
+        foreach (Tracked old in tracked)
+        {
+            object handle = old.handle.Target;
+            bool isBytesAlive = old.bytes != null && old.bytes.IsAlive;
+            if (handle == null && !isBytesAlive)
+                continue;
+
+            string handleText = handle == null
+                ? "handle collected, so something else holds the bytes"
+                : $"handle alive: readers {readerCountField?.GetValue(handle)}, in table {isInTableField?.GetValue(handle)}, "
+                    + $"still points at its bytes {bytesField.GetValue(handle) != null}";
+            lines.Add($"  cycle {old.cycle}'s load: bytes alive {isBytesAlive}, {handleText}");
+        }
+
+        return lines;
+    }
+
+    string WhichCycle(object handle)
+    {
+        foreach (Tracked old in tracked)
+            if (ReferenceEquals(old.handle.Target, handle))
+                return $"cycle {old.cycle}'s load";
+
+        return "the current load";
     }
 }
