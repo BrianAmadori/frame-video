@@ -1,6 +1,3 @@
-using System;
-using System.IO;
-
 namespace Brian.FrameVideo
 {
     /// <summary>
@@ -34,46 +31,7 @@ namespace Brian.FrameVideo
         /// </param>
         public static int Unpack(FrameVideoStreamHeader header, int frame, byte[] packed, int packedSize, byte[] frameData)
         {
-            int frameSize = header.frameSizes[frame];
-
-            // A reader of a stream with no compression reads straight into frameData, so there is nothing to copy.
-            bool isStoredUnpacked = packedSize == frameSize;
-            if (isStoredUnpacked)
-            {
-                if (packed != frameData)
-                    Buffer.BlockCopy(packed, 0, frameData, 0, frameSize);
-
-                return frameSize;
-            }
-
-            bool fitsArrays = packedSize > 0 && packedSize <= packed.Length && frameSize <= frameData.Length;
-            if (!fitsArrays)
-                throw new InvalidDataException($"Frame {frame}'s packed data ({packedSize} bytes) or its unpacked size ({frameSize} bytes) doesn't fit its buffer.");
-
-            int written;
-            if (header.compression == FrameVideoStreamFormat.CompressionBoludin)
-            {
-                bool hasSlack = (long)packedSize + FrameVideoBoludin.Slack <= packed.Length;
-                if (!hasSlack)
-                    throw new InvalidDataException($"Frame {frame}'s buffer holds {packed.Length} bytes, too few for its {packedSize} bytes and the decoder's {FrameVideoBoludin.Slack} spare bytes.");
-
-                written = UnpackBoludin(header, packed, packedSize, frameData, frameSize);
-            }
-            else
-            {
-                fixed (byte* from = packed)
-                {
-                    fixed (byte* to = frameData)
-                    {
-                        written = Decode(from, packedSize, to, frameSize, frameData.Length);
-                    }
-                }
-            }
-
-            if (written != frameSize)
-                throw new InvalidDataException($"Frame {frame}'s packed data unpacks to {written} bytes instead of {frameSize}.");
-
-            return frameSize;
+            return FrameVideoStreamFormat.UnpackFrame(header, frame, packed, packedSize, frameData, FrameVideoBurstFrameDecoder.Instance);
         }
 
         /// <summary>The Boludin decoder this CPU runs fastest, picked on first use: one of <see cref="FrameVideoBoludinSsse3.Ssse3Path"/>, <see cref="FrameVideoBoludinSsse3.NeonPath"/> or <see cref="FrameVideoBoludinSsse3.ScalarPath"/>.</summary>
@@ -103,24 +61,19 @@ namespace Brian.FrameVideo
         /// </summary>
         static int boludinPathPlusOne;
 
-        static int UnpackBoludin(FrameVideoStreamHeader header, byte[] packed, int packedSize, byte[] frameData, int frameSize)
+        /// <summary>Unpacks one Boludin frame with the decoder <see cref="boludinPath"/> picks.</summary>
+        internal static int UnpackBoludin(byte* from, int packedSize, byte* to, int frameSize, int blockCount, int blockSize, uint* table)
         {
-            FrameVideoBoludinTables tables = header.boludinTables;
             byte* lookup = FrameVideoBoludinSsse3.Lookup;
             int path = boludinPath;
 
-            fixed (byte* from = packed)
-            fixed (byte* to = frameData)
-            fixed (uint* table = tables.table)
-            {
-                if (path == FrameVideoBoludinSsse3.Ssse3Path)
-                    return FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, header.blockCount, header.blockSize, table, lookup);
+            if (path == FrameVideoBoludinSsse3.Ssse3Path)
+                return FrameVideoBoludinSsse3.Unpack(from, packedSize, to, frameSize, blockCount, blockSize, table, lookup);
 
-                if (path == FrameVideoBoludinSsse3.NeonPath)
-                    return FrameVideoBoludinNeon.Unpack(from, packedSize, to, frameSize, header.blockCount, header.blockSize, table, lookup);
+            if (path == FrameVideoBoludinSsse3.NeonPath)
+                return FrameVideoBoludinNeon.Unpack(from, packedSize, to, frameSize, blockCount, blockSize, table, lookup);
 
-                return DecodeBoludin(from, packedSize, to, frameSize, header.blockCount, header.blockSize, table);
-            }
+            return DecodeBoludin(from, packedSize, to, frameSize, blockCount, blockSize, table);
         }
 
         /// <summary>
@@ -165,6 +118,22 @@ namespace Brian.FrameVideo
         static void MarkManaged(ref int isBurst)
         {
             isBurst = 0;
+        }
+    }
+
+    /// <summary>The decoders <see cref="FrameVideoFrameUnpacker.Unpack"/> passes: LZ4 through Burst, and Boludin through the fastest decoder the CPU runs.</summary>
+    sealed unsafe class FrameVideoBurstFrameDecoder : FrameVideoFrameDecoder
+    {
+        public static readonly FrameVideoBurstFrameDecoder Instance = new FrameVideoBurstFrameDecoder();
+
+        public override int DecodeLz4(byte* source, int sourceLength, byte* destination, int destinationLength, int destinationCapacity)
+        {
+            return FrameVideoFrameUnpacker.Decode(source, sourceLength, destination, destinationLength, destinationCapacity);
+        }
+
+        public override int DecodeBoludin(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables)
+        {
+            return FrameVideoFrameUnpacker.UnpackBoludin(source, sourceLength, destination, frameSize, blockCount, blockSize, tables);
         }
     }
 }

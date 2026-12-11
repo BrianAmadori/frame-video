@@ -141,31 +141,13 @@ namespace Brian.FrameVideo
 
             TimeSpan frameTime = time.Elapsed - tableTime;
 
-            FrameVideoStreamHeader header = new FrameVideoStreamHeader
-            {
-                version = sourceHeader.version >= FrameVideoStreamFormat.VersionWithoutMotion ? sourceHeader.version : FrameVideoStreamFormat.VersionWithoutMotion,
-                motionFlags = sourceHeader.motionFlags,
-                motionInterval = sourceHeader.motionInterval,
-                motionBlockSize = sourceHeader.motionBlockSize,
-                motionSearchRange = sourceHeader.motionSearchRange,
-                motionSourceFrameCount = sourceHeader.motionSourceFrameCount,
-                motionOffsets = sourceHeader.motionOffsets,
-                motionPackedSizes = sourceHeader.motionPackedSizes,
-                width = sourceHeader.width,
-                height = sourceHeader.height,
-                contentWidth = sourceHeader.contentWidth,
-                contentHeight = sourceHeader.contentHeight,
-                frameCount = sourceHeader.frameCount,
-                framesPerSecond = sourceHeader.framesPerSecond,
-                textureFormat = sourceHeader.textureFormat,
-                blockSize = sourceHeader.blockSize,
-                compression = FrameVideoStreamFormat.CompressionBoludin,
-                boludinTables = tables,
-                emptyBlock = sourceHeader.emptyBlock,
-                frameOffsets = new long[sourceHeader.frameCount],
-                packedFrameSizes = new int[sourceHeader.frameCount],
-                frameSizes = sourceHeader.frameSizes,
-            };
+            // Every field of the source's layout carries over, motion included. The pass changes only the compression, the tables and the frame table.
+            FrameVideoStreamHeader header = sourceHeader.Clone();
+            header.version = Math.Max(sourceHeader.version, FrameVideoStreamFormat.VersionWithoutMotion);
+            header.compression = FrameVideoStreamFormat.CompressionBoludin;
+            header.boludinTables = tables;
+            header.frameOffsets = new long[sourceHeader.frameCount];
+            header.packedFrameSizes = new int[sourceHeader.frameCount];
 
             for (int i = 0; i < sourceHeader.frameCount; i++)
             {
