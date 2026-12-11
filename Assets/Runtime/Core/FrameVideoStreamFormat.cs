@@ -441,7 +441,7 @@ namespace Brian.FrameVideo
         /// </summary>
         internal static void WriteHeader(BinaryWriter writer, FrameVideoStreamHeader header)
         {
-            WriteHeaderFields(writer, header);
+            WriteHeaderFields(writer, header, true);
 
             for (int i = 0; i < header.frameCount; i++)
             {
@@ -467,7 +467,11 @@ namespace Brian.FrameVideo
         /// Writes everything before the frame table: the fixed fields, the empty block, the word tables of a Boludin stream and, from version 5,
         /// the motion fields. <see cref="HeaderSize"/> measures what this writes, so the two can't disagree.
         /// </summary>
-        static void WriteHeaderFields(BinaryWriter writer, FrameVideoStreamHeader header)
+        /// <param name="includesWords">
+        /// False to leave out a Boludin stream's words, up to 65,792 per word kind, while measuring: <see cref="FrameVideoBoludinTables.storedSize"/>
+        /// counts them, and every header shape the writer writes is checked against it by <c>FrameVideoHeaderLayoutTests</c>.
+        /// </param>
+        static void WriteHeaderFields(BinaryWriter writer, FrameVideoStreamHeader header, bool includesWords)
         {
             writer.Write(Magic);
             writer.Write(header.version);
@@ -482,7 +486,7 @@ namespace Brian.FrameVideo
             writer.Write(header.compression);
             writer.Write(header.emptyBlock);
 
-            if (header.compression == CompressionBoludin)
+            if (header.compression == CompressionBoludin && includesWords)
             {
                 writer.Write(0); // The reserved flags field.
                 for (int kind = 0; kind < header.boludinTables.kindCount; kind++)
@@ -525,12 +529,14 @@ namespace Brian.FrameVideo
             using (CountingStream counter = new CountingStream())
             using (BinaryWriter writer = new BinaryWriter(counter, Encoding.UTF8, true))
             {
-                WriteHeaderFields(writer, header);
+                WriteHeaderFields(writer, header, false);
                 writer.Flush();
                 fieldsSize = counter.Length;
             }
 
-            return fieldsSize + (long)header.frameCount * FrameEntrySize + (long)header.motionPairCount * MotionEntrySize;
+            // The words would cost a write each, on the main thread whenever a reader opens a stream, so the tables count themselves.
+            long wordsSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
+            return fieldsSize + wordsSize + (long)header.frameCount * FrameEntrySize + (long)header.motionPairCount * MotionEntrySize;
         }
 
         /// <summary>A stream that only counts the bytes written to it, to measure a header without building it.</summary>
