@@ -18,6 +18,12 @@ namespace Brian.FrameVideo
     /// Its word tables are a reserved flags field, always 0, then per word kind a word count and the words, all 32-bit. The block size sets the kinds:
     /// two for BC1, endpoint words then selector words, and four for BC7, one per 32-bit position.
     /// Version 1 has no compression field and no unpacked size: its frames are stored unpacked. Version 2 has no Boludin compression.
+    /// Version 5 adds motion: after the word tables come the motion flags, interval, block size, search range and decoded frame count (32-bit integers)
+    /// and the motion data's 64-bit offset in the file; after the frame table, the motion table (per pair, a 64-bit offset from the motion data's start and a 32-bit size);
+    /// and after the last frame, the motion fields. A field unpacked is <see cref="FrameVideoMotion.PackField"/>'s layout, and the file stores it
+    /// as one LZ4 block, unpacked when packing didn't make it smaller, or as nothing (size 0) when every block crossfades.
+    /// A stream without motion is written as version 3, so its bytes don't change. Version 4 was an unreleased motion layout without the decoded
+    /// frame count, which this code doesn't read.
     /// </remarks>
     public static class FrameVideoStreamFormat
     {
@@ -25,7 +31,16 @@ namespace Brian.FrameVideo
         public const int Magic = 0x54535646;
 
         /// <summary>The stream format version this code writes.</summary>
-        public const int Version = 3;
+        public const int Version = 5;
+
+        /// <summary>An unreleased motion layout, without the decoded frame count. Reading one asks for a reimport.</summary>
+        const int UnreleasedMotionVersion = 4;
+
+        /// <summary>The version a stream without motion is written as. Version 5 only adds motion, so such a stream stays readable by older code.</summary>
+        public const int VersionWithoutMotion = 3;
+
+        /// <summary>A <see cref="FrameVideoStreamHeader.motionFlags"/> bit: the stream stores a motion field per pair of neighboring frames.</summary>
+        public const int MotionFlagHasMotion = 1;
 
         /// <summary>The oldest stream format version this code still reads. Version 1 has no compression field and 12-byte table entries.</summary>
         public const int OldestReadVersion = 1;
@@ -68,6 +83,9 @@ namespace Brian.FrameVideo
                 FrameVideoStreamHeader header = new FrameVideoStreamHeader();
                 header.version = reader.ReadInt32();
 
+                if (header.version == UnreleasedMotionVersion)
+                    throw new InvalidDataException($"The stream has format version {header.version}, an unreleased motion format from before the stream recorded its decoded frames. Reimport the video file.");
+
                 bool isReadableVersion = header.version >= OldestReadVersion && header.version <= Version;
                 if (!isReadableVersion)
                     throw new InvalidDataException($"The stream has format version {header.version}, but this code reads versions {OldestReadVersion} to {Version}. Reimport the video file.");
@@ -101,6 +119,9 @@ namespace Brian.FrameVideo
                 if (isBoludin)
                     header.boludinTables = ReadBoludinTables(reader, stream.Length - stream.Position, header.blockSize);
 
+                if (header.version >= 5)
+                    ReadMotionFields(reader, header);
+
                 bool fitsFrameTable = header.frameCount > 0 && HeaderSize(header) <= stream.Length;
                 if (!fitsFrameTable)
                     throw new InvalidDataException($"The stream's frame count {header.frameCount} doesn't fit its {stream.Length}-byte file.");
@@ -114,6 +135,8 @@ namespace Brian.FrameVideo
                     header.packedFrameSizes[i] = reader.ReadInt32();
                     header.frameSizes[i] = header.version >= 2 ? reader.ReadInt32() : header.packedFrameSizes[i];
                 }
+
+                ReadMotionTable(reader, header, stream.Length);
 
                 header.frameDataStart = stream.Position;
                 long frameDataLength = stream.Length - header.frameDataStart;
@@ -143,6 +166,116 @@ namespace Brian.FrameVideo
 
                 return header;
             }
+        }
+
+        static void ReadMotionFields(BinaryReader reader, FrameVideoStreamHeader header)
+        {
+            header.motionFlags = reader.ReadInt32();
+            header.motionInterval = reader.ReadInt32();
+            header.motionBlockSize = reader.ReadInt32();
+            header.motionSearchRange = reader.ReadInt32();
+            header.motionSourceFrameCount = reader.ReadInt32();
+            header.motionDataStart = reader.ReadInt64();
+
+            bool hasKnownFlags = (header.motionFlags & ~MotionFlagHasMotion) == 0;
+            if (!hasKnownFlags)
+                throw new InvalidDataException($"The stream sets motion flags {header.motionFlags}, which this code doesn't read. Reimport the video file.");
+
+            if (!header.hasMotion)
+                return;
+
+            bool hasKnownSettings = header.motionInterval >= FrameVideoMotion.MinInterval && header.motionInterval <= FrameVideoMotion.MaxInterval
+                                    && FrameVideoMotion.IsBlockSize(header.motionBlockSize);
+            if (!hasKnownSettings)
+                throw new InvalidDataException($"The stream's motion interval {header.motionInterval} or block size {header.motionBlockSize} isn't one this code reads.");
+
+            bool hasMatchingFrames = FrameVideoTiming.MotionStoredFrameCount(header.motionSourceFrameCount, header.motionInterval) == header.frameCount;
+            if (!hasMatchingFrames)
+                throw new InvalidDataException($"The stream stores {header.frameCount} frames, which doesn't match {header.motionSourceFrameCount} decoded frames at interval {header.motionInterval}.");
+        }
+
+        static void ReadMotionTable(BinaryReader reader, FrameVideoStreamHeader header, long fileLength)
+        {
+            int pairCount = header.motionPairCount;
+            header.motionOffsets = new long[pairCount];
+            header.motionPackedSizes = new int[pairCount];
+
+            for (int i = 0; i < pairCount; i++)
+            {
+                header.motionOffsets[i] = reader.ReadInt64();
+                header.motionPackedSizes[i] = reader.ReadInt32();
+            }
+
+            header.frameDataStart = reader.BaseStream.Position;
+
+            int fieldSize = header.motionFieldSize;
+            for (int i = 0; i < pairCount; i++)
+            {
+                long offset = header.motionOffsets[i];
+                int size = header.motionPackedSizes[i];
+                bool fits = size == 0 || (offset >= 0 && size > 0 && size <= fieldSize && header.motionDataStart >= header.frameDataStart
+                                          && header.motionDataStart + offset + size <= fileLength);
+                if (!fits)
+                    throw new InvalidDataException($"Motion pair {i}'s table entry (offset {offset}, size {size}) falls outside the file or a field.");
+            }
+        }
+
+        /// <summary>
+        /// Reads motion pair <paramref name="pair"/>'s field and unpacks it into <paramref name="field"/>, and returns true,
+        /// or clears it and returns false when the pair's field is empty, which crossfades every block.
+        /// Pair k runs from frame k to frame k + 1.
+        /// Reads through <paramref name="stream"/>, as <see cref="ReadFrame"/> does. Throws <see cref="InvalidDataException"/> when the field is damaged.
+        /// </summary>
+        /// <param name="stream">The open stream file.</param>
+        /// <param name="header">The header <see cref="ReadHeader"/> returned for that file.</param>
+        /// <param name="pair">The pair to read, below <see cref="FrameVideoStreamHeader.motionPairCount"/>.</param>
+        /// <param name="packed">Scratch for the stored bytes. Must hold <see cref="FrameVideoStreamHeader.motionFieldSize"/> bytes.</param>
+        /// <param name="field">
+        /// Receives the field unpacked. Must hold <see cref="FrameVideoStreamHeader.motionFieldSize"/> bytes; <see cref="FrameVideoLz4Decoder.Slack"/>
+        /// more lets the decoder copy in whole moves.
+        /// </param>
+        public static bool ReadMotionField(Stream stream, FrameVideoStreamHeader header, int pair, byte[] packed, byte[] field)
+        {
+            bool isInStream = pair >= 0 && pair < header.motionPairCount;
+            if (!isInStream)
+                throw new ArgumentOutOfRangeException(nameof(pair), pair, $"The stream has {header.motionPairCount} motion pairs.");
+
+            int fieldSize = header.motionFieldSize;
+            int size = header.motionPackedSizes[pair];
+            if (size == 0)
+            {
+                Array.Clear(field, 0, fieldSize);
+                return false;
+            }
+
+            stream.Position = header.motionDataStart + header.motionOffsets[pair];
+            int read = 0;
+            while (read < size)
+            {
+                int count = stream.Read(packed, read, size - read);
+                if (count == 0)
+                    throw new EndOfStreamException($"The stream ends inside motion pair {pair}.");
+
+                read += count;
+            }
+
+            if (size == fieldSize)
+            {
+                Buffer.BlockCopy(packed, 0, field, 0, fieldSize);
+                return true;
+            }
+
+            int written = FrameVideoLz4Decoder.Decode(packed, size, field, fieldSize, field.Length);
+            if (written != fieldSize)
+                throw new InvalidDataException($"Motion pair {pair}'s packed field unpacks to {written} bytes instead of {fieldSize}.");
+
+            return true;
+        }
+
+        /// <summary>The version a stream with <paramref name="header"/>'s contents is written as: 5 with motion, 3 without.</summary>
+        public static int VersionFor(FrameVideoStreamHeader header)
+        {
+            return header.hasMotion ? Version : VersionWithoutMotion;
         }
 
         /// <summary>Reads a Boludin stream's word tables, which must fit the <paramref name="remaining"/> bytes of the file.</summary>
@@ -299,11 +432,27 @@ namespace Brian.FrameVideo
                 }
             }
 
+            if (header.version >= 5)
+            {
+                writer.Write(header.motionFlags);
+                writer.Write(header.motionInterval);
+                writer.Write(header.motionBlockSize);
+                writer.Write(header.motionSearchRange);
+                writer.Write(header.motionSourceFrameCount);
+                writer.Write(header.motionDataStart);
+            }
+
             for (int i = 0; i < header.frameCount; i++)
             {
                 writer.Write(header.frameOffsets[i]);
                 writer.Write(header.packedFrameSizes[i]);
                 writer.Write(header.frameSizes[i]);
+            }
+
+            for (int i = 0; i < header.motionPairCount; i++)
+            {
+                writer.Write(header.motionOffsets[i]);
+                writer.Write(header.motionPackedSizes[i]);
             }
         }
 
@@ -327,7 +476,10 @@ namespace Brian.FrameVideo
             int tableEntrySize = sizeof(long) + (isVersion1 ? 1 : 2) * sizeof(int);
 
             long tablesSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
-            return fixedFieldsSize + header.blockSize + tablesSize + (long)header.frameCount * tableEntrySize;
+
+            // Version 5 adds the motion fields, the motion data's offset and, with motion, the motion table.
+            long motionSize = header.version >= 5 ? 5 * sizeof(int) + sizeof(long) + (long)header.motionPairCount * (sizeof(long) + sizeof(int)) : 0;
+            return fixedFieldsSize + header.blockSize + tablesSize + motionSize + (long)header.frameCount * tableEntrySize;
         }
     }
 }

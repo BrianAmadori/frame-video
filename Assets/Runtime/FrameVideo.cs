@@ -42,6 +42,25 @@ namespace Brian.FrameVideo
         [Min(0)]
         public int compressionStrength;
 
+        [Tooltip("Bakes every Nth frame plus a small motion field per pair, and plays the frames between them by warping and blending the stored ones. "
+                 + "Suits smoke, liquid, caustics and filmed motion. Sparks and small particles gain nothing, so leave it off for them.")]
+        public bool interpolateMotion;
+
+        [Tooltip("How much better motion must rebuild the real frames than a crossfade before a block keeps it, in percent. "
+                 + "0 keeps motion wherever it is better. Positive values favor crossfade, safer on particles; negative values favor motion.")]
+        [Range(-50, 50)]
+        public int motionBias;
+
+        [Tooltip("The longest motion between two stored frames the bake looks for. 32 finds faster motion and takes about 2 to 4 times longer.")]
+        public FrameVideoMotionSearchRange motionSearchRange = FrameVideoMotionSearchRange.Pixels16;
+
+        [Tooltip("The size of the blocks that each get one motion vector. 16 makes a field a quarter the size, and follows motion less closely.")]
+        public FrameVideoMotionBlockSize motionBlockSize = FrameVideoMotionBlockSize.Pixels8;
+
+        [Tooltip("Keeps every Nth decoded frame. With a Frame Rate of 30 and 2, the file stores 15 frames per second and the shader rebuilds the rest.")]
+        [Range(FrameVideoMotion.MinInterval, FrameVideoMotion.MaxInterval)]
+        public int storedFrameInterval = FrameVideoMotion.MinInterval;
+
         [Header("Bake result")]
         [Tooltip("The frame width in pixels, padded to a multiple of 4.")]
         public int width;
@@ -70,6 +89,15 @@ namespace Brian.FrameVideo
         [Tooltip("The compressed texture format of the baked frames.")]
         public TextureFormat textureFormat;
 
+        [Tooltip("How many decoded frames each stored frame stands for when the video baked with motion, or 0 when it stores every frame.")]
+        public int motionInterval;
+
+        [Tooltip("The number of decoded frames a motion bake's stored frames stand for, which sets the video's length, or 0 without motion.")]
+        public int motionSourceFrames;
+
+        [Tooltip("What the motion bake stored: the fields' share of the file and the share of blocks that warp rather than crossfade. Empty without motion.")]
+        public string motionResult;
+
         [Tooltip("The lossless pass the bake kept and the stream's size as a share of the unpacked frames, with the pass it was compared against.")]
         public string losslessPassResult;
 
@@ -85,7 +113,7 @@ namespace Brian.FrameVideo
         [Tooltip("The name of the stream file in a build: the GUID of the video file.")]
         public string streamId;
 
-        /// <summary>The video's length in seconds.</summary>
+        /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, the source's length.</summary>
         public float length
         {
             get
@@ -93,9 +121,15 @@ namespace Brian.FrameVideo
                 if (framesPerSecond <= 0)
                     return 0;
 
+                if (hasMotionTiming)
+                    return (float)FrameVideoTiming.MotionLength(framesPerSecond, motionInterval, motionSourceFrames);
+
                 return frameCount / framesPerSecond;
             }
         }
+
+        /// <summary>True when the video baked with motion, so its stored frames follow <see cref="FrameVideoTiming.MotionPositionAt"/>.</summary>
+        internal bool hasMotionTiming => motionInterval > 0 && motionSourceFrames > 0;
 
         /// <summary>A stream file path that replaces <see cref="streamPath"/>, so tests can read a stream baked outside the project.</summary>
         [NonSerialized]
@@ -110,6 +144,9 @@ namespace Brian.FrameVideo
         /// </summary>
         public int FrameAt(float time)
         {
+            if (hasMotionTiming)
+                return FrameVideoTiming.MotionPositionAt(time, framesPerSecond, frameCount, motionInterval, motionSourceFrames, wrap, false, out double _);
+
             return FrameVideoTiming.FrameAt(time, framesPerSecond, frameCount, wrap);
         }
 

@@ -83,6 +83,8 @@ namespace Brian.FrameVideo
                 return;
             }
 
+            OfferMotionMaterial(surface, renderer, material);
+
             Shader shader = material.shader;
             int propertyIndex = shader.FindPropertyIndex(property);
             bool hasNoScaleOffset = propertyIndex >= 0 && (shader.GetPropertyFlags(propertyIndex) & UnityEngine.Rendering.ShaderPropertyFlags.NoScaleOffset) != 0;
@@ -100,6 +102,114 @@ namespace Brian.FrameVideo
                 if (reachesPastFrame)
                     EditorGUILayout.HelpBox($"Material {material.name} maps {property} past the frame: tiling {tiling.x} x {tiling.y} with offset {offset.x} x {offset.y}. Frames are clamped textures, so the mesh shows stretched edge pixels or the bake's padding there. Keep the mapped range, offset to offset plus tiling, within 0 to 1 on each axis.", MessageType.Warning);
             }
+        }
+
+        /// <summary>
+        /// For a video baked with motion on a material whose shader ignores it, says the video plays stepped at its stored rate,
+        /// and offers a new material with the motion shader. The old material, which other renderers may share, stays as it is.
+        /// </summary>
+        static void OfferMotionMaterial(FrameVideoSurface surface, Renderer renderer, Material material)
+        {
+            if (!NeedsMotionMaterial(surface.video, material))
+                return;
+
+            FrameVideo video = surface.video;
+            string rate = video.framesPerSecond.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            FrameVideoMotionMaterial.Pipeline pipeline = FrameVideoMotionMaterial.CurrentPipeline;
+            Shader motionShader = FrameVideoMotionMaterial.ShaderFor(pipeline);
+            string sampleName = FrameVideoMotionMaterial.SampleName(pipeline);
+            string offer = motionShader != null
+                ? $"A material with the {motionShader.name} shader blends between the stored frames."
+                : $"A material with the Unlit Motion graph of the package's {sampleName} sample blends between the stored frames, but the sample isn't imported.";
+            EditorGUILayout.HelpBox($"{video.name} is baked with motion, but {material.shader.name} doesn't use it, so it plays stepped at {rate} fps. {offer}", MessageType.Info);
+
+            if (motionShader == null && sampleName != null)
+            {
+                OfferSampleImport(sampleName);
+                return;
+            }
+
+            if (GUILayout.Button("Create Motion Material"))
+            {
+                CreateMotionMaterial(surface, renderer, material);
+                GUIUtility.ExitGUI();
+            }
+        }
+
+        /// <summary>Offers to import the package sample with the motion graphs, or says where to get them when Package Manager doesn't list it.</summary>
+        static void OfferSampleImport(string sampleName)
+        {
+            UnityEditor.PackageManager.UI.Sample? sample = FrameVideoMotionMaterial.FindSample(sampleName);
+            if (sample == null)
+            {
+                EditorGUILayout.HelpBox($"Package Manager doesn't list the {sampleName} sample here. Copy the graphs from the package's Samples~ folder.", MessageType.Warning);
+                return;
+            }
+
+            if (GUILayout.Button($"Import {sampleName} Sample"))
+            {
+                sample.Value.Import(UnityEditor.PackageManager.UI.Sample.ImportOptions.HideImportWindow);
+                GUIUtility.ExitGUI();
+            }
+        }
+
+        /// <summary>True when <paramref name="video"/> is baked with motion and <paramref name="material"/>'s shader has no motion field to show it with.</summary>
+        internal static bool NeedsMotionMaterial(FrameVideo video, Material material)
+        {
+            bool hasMotion = video != null && video.isBaked && video.motionInterval > 0;
+            return hasMotion && material != null && !FrameVideoMotionMaterial.ShowsMotion(material.shader);
+        }
+
+        /// <summary>
+        /// Creates a material asset with the motion shader of the project's pipeline beside the renderer's scene or prefab, or in Assets, and puts it in the
+        /// surface's material slot, as one undo step. It copies the old material's color and the frame property's tiling and offset,
+        /// and blends with alpha when the video has it. The old material asset isn't touched.
+        /// </summary>
+        internal static Material CreateMotionMaterial(FrameVideoSurface surface, Renderer renderer, Material oldMaterial)
+        {
+            FrameVideoMotionMaterial.Pipeline pipeline = FrameVideoMotionMaterial.CurrentPipeline;
+            Shader shader = FrameVideoMotionMaterial.ShaderFor(pipeline);
+            if (shader == null)
+            {
+                string sampleName = FrameVideoMotionMaterial.SampleName(pipeline);
+                string missing = sampleName != null ? $"Unlit Motion graph of the {sampleName} sample" : $"{FrameVideoMotionMaterial.ShaderName} shader";
+                Debug.LogError($"The {missing} wasn't found, so no motion material was made.");
+                return null;
+            }
+
+            Material material = FrameVideoMotionMaterial.Make(shader, oldMaterial, surface.textureProperty, surface.video, pipeline);
+            string path = AssetDatabase.GenerateUniqueAssetPath($"{FolderOf(renderer)}/{surface.video.name} Motion.mat");
+            AssetDatabase.CreateAsset(material, path);
+
+            Undo.RecordObject(renderer, "Create Motion Material");
+            Material[] materials = renderer.sharedMaterials;
+            materials[surface.materialIndex] = material;
+            renderer.sharedMaterials = materials;
+
+            // The motion shader names its frame _BaseMap.
+            if (surface.textureProperty != "_BaseMap")
+            {
+                Undo.RecordObject(surface, "Create Motion Material");
+                surface.textureProperty = "_BaseMap";
+            }
+
+            EditorGUIUtility.PingObject(material);
+            EditorApplication.QueuePlayerLoopUpdate();
+            return material;
+        }
+
+        /// <summary>The folder of the renderer's scene or prefab asset, or Assets when it has none on disk.</summary>
+        static string FolderOf(Renderer renderer)
+        {
+            string path = renderer.gameObject.scene.path;
+            UnityEditor.SceneManagement.PrefabStage stage = UnityEditor.SceneManagement.PrefabStageUtility.GetPrefabStage(renderer.gameObject);
+            if (stage != null)
+                path = stage.assetPath;
+
+            if (string.IsNullOrEmpty(path) || !path.StartsWith("Assets"))
+                return "Assets";
+
+            return System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
         }
 
         /// <summary>

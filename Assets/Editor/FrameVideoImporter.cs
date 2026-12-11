@@ -30,9 +30,10 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Changes whenever an import writes different frames from the same video and settings, so Unity bakes every frame video again.
-        /// It follows the stream format's version, so a new format re-bakes every stream. Raise the last digits for a bake change within one format.
+        /// It follows the version a stream without motion is written as, so a new format for those re-bakes every stream. Version 5 only adds motion,
+        /// which bakes when a video's settings turn it on, so it re-bakes nothing. Raise the last digits for a bake change within one format.
         /// </summary>
-        const int ImporterVersion = FrameVideoStreamFormat.Version * 1000 + 3;
+        const int ImporterVersion = FrameVideoStreamFormat.VersionWithoutMotion * 1000 + 3;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
         const string VideoIdentifier = "video";
@@ -64,6 +65,25 @@ namespace Brian.FrameVideo
         [Tooltip("Trades a little picture quality for a smaller file, using RDO compression. 0 = off. 8 = barely noticeable. 16 = a good default for filmed footage. Artifacts may show on large smooth gradients, such as skies. Higher values shrink the file more and show more. Any value above 0 makes bakes slower. BC7 videos ignore it.")]
         [Min(0)]
         public int compressionStrength;
+
+        [Tooltip("Bakes every Nth frame plus a small motion field per pair, and plays the frames between them by warping and blending the stored ones. "
+                 + "Suits smoke, liquid, caustics and filmed motion. Sparks and small particles gain nothing, so leave it off for them.")]
+        public bool interpolateMotion;
+
+        [Tooltip("How much better motion must rebuild the real frames than a crossfade before a block keeps it, in percent. "
+                 + "0 keeps motion wherever it is better. Positive values favor crossfade, safer on particles; negative values favor motion.")]
+        [Range(-50, 50)]
+        public int motionBias;
+
+        [Tooltip("The longest motion between two stored frames the bake looks for. 32 finds faster motion and takes about 2 to 4 times longer.")]
+        public FrameVideoMotionSearchRange motionSearchRange = FrameVideoMotionSearchRange.Pixels16;
+
+        [Tooltip("The size of the blocks that each get one motion vector. 16 makes a field a quarter the size, and follows motion less closely.")]
+        public FrameVideoMotionBlockSize motionBlockSize = FrameVideoMotionBlockSize.Pixels8;
+
+        [Tooltip("Keeps every Nth decoded frame. With a Frame Rate of 30 and 2, the file stores 15 frames per second and the shader rebuilds the rest.")]
+        [Range(FrameVideoMotion.MinInterval, FrameVideoMotion.MaxInterval)]
+        public int storedFrameInterval = FrameVideoMotion.MinInterval;
 
         [Tooltip("The GUID of the image folder this video was encoded from, or empty when it was a video from the start.")]
         public string encodedFromGuid;
@@ -165,6 +185,11 @@ namespace Brian.FrameVideo
                 made.wrap = wrap;
                 made.losslessPass = losslessPass;
                 made.compressionStrength = compressionStrength;
+                made.interpolateMotion = interpolateMotion;
+                made.motionBias = motionBias;
+                made.motionSearchRange = motionSearchRange;
+                made.motionBlockSize = motionBlockSize;
+                made.storedFrameInterval = storedFrameInterval;
                 made.encodedFromGuid = encodedFromGuid;
                 made.encodeQuality = encodeQuality;
                 made.encodeFrameRate = encodeFrameRate;

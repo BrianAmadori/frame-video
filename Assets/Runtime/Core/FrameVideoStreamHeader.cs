@@ -1,3 +1,5 @@
+using System;
+
 namespace Brian.FrameVideo
 {
     /// <summary>
@@ -5,8 +7,11 @@ namespace Brian.FrameVideo
     /// </summary>
     public sealed class FrameVideoStreamHeader
     {
-        /// <summary>The stream format version the file was written with. <see cref="FrameVideoStreamWriter"/> writes <see cref="FrameVideoStreamFormat.Version"/>.</summary>
-        public int version = FrameVideoStreamFormat.Version;
+        /// <summary>
+        /// The stream format version the file was written with. <see cref="FrameVideoStreamWriter"/> writes <see cref="FrameVideoStreamFormat.Version"/>
+        /// for a stream with motion and <see cref="FrameVideoStreamFormat.VersionWithoutMotion"/> for one without.
+        /// </summary>
+        public int version = FrameVideoStreamFormat.VersionWithoutMotion;
 
         /// <summary>The frame width in pixels, padded to a multiple of 4. The texture that shows the frames has this width.</summary>
         public int width;
@@ -59,8 +64,53 @@ namespace Brian.FrameVideo
         /// <summary>Each frame's size in bytes unpacked: its block map plus its stored blocks.</summary>
         public int[] frameSizes;
 
-        /// <summary>The offset in the file where the first frame starts, right after the header and the frame table.</summary>
+        /// <summary>The offset in the file where the first frame starts, right after the header, the frame table and, in a motion stream, the motion table.</summary>
         public long frameDataStart;
+
+        /// <summary>
+        /// From version 5: <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/> when the stream stores a motion field per pair of neighboring frames.
+        /// 0 in older versions.
+        /// </summary>
+        public int motionFlags;
+
+        /// <summary>How many decoded frames each stored frame stands for, when the stream has motion. The shader rebuilds the ones in between.</summary>
+        public int motionInterval;
+
+        /// <summary>The motion field's block size in pixels, 8 or 16, when the stream has motion.</summary>
+        public int motionBlockSize;
+
+        /// <summary>The longest motion the bake searched for, in pixels between two stored frames, when the stream has motion. Recorded for the inspector.</summary>
+        public int motionSearchRange;
+
+        /// <summary>
+        /// The number of decoded frames the stored frames stand for, when the stream has motion. The stream stores every <see cref="motionInterval"/>-th
+        /// of them and the last one, and lasts as long as they do: see <see cref="FrameVideoTiming.MotionPositionAt"/>.
+        /// </summary>
+        public int motionSourceFrameCount;
+
+        /// <summary>The offset in the file where the motion fields start, after the last frame's data.</summary>
+        public long motionDataStart;
+
+        /// <summary>Each pair's offset in bytes from <see cref="motionDataStart"/>. Pair k runs from frame k to frame k + 1.</summary>
+        public long[] motionOffsets = new long[0];
+
+        /// <summary>Each pair's size in bytes in the file. 0 is an empty field, which crossfades everywhere. <see cref="motionFieldSize"/> is a field stored unpacked.</summary>
+        public int[] motionPackedSizes = new int[0];
+
+        /// <summary>True when the stream stores motion fields.</summary>
+        public bool hasMotion => (motionFlags & FrameVideoStreamFormat.MotionFlagHasMotion) != 0;
+
+        /// <summary>The number of motion fields: one per pair of neighboring frames. 0 without motion.</summary>
+        public int motionPairCount => hasMotion ? Math.Max(0, frameCount - 1) : 0;
+
+        /// <summary>The motion field's width in blocks, over the padded frame.</summary>
+        public int motionGridWidth => hasMotion ? FrameVideoMotion.GridSize(width, motionBlockSize) : 0;
+
+        /// <summary>The motion field's height in blocks, over the padded frame.</summary>
+        public int motionGridHeight => hasMotion ? FrameVideoMotion.GridSize(height, motionBlockSize) : 0;
+
+        /// <summary>The size in bytes of one motion field unpacked: the x plane, the y plane, then one bit per block.</summary>
+        public int motionFieldSize => hasMotion ? FrameVideoMotion.FieldSize(motionGridWidth * motionGridHeight) : 0;
 
         /// <summary>The number of 4x4 blocks in one frame.</summary>
         public int blockCount => FrameVideoBlockMap.BlockCount(width, height);

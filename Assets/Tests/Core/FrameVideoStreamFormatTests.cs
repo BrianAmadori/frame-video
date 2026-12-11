@@ -60,7 +60,7 @@ namespace Brian.FrameVideo.Tests
 
                 FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
 
-                Assert.AreEqual(FrameVideoStreamFormat.Version, read.version);
+                Assert.AreEqual(FrameVideoStreamFormat.VersionWithoutMotion, read.version);
                 Assert.AreEqual(8, read.width);
                 Assert.AreEqual(8, read.height);
                 Assert.AreEqual(7, read.contentWidth);
@@ -192,10 +192,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_NewerVersionFile_ThrowsAndSaysToReimport()
         {
-            using (MemoryStream stream = new MemoryStream(Version1File(4)))
+            int newerVersion = FrameVideoStreamFormat.Version + 1;
+            using (MemoryStream stream = new MemoryStream(Version1File(newerVersion)))
             {
                 InvalidDataException exception = Assert.Throws<InvalidDataException>(() => FrameVideoStreamFormat.ReadHeader(stream));
-                StringAssert.Contains("version 4", exception.Message);
+                StringAssert.Contains($"version {newerVersion}", exception.Message);
                 StringAssert.Contains("Reimport the video file", exception.Message);
             }
         }

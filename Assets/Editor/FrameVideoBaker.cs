@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -261,10 +262,12 @@ namespace Brian.FrameVideo
         {
             FrameVideoBakeResult result = FrameVideoBakeResult.Failed;
             FrameVideoStreamHeader header;
+            double motionWarpedShare = 0;
 
             try
             {
-                result = WriteFrames(video, settings, readFrame, streamPath, sourceName, expectedFrameCount, out header);
+                result = WriteFrames(video, settings, readFrame, streamPath, sourceName, expectedFrameCount, out header, out double warpedShare);
+                motionWarpedShare = warpedShare;
             }
             finally
             {
@@ -279,7 +282,28 @@ namespace Brian.FrameVideo
             string losslessPassResult = ApplyLosslessPass(video, streamPath, ref header);
             ApplyResult(video, header);
             video.losslessPassResult = losslessPassResult;
+            video.motionResult = MotionResultText(header, streamPath, motionWarpedShare);
             return result;
+        }
+
+        /// <summary>
+        /// Describes what a motion bake stored, such as "every 2nd frame; fields 9.8% of the file; 58.0% of blocks warp", or returns empty without motion.
+        /// </summary>
+        static string MotionResultText(FrameVideoStreamHeader header, string streamPath, double warpedShare)
+        {
+            if (!header.hasMotion)
+                return "";
+
+            long fieldBytes = 0;
+            for (int i = 0; i < header.motionPairCount; i++)
+            {
+                fieldBytes += header.motionPackedSizes[i];
+            }
+
+            long fileBytes = Math.Max(1, new FileInfo(streamPath).Length);
+            string ordinal = header.motionInterval == 2 ? "2nd" : header.motionInterval == 3 ? "3rd" : $"{header.motionInterval}th";
+            return string.Format(CultureInfo.InvariantCulture, "every {0} frame; fields {1:0.0}% of the file; {2:0.0}% of blocks warp",
+                ordinal, 100.0 * fieldBytes / fileBytes, 100.0 * warpedShare);
         }
 
         /// <summary>
@@ -368,8 +392,10 @@ namespace Brian.FrameVideo
         /// <param name="sourceName">The source's name, for the progress bar.</param>
         /// <param name="expectedFrameCount">About how many frames there are, for the progress bar, or 0 when unknown.</param>
         /// <param name="header">The written stream's header, with its frame count, once the bake finished.</param>
-        static FrameVideoBakeResult WriteFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string outputPath, string sourceName, int expectedFrameCount, out FrameVideoStreamHeader header)
+        static FrameVideoBakeResult WriteFrames(FrameVideo video, FrameSettings settings, FrameReader readFrame, string outputPath, string sourceName, int expectedFrameCount,
+            out FrameVideoStreamHeader header, out double motionWarpedShare)
         {
+            motionWarpedShare = 0;
             // The frame table is written beside the frames, then appended. It goes to the project's Temp folder, so an output in Unity's
             // import results gets no file of its own beside it.
             string frameDataPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
@@ -396,8 +422,27 @@ namespace Brian.FrameVideo
                 emptyBlock = FrameVideoBlockMap.EmptyBlock(settings.hasAlpha),
             };
 
+            // With motion, the stream stores every Nth decoded frame at 1/N of the rate, and a field per pair rebuilds the rest.
+            FrameVideoMotionBake motion = null;
+            if (video.interpolateMotion)
+            {
+                FrameVideoMotionSettings motionSettings = MotionSettingsOf(video);
+                header.framesPerSecond = settings.framesPerSecond / motionSettings.interval;
+                header.motionFlags = FrameVideoStreamFormat.MotionFlagHasMotion;
+                header.motionInterval = motionSettings.interval;
+                header.motionBlockSize = motionSettings.blockSize;
+                header.motionSearchRange = motionSettings.searchRange;
+
+                int motionThreads = MotionThreadsForTests > 0 ? MotionThreadsForTests : MotionThreads;
+                motion = new FrameVideoMotionBake(readFrame, settings.contentWidth, settings.contentHeight, header.width, header.height, settings.hasAlpha,
+                    settings.blackThreshold, motionSettings, motionThreads, FrameVideoMotionBurst.Kernels);
+                readFrame = motion.Read;
+                expectedFrameCount = FrameVideoTiming.MotionStoredFrameCount(expectedFrameCount, motionSettings.interval);
+            }
+
             try
             {
+                using (motion)
                 using (FrameProducer producer = new FrameProducer(settings, header, readFrame))
                 {
                     using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(textureFormat, blockSize))
@@ -481,6 +526,19 @@ namespace Brian.FrameVideo
                                         }
                                     }
 
+                                    // Every stored frame was read by now, so every field has started. They go to the stream before it finishes.
+                                    string motionStep = "";
+                                    if (motion != null)
+                                    {
+                                        List<byte[]> fields = motion.Finish(out long warpedBlocks, out long motionBlocks, out long fieldBytes);
+                                        streamWriter.SetMotionFields(fields);
+                                        header.motionSourceFrameCount = motion.decodedFrameCount;
+                                        motionWarpedShare = (double)warpedBlocks / Math.Max(1, motionBlocks);
+                                        motionStep = $"; motion fields for {fields.Count} pairs took {motion.buildTimeTotal.TotalSeconds:0.0} s over up to {motion.threadCount} threads, "
+                                                     + $"{motion.buildTimeTotal.TotalMilliseconds / Math.Max(1, fields.Count):0.0} ms per pair, {fieldBytes / Math.Max(1, fields.Count)} bytes per pair, "
+                                                     + $"{100.0 * motionWarpedShare:0.0}% of blocks warp";
+                                    }
+
                                     writer.Finish();
 
                                     string packThread = "";
@@ -512,7 +570,7 @@ namespace Brian.FrameVideo
                                     Debug.Log($"Frame video '{video.name}' baked {frameCount} frames ({streamWriter.heldFramesWritten} held, stored once) of {sourceName} in {seconds:0.0} s, {seconds * 1000 / frameCount:0.0} ms per frame. "
                                               + $"Steps: read {producer.readTime.Elapsed.TotalSeconds:0.0} s and pack {producer.packTime.Elapsed.TotalSeconds:0.0} s{packThread}, "
                                               + $"which also waited {producer.bufferWaitTime.Elapsed.TotalSeconds:0.0} s for chunk buffers; "
-                                              + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}{lz4Step}{rdoStep}.", video);
+                                              + $"compress {compressTime.Elapsed.TotalSeconds:0.0} s on the main thread; write {writer.writeTime.Elapsed.TotalSeconds:0.0} s{writeThread}{lz4Step}{rdoStep}{motionStep}.", video);
                                 }
                             }
                         }
@@ -532,6 +590,24 @@ namespace Brian.FrameVideo
                 FrameVideoFileRetry.DeleteLeftover(frameDataPath);
             }
         }
+
+        /// <summary>The bake's motion settings from <paramref name="video"/>'s, clamped to the ranges a stream holds.</summary>
+        internal static FrameVideoMotionSettings MotionSettingsOf(FrameVideo video)
+        {
+            return new FrameVideoMotionSettings
+            {
+                interval = Math.Min(Math.Max(video.storedFrameInterval, FrameVideoMotion.MinInterval), FrameVideoMotion.MaxInterval),
+                blockSize = video.motionBlockSize == FrameVideoMotionBlockSize.Pixels16 ? FrameVideoMotion.LargeBlock : FrameVideoMotion.SmallBlock,
+                searchRange = video.motionSearchRange == FrameVideoMotionSearchRange.Pixels32 ? FrameVideoMotion.LongRange : FrameVideoMotion.ShortRange,
+                biasPercent = Math.Min(Math.Max(video.motionBias, -50), 50),
+            };
+        }
+
+        /// <summary>Motion fields build on half the cores, at least 2: the search is the heaviest step of a motion bake.</summary>
+        static readonly int MotionThreads = Math.Max(2, Environment.ProcessorCount / 2);
+
+        /// <summary>The most motion fields that build at once, when set above 0, in place of <see cref="MotionThreads"/>. Tests set it to compare thread counts.</summary>
+        internal static int MotionThreadsForTests;
 
         /// <summary>Returns true to cancel a bake at its next frame, as the progress bar's Cancel button does. Tests replace it.</summary>
         internal static Func<bool> CancelsForTests = () => false;
@@ -611,6 +687,8 @@ namespace Brian.FrameVideo
             video.frameCount = header.frameCount;
             video.framesPerSecond = header.framesPerSecond;
             video.textureFormat = (TextureFormat)header.textureFormat;
+            video.motionInterval = header.hasMotion ? header.motionInterval : 0;
+            video.motionSourceFrames = header.hasMotion ? header.motionSourceFrameCount : 0;
         }
 
         /// <summary>

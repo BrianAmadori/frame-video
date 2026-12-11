@@ -47,7 +47,19 @@ namespace Brian.FrameVideo
         public int materialIndex;
 
         FrameVideoReader reader;
-        Texture2D texture;
+
+        /// <summary>The frame textures and, for a video baked with motion, the next frame's and the field's. Every upload goes through it.</summary>
+        readonly FrameVideoFrameTextures frameTextures = new FrameVideoFrameTextures();
+
+        /// <summary>The current frame's texture, or null before the first frame.</summary>
+        Texture2D texture => frameTextures.current;
+
+        /// <summary>How far playback is from the shown frame toward the next, 0 to below 1, for a video baked with motion. Set with the frame.</summary>
+        double shownFraction;
+
+        /// <summary>True once the surface set motion properties on its renderer slot, so a later video without motion sets t back to 0.</summary>
+        bool hasSetMotion;
+
         FrameVideo shownVideo;
         string shownStreamPath;
         int shownFrame = -1;
@@ -389,6 +401,10 @@ namespace Brian.FrameVideo
 
         void OnEnable()
         {
+#if UNITY_EDITOR
+            EditorApplication.update -= PollBlendFrameInEditor;
+            EditorApplication.update += PollBlendFrameInEditor;
+#endif
             playbackState = FrameVideoPlaybackState.Stopped;
             usesClock = false;
             RestartClock();
@@ -406,6 +422,9 @@ namespace Brian.FrameVideo
 
         void OnDisable()
         {
+#if UNITY_EDITOR
+            EditorApplication.update -= PollBlendFrameInEditor;
+#endif
             // A disabled surface is stopped, with its clock at the start, as after Stop.
             FrameVideoPlaybackState previous = playbackState;
             int version = SetState(FrameVideoPlaybackState.Stopped);
@@ -504,6 +523,9 @@ namespace Brian.FrameVideo
         /// <summary>The video's length from its frame count and rate, in double precision. Call it only with a baked video.</summary>
         double ClockLength()
         {
+            if (video.hasMotionTiming)
+                return FrameVideoTiming.MotionLength(video.framesPerSecond, video.motionInterval, video.motionSourceFrames);
+
             return video.frameCount / (double)video.framesPerSecond;
         }
 
@@ -515,6 +537,17 @@ namespace Brian.FrameVideo
 
             SyncClockToVideo();
             StartClock();
+            shownFraction = 0;
+
+            // A video baked with motion blends while playing forward. Backward it shows its stored frames, since the fields run forward,
+            // each from its end down, as other videos do.
+            if (video.hasMotionTiming)
+            {
+                int motionFrame = MotionFrameAt(video, clock, playsBackward, out double fraction);
+                shownFraction = fraction;
+                return motionFrame;
+            }
+
             return FrameVideoPlaybackClock.FrameAt(clock, video.framesPerSecond, video.frameCount, video.wrap, playsBackward);
         }
 
@@ -536,6 +569,12 @@ namespace Brian.FrameVideo
             SyncClockToVideo();
             StartClock();
             int clamped = Mathf.Clamp(target, 0, video.frameCount - 1);
+            if (video.hasMotionTiming)
+            {
+                SeekTo(FrameVideoTiming.MotionFrameStart(clamped, video.framesPerSecond, video.motionInterval, video.frameCount, video.motionSourceFrames, playsBackward));
+                return;
+            }
+
             SeekTo(FrameVideoPlaybackClock.FrameStart(clamped, video.framesPerSecond, playsBackward));
         }
 
@@ -754,6 +793,8 @@ namespace Brian.FrameVideo
 
         void LateUpdate()
         {
+            PollBlendFrame();
+
             // Shows a time that code wrote, after any Animator has written its keys this frame.
             if (!usesClock)
                 ShowFields(time);
@@ -842,13 +883,28 @@ namespace Brian.FrameVideo
             ShowFrame(video, ownFrame);
         }
 
-        /// <summary>The frame of <paramref name="frameVideo"/> at <paramref name="shownTime"/>, or -1 when it isn't baked.</summary>
-        static int FrameOf(FrameVideo frameVideo, float shownTime)
+        /// <summary>
+        /// The frame of <paramref name="frameVideo"/> at <paramref name="shownTime"/>, or -1 when it isn't baked.
+        /// Sets <see cref="shownFraction"/> to how far the time is past that frame, for a video baked with motion.
+        /// </summary>
+        int FrameOf(FrameVideo frameVideo, float shownTime)
         {
+            shownFraction = 0;
             if (frameVideo == null || !frameVideo.isBaked)
                 return -1;
 
-            return frameVideo.FrameAt(shownTime);
+            if (!frameVideo.hasMotionTiming)
+                return frameVideo.FrameAt(shownTime);
+
+            int frame = MotionFrameAt(frameVideo, shownTime, false, out double fraction);
+            shownFraction = fraction;
+            return frame;
+        }
+
+        static int MotionFrameAt(FrameVideo frameVideo, double shownTime, bool isBackward, out double fraction)
+        {
+            return FrameVideoTiming.MotionPositionAt(shownTime, frameVideo.framesPerSecond, frameVideo.frameCount, frameVideo.motionInterval,
+                frameVideo.motionSourceFrames, frameVideo.wrap, isBackward, out fraction);
         }
 
         /// <summary>
@@ -906,9 +962,8 @@ namespace Brian.FrameVideo
                 isErrorReported = false;
 
                 FrameVideoStreamHeader header = reader.header;
-                PrepareTexture(header, frameVideo);
-                texture.LoadRawTextureData(pixels);
-                texture.Apply(false);
+                frameTextures.Prepare(header, streamPath, frameVideo.name);
+                frameTextures.ShowFrame(frame, pixels);
 
                 shownVideo = frameVideo;
                 shownFrame = frame;
@@ -916,14 +971,12 @@ namespace Brian.FrameVideo
                 shownContentUv = new Rect(0, 0, FrameVideoPadding.ContentUvSize(header.contentWidth, header.width), FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
             }
 
-            // Pushed on every call, so a filter mode change or an image added after the frame showed takes effect.
-            texture.filterMode = frameVideo.filterMode;
+            // A motion video's next frame and field upload once the reader has them, which can be a few calls after the frame showed.
+            if (reader != null)
+                frameTextures.UpdateNext(reader);
 
-            if (TryGetComponent(out FrameVideoImage image))
-                image.SetTexture(texture, shownContentUv);
-
-            if (TryGetComponent(out Renderer targetRenderer))
-                ShowOnRenderer(targetRenderer);
+            // Pushed on every call, so a filter mode change, an image added after the frame showed, or a new t takes effect.
+            PushShownFrame(frameVideo);
 
             if (isShown)
                 return;
@@ -935,6 +988,61 @@ namespace Brian.FrameVideo
             unreportedFrame = frame;
             isUnreportedFrameLate = isReadLate;
         }
+
+        /// <summary>Puts the shown frame, and for a motion video the next frame, the field and t, on the image and the renderer.</summary>
+        void PushShownFrame(FrameVideo frameVideo)
+        {
+            frameTextures.SetFilterMode(frameVideo.filterMode);
+
+            if (TryGetComponent(out FrameVideoImage image))
+            {
+                image.SetTexture(texture, shownContentUv);
+                if (frameTextures.hasMotionStream)
+                    image.SetMotion(frameTextures.next, frameTextures.motion, frameTextures.Params(shownFraction), frameTextures.scale);
+                else
+                    image.ClearMotion();
+            }
+
+            if (TryGetComponent(out Renderer targetRenderer))
+                ShowOnRenderer(targetRenderer);
+        }
+
+        /// <summary>
+        /// While the shown frame of a motion video waits for the next stored frame to blend toward, as after a jump or a scrub, uploads it once
+        /// the reader has it and pushes the frame again, then asks the editor to draw. Nothing else may show the surface again meanwhile:
+        /// a paused director or a scrubbed Timeline in edit mode evaluates once. Returns true when the blend started.
+        /// </summary>
+        internal bool PollBlendFrame()
+        {
+            bool isWaiting = reader != null && shownVideo != null && frameTextures.IsWaitingForNext(shownFraction);
+            if (!isWaiting)
+                return false;
+
+            frameTextures.UpdateNext(reader);
+            if (!frameTextures.canBlend)
+                return false;
+
+            PushShownFrame(shownVideo);
+#if UNITY_EDITOR
+            if (!Application.isPlaying)
+            {
+                EditorApplication.QueuePlayerLoopUpdate();
+                UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+            }
+#endif
+            return true;
+        }
+
+#if UNITY_EDITOR
+        /// <summary>Polls for the blend frame in edit mode, where LateUpdate runs only when something else changes.</summary>
+        void PollBlendFrameInEditor()
+        {
+            if (this == null || Application.isPlaying)
+                return;
+
+            PollBlendFrame();
+        }
+#endif
 
         /// <summary>
         /// Raises <see cref="OnError"/> for a frame of <paramref name="frameVideo"/> that couldn't be read,
@@ -1005,6 +1113,22 @@ namespace Brian.FrameVideo
             target.GetPropertyBlock(propertyBlock, materialIndex);
             propertyBlock.SetTexture(textureId, texture);
             propertyBlock.SetVector(scaleOffsetId, scaleOffset);
+
+            // A motion shader reads the next frame, the field and t beside the frame. Other shaders ignore them.
+            if (frameTextures.hasMotionStream)
+            {
+                propertyBlock.SetTexture(FrameVideoFrameTextures.NextId, frameTextures.next);
+                propertyBlock.SetTexture(FrameVideoFrameTextures.MotionId, frameTextures.motion);
+                propertyBlock.SetVector(FrameVideoFrameTextures.ParamsId, frameTextures.Params(shownFraction));
+                propertyBlock.SetVector(FrameVideoFrameTextures.ScaleId, frameTextures.scale);
+                hasSetMotion = true;
+            }
+            else if (hasSetMotion)
+            {
+                propertyBlock.SetVector(FrameVideoFrameTextures.ParamsId, Vector4.zero);
+                propertyBlock.SetTexture(FrameVideoFrameTextures.NextId, texture);
+            }
+
             target.SetPropertyBlock(propertyBlock, materialIndex);
 
             shownRenderer = target;
@@ -1038,6 +1162,9 @@ namespace Brian.FrameVideo
             if (target == null || propertyBlock == null)
                 return;
 
+            bool hadMotion = hasSetMotion;
+            hasSetMotion = false;
+
             if (!slotHadBlock)
             {
                 target.SetPropertyBlock(null, shownMaterialIndex);
@@ -1058,6 +1185,14 @@ namespace Brian.FrameVideo
             target.GetPropertyBlock(propertyBlock, shownMaterialIndex);
             propertyBlock.SetTexture(shownTextureId, restoredTexture);
             propertyBlock.SetVector(shownScaleOffsetId, restoredScaleOffset);
+
+            // A block can't drop one property, so a motion shader on this slot gets t = 0 and samples the restored texture alone.
+            if (hadMotion)
+            {
+                propertyBlock.SetVector(FrameVideoFrameTextures.ParamsId, Vector4.zero);
+                propertyBlock.SetTexture(FrameVideoFrameTextures.NextId, restoredTexture);
+            }
+
             target.SetPropertyBlock(propertyBlock, shownMaterialIndex);
         }
 
@@ -1125,21 +1260,6 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        void PrepareTexture(FrameVideoStreamHeader header, FrameVideo video)
-        {
-            TextureFormat format = (TextureFormat)header.textureFormat;
-            bool fits = texture != null && texture.width == header.width && texture.height == header.height && texture.format == format;
-
-            if (!fits)
-            {
-                DestroyTexture();
-                texture = new Texture2D(header.width, header.height, format, false, false);
-                texture.name = video.name;
-                texture.hideFlags = HideFlags.HideAndDontSave;
-                texture.wrapMode = TextureWrapMode.Clamp;
-            }
-        }
-
         void ShowNothing()
         {
             if (TryGetComponent(out FrameVideoImage image))
@@ -1172,15 +1292,7 @@ namespace Brian.FrameVideo
 
         void DestroyTexture()
         {
-            if (texture == null)
-                return;
-
-            if (Application.isPlaying)
-                Destroy(texture);
-            else
-                DestroyImmediate(texture);
-
-            texture = null;
+            frameTextures.Release();
         }
     }
 }
