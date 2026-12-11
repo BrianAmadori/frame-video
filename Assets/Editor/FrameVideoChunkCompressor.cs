@@ -11,8 +11,9 @@ namespace Brian.FrameVideo
     /// Compresses a bake's chunks to BC1 or BC7 with Unity's compressor, <see cref="EditorUtility.CompressTexture"/>.
     /// It keeps one texture for every chunk, so a chunk allocates nothing. It takes a Texture2D, so use it from the main thread only.
     /// </summary>
-    sealed class FrameVideoChunkCompressor : IDisposable
+    sealed class FrameVideoChunkCompressor : IFrameVideoBlockEncoder
     {
+        readonly FrameVideoBlockFormat formatValue;
         readonly TextureFormat textureFormat;
         readonly int blockSize;
         readonly Texture2D texture;
@@ -20,6 +21,7 @@ namespace Brian.FrameVideo
         /// <summary>Starts a compressor to <paramref name="format"/>.</summary>
         public FrameVideoChunkCompressor(FrameVideoBlockFormat format)
         {
+            formatValue = format;
             textureFormat = (TextureFormat)format.textureFormat;
             blockSize = format.blockBytes;
             texture = new Texture2D(4, 4, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
@@ -29,7 +31,9 @@ namespace Brian.FrameVideo
         /// Compresses <paramref name="chunk"/> and writes its blocks into <paramref name="blocks"/> in slot order,
         /// one block of the block size per packed block.
         /// </summary>
-        public void Compress(FrameVideoChunk chunk, byte[] blocks)
+        public FrameVideoBlockFormat format => formatValue;
+
+        public void Encode(FrameVideoChunk chunk, byte[] blocks)
         {
             int pixelBytes = chunk.width * chunk.height * 4;
             int blockBytes = chunk.blockCount * blockSize;
