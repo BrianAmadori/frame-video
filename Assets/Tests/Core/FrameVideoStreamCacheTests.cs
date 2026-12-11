@@ -429,7 +429,7 @@ namespace Brian.FrameVideo.Tests
         const int Kilobyte = 1024;
 
         [Test]
-        public void Acquire_FourClipsPastTheBudget_AutoStopsAndLoadIntoMemoryLoadsWithOneWarning()
+        public void Acquire_FourClipsPastTheBudget_AutoStopsAndCompressedInMemoryLoadsWithOneWarning()
         {
             // The owner's worked example: four 20 MB clips, each played by two surfaces, a 32 MB file limit and a 64 MB budget.
             Assume.That(heldBytesAtStart, Is.EqualTo(0));
@@ -454,8 +454,8 @@ namespace Brian.FrameVideo.Tests
             Assert.IsFalse(clips[3].isLoaded);
             Assert.IsEmpty(warnings);
 
-            // A surface marks D Load Into Memory.
-            Assert.AreSame(clips[3], Acquire(clips[3].path, FrameVideoLoadType.LoadIntoMemory, "D"));
+            // A surface marks D Compressed In Memory.
+            Assert.AreSame(clips[3], Acquire(clips[3].path, FrameVideoLoadType.CompressedInMemory, "D"));
             Assert.IsTrue(clips[3].WaitForLoad(LoadTimeout));
 
             Assert.IsTrue(clips[3].isLoaded);
@@ -497,11 +497,11 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Acquire_LoadIntoMemoryOnOneReader_Loads()
+        public void Acquire_CompressedInMemoryOnOneReader_Loads()
         {
             string path = WriteFile("first.fvstream", FirstFileSize, 1);
 
-            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.CompressedInMemory);
 
             Assert.AreEqual(2, FrameVideoStreamCache.minReadersToLoad);
             Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
@@ -511,13 +511,13 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Acquire_LoadIntoMemoryOverTheFileLimit_LoadsAndAutoReadersJoinIt()
+        public void Acquire_CompressedInMemoryOverTheFileLimit_LoadsAndAutoReadersJoinIt()
         {
             string path = WriteFile("first.fvstream", FirstFileSize, 1);
             FrameVideoStreamCache.maxStreamSize = FirstFileSize - 1;
             Assert.IsNull(Acquire(path));
 
-            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.CompressedInMemory);
             Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
 
             Assert.IsTrue(shared.isLoaded);
@@ -526,7 +526,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        public void Acquire_LoadIntoMemoryPastTheBudget_WarnsOnceUntilTheCacheIsBackWithinIt()
+        public void Acquire_CompressedInMemoryPastTheBudget_WarnsOnceUntilTheCacheIsBackWithinIt()
         {
             Assume.That(heldBytesAtStart, Is.EqualTo(0));
             FrameVideoStreamCache.maxHeldBytes = 200;
@@ -535,11 +535,11 @@ namespace Brian.FrameVideo.Tests
             string thirdPath = WriteFile("third.fvstream", SecondFileSize, 3);
 
             // 155 fits 200. 257 passes it and warns. 359 is still past it and doesn't warn again.
-            FrameVideoSharedStream first = Acquire(firstPath, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream first = Acquire(firstPath, FrameVideoLoadType.CompressedInMemory);
             Assert.IsEmpty(warnings);
-            FrameVideoSharedStream second = Acquire(secondPath, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream second = Acquire(secondPath, FrameVideoLoadType.CompressedInMemory);
             Assert.AreEqual(1, warnings.Count);
-            FrameVideoSharedStream third = Acquire(thirdPath, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream third = Acquire(thirdPath, FrameVideoLoadType.CompressedInMemory);
             Assert.AreEqual(1, warnings.Count);
             Assert.AreEqual(FirstFileSize + 2 * SecondFileSize, HeldBytesSinceStart());
 
@@ -552,8 +552,8 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, HeldBytesSinceStart());
 
             // Back within the budget, so passing it again warns again.
-            FrameVideoSharedStream firstAgain = Acquire(firstPath, FrameVideoLoadType.LoadIntoMemory);
-            FrameVideoSharedStream secondAgain = Acquire(secondPath, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream firstAgain = Acquire(firstPath, FrameVideoLoadType.CompressedInMemory);
+            FrameVideoSharedStream secondAgain = Acquire(secondPath, FrameVideoLoadType.CompressedInMemory);
             Assert.AreEqual(2, warnings.Count);
             Assert.IsTrue(firstAgain.WaitForLoad(LoadTimeout));
             Assert.IsTrue(secondAgain.WaitForLoad(LoadTimeout));

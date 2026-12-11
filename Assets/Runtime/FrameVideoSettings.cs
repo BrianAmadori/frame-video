@@ -15,18 +15,18 @@ namespace Brian.FrameVideo
         internal const string LoadTypeTooltip = "Whether the video plays from disk or from memory. "
             + "Auto loads it once a second surface plays it, if it fits the per-file limit and the budget in Project Settings > Frame Video. "
             + "Streaming plays it from disk, but reads the copy in memory once another surface has loaded it. "
-            + "Load Into Memory loads it when the first surface opens it, whatever its size, and warns when that passes the budget. "
-            + "A surface's Load Into Memory overrides it.";
+            + "Compressed In Memory loads it when the first surface opens it, whatever its size, and warns when that passes the budget. "
+            + "A surface's Compressed In Memory overrides it.";
 
         const long Megabyte = 1024 * 1024;
 
         [Tooltip("The largest video, in MB, that loads into memory when set to Auto. A larger Auto video always plays from disk. "
-                 + "Videos set to Load Into Memory ignore it.")]
+                 + "Videos set to Compressed In Memory ignore it.")]
         [Min(0)]
         public int maxAutoFileMegabytes = 32;
 
         [Tooltip("The most memory, in MB, that every video loaded into memory may hold together. Auto videos stop loading here. "
-                 + "Videos set to Load Into Memory still load past it, with a warning naming the loaded videos.")]
+                 + "Videos set to Compressed In Memory still load past it, with a warning naming the loaded videos.")]
         [Min(0)]
         public int cacheBudgetMegabytes = 64;
 
