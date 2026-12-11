@@ -130,6 +130,28 @@ namespace Brian.FrameVideo
         /// </summary>
         public int packedBufferSize => largestPackedFrameSize + (compression == FrameVideoStreamFormat.CompressionBoludin ? FrameVideoBoludin.Slack : 0);
 
+        /// <summary>
+        /// Returns a copy of every field, with its own arrays, so a pass that writes a new stream of the same frames, as the Boludin pass does,
+        /// starts from all of the source's layout and changes only the fields it owns. A field added later is copied without a change here.
+        /// The word tables are shared: nothing changes them once built.
+        /// </summary>
+        public FrameVideoStreamHeader Clone()
+        {
+            FrameVideoStreamHeader copy = (FrameVideoStreamHeader)MemberwiseClone();
+            copy.emptyBlock = CopyOf(emptyBlock);
+            copy.frameOffsets = CopyOf(frameOffsets);
+            copy.packedFrameSizes = CopyOf(packedFrameSizes);
+            copy.frameSizes = CopyOf(frameSizes);
+            copy.motionOffsets = CopyOf(motionOffsets);
+            copy.motionPackedSizes = CopyOf(motionPackedSizes);
+            return copy;
+        }
+
+        static T[] CopyOf<T>(T[] array)
+        {
+            return array != null ? (T[])array.Clone() : null;
+        }
+
         static int Largest(int[] sizes)
         {
             int largest = 0;
