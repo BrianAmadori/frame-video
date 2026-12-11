@@ -21,15 +21,19 @@ namespace Brian.FrameVideo
         NativeBytes bytesValue;     // written under bytesGate, read with Volatile
         bool isFreed;               // guarded by bytesGate
 
-        internal FrameVideoSharedStream(string path, long length, DateTime writeTime)
+        internal FrameVideoSharedStream(string path, long length, DateTime writeTime, string name)
         {
             this.path = path;
             this.length = length;
             this.writeTime = writeTime;
+            this.name = name;
         }
 
         /// <summary>The stream file's full path.</summary>
         public string path { get; }
+
+        /// <summary>The name of the video whose reader first opened the file, which the cache's warnings show.</summary>
+        public string name { get; }
 
         /// <summary>The file's size in bytes when the handle was made.</summary>
         public long length { get; }
@@ -41,6 +45,9 @@ namespace Brian.FrameVideo
         internal bool isInTable;
         internal bool isLoadStarted;
         internal bool isCounted;
+
+        /// <summary>Which load this was since the domain loaded, counting from 1, so a warning lists the loads in order. 0 before the load starts.</summary>
+        internal int loadOrder;
 
         /// <summary>True once the whole file is in memory.</summary>
         public bool isLoaded => Volatile.Read(ref bytesValue) != null;

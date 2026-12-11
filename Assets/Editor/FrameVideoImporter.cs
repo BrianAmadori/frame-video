@@ -59,6 +59,9 @@ namespace Brian.FrameVideo
         [Tooltip("What the video shows past its last frame: Hold keeps the last frame, Loop starts again from the first.")]
         public FrameVideoWrap wrap = FrameVideoWrap.Hold;
 
+        [Tooltip(FrameVideoSettings.LoadTypeTooltip)]
+        public FrameVideoLoadType loadType = FrameVideoLoadType.Auto;
+
         [Tooltip("How the bake packs each frame without loss. Auto packs with Boludin and with LZ4, and keeps the smaller.")]
         public FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto;
 
@@ -183,6 +186,7 @@ namespace Brian.FrameVideo
                 made.filterMode = filterMode;
                 made.blackThreshold = blackThreshold;
                 made.wrap = wrap;
+                made.loadType = loadType;
                 made.losslessPass = losslessPass;
                 made.compressionStrength = compressionStrength;
                 made.interpolateMotion = interpolateMotion;
