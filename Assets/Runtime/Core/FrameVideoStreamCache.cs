@@ -26,6 +26,7 @@ namespace Brian.FrameVideo
         static long maxHeldBytesValue = DefaultMaxHeldBytes;
         static int minReadersToLoadValue = DefaultMinReadersToLoad;
         static int loadCountValue;
+        static int loadedCountValue;
         static long heldBytesValue;
 
         /// <summary>The largest stream file, in bytes, that the cache shares. 0 turns the cache off.</summary>
@@ -51,6 +52,15 @@ namespace Brian.FrameVideo
 
         /// <summary>How many loads the cache has started, for tests and the bench.</summary>
         public static int loadCount { get { lock (Gate) return loadCountValue; } }
+
+        /// <summary>How many loads have put a whole file in memory, for tests and the bench. A failed load doesn't count.</summary>
+        public static int loadedCount => Volatile.Read(ref loadedCountValue);
+
+        /// <summary>Counts a load that put its whole file in memory. Called from the loading thread.</summary>
+        internal static void CountLoaded()
+        {
+            Interlocked.Increment(ref loadedCountValue);
+        }
 
         /// <summary>
         /// The bytes of the loading and loaded files in the table. A handle that left the table, because its file was written

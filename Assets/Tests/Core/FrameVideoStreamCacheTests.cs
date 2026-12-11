@@ -16,6 +16,7 @@ namespace Brian.FrameVideo.Tests
         readonly List<Stream> opened = new List<Stream>();
         string folder;
         int loadCountAtStart;
+        int loadedCountAtStart;
         long heldBytesAtStart;
 
         [SetUp]
@@ -24,6 +25,7 @@ namespace Brian.FrameVideo.Tests
             folder = Path.Combine(Path.GetTempPath(), "FrameVideoStreamCacheTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             loadCountAtStart = FrameVideoStreamCache.loadCount;
+            loadedCountAtStart = FrameVideoStreamCache.loadedCount;
             heldBytesAtStart = FrameVideoStreamCache.heldBytes;
         }
 
@@ -53,6 +55,7 @@ namespace Brian.FrameVideo.Tests
 
             Assert.IsNotNull(shared);
             Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, FrameVideoStreamCache.loadedCount - loadedCountAtStart);
             Assert.AreEqual(0, HeldBytesSinceStart());
             Assert.IsNull(shared.OpenStream());
         }
@@ -68,6 +71,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreSame(first, second);
             Assert.IsTrue(second.WaitForLoad(LoadTimeout));
             Assert.AreEqual(1, LoadsSinceStart());
+            Assert.AreEqual(1, FrameVideoStreamCache.loadedCount - loadedCountAtStart);
             Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
             CollectionAssert.AreEqual(File.ReadAllBytes(path), ReadAll(second));
         }

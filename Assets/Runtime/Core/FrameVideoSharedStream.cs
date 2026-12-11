@@ -69,6 +69,7 @@ namespace Brian.FrameVideo
                         return;
 
                     Volatile.Write(ref bytesValue, ReadAll(file));
+                    FrameVideoStreamCache.CountLoaded();
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is OutOfMemoryException)
