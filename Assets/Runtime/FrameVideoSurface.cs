@@ -54,6 +54,9 @@ namespace Brian.FrameVideo
         /// <summary>The current frame's texture, or null before the first frame.</summary>
         Texture2D texture => frameTextures.current;
 
+        /// <summary>The textures the surface shows, for tests.</summary>
+        internal FrameVideoFrameTextures textures => frameTextures;
+
         /// <summary>How far playback is from the shown frame toward the next, 0 to below 1, for a video baked with motion. Set with the frame.</summary>
         double shownFraction;
 
@@ -946,12 +949,25 @@ namespace Brian.FrameVideo
 
             if (!isShown)
             {
+                // The GPU path uploads only the stored blocks. Where the device can't place them, the CPU rebuilds and uploads the full frame.
+                bool placesOnGpu = FrameVideoGpuScatter.IsSupported(frameVideo.textureFormat);
+                FrameVideoFrameLayout layout = placesOnGpu ? FrameVideoFrameLayout.StoredRuns : FrameVideoFrameLayout.Expanded;
+
+                if (reader != null && reader.layout != layout)
+                {
+                    reader.Dispose();
+                    reader = null;
+                }
+
                 if (reader == null)
-                    reader = new FrameVideoReader();
+                    reader = new FrameVideoReader(layout);
 
                 int missesBefore = reader.missCount;
-                byte[] pixels = reader.Take(frameVideo, frame);
-                if (pixels == null)
+                byte[] pixels = null;
+                FrameVideoStoredFrame stored = default;
+                bool isRead = placesOnGpu ? reader.TakeStored(frameVideo, frame, out stored) : (pixels = reader.Take(frameVideo, frame)) != null;
+
+                if (!isRead)
                 {
                     ShowNothing();
                     ReportError(frameVideo, frame);
@@ -962,8 +978,12 @@ namespace Brian.FrameVideo
                 isErrorReported = false;
 
                 FrameVideoStreamHeader header = reader.header;
-                frameTextures.Prepare(header, streamPath, frameVideo.name);
-                frameTextures.ShowFrame(frame, pixels);
+                frameTextures.Prepare(header, streamPath, frameVideo.name, placesOnGpu);
+
+                if (placesOnGpu)
+                    frameTextures.ShowStoredFrame(frame, stored);
+                else
+                    frameTextures.ShowFrame(frame, pixels);
 
                 shownVideo = frameVideo;
                 shownFrame = frame;

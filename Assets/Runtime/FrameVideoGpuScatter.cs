@@ -1,0 +1,386 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+
+namespace Brian.FrameVideo
+{
+    /// <summary>
+    /// Shows a frame by uploading only its stored blocks and their runs, and placing them on the GPU.
+    /// A compute shader writes every block of a block target, one texel per 4x4 block with the same bytes per texel as the frame's compressed block:
+    /// R32G32_UInt for BC1, R32G32B32A32_UInt for BC7. <see cref="Graphics.CopyTexture(Texture, int, int, Texture, int, int)"/> then copies
+    /// the target's bits into the BC texture as they are.
+    /// Each surface on this path owns one, and disposes it when it releases its frame.
+    /// </summary>
+    /// <remarks>
+    /// Graphics APIs allow a copy between an uncompressed format and a block format of the same bit width, but Unity doesn't promise it
+    /// on every API, and <see cref="SystemInfo.copyTextureSupport"/> has no flag for it. So the path runs only on the APIs in
+    /// <see cref="ProvenDevices"/>, and only after a one-time self-test places two known blocks and checks the colors the GPU decodes from them.
+    /// Everywhere else surfaces keep the CPU path: <see cref="FrameVideoBlockMap.Expand"/> and <see cref="Texture2D.LoadRawTextureData(byte[])"/>.
+    /// </remarks>
+    sealed class FrameVideoGpuScatter : IDisposable
+    {
+        /// <summary>The compute shader's name under a Resources folder.</summary>
+        const string ShaderName = "FrameVideoScatter";
+
+        const int ThreadGroupSize = 8;
+        const int Bc1BlockSize = 8;
+        const int Bc7BlockSize = 16;
+
+        /// <summary>The graphics APIs where a copy from an uncompressed texture into a BC texture of the same block size is known to work.</summary>
+        static readonly GraphicsDeviceType[] ProvenDevices =
+        {
+            GraphicsDeviceType.Direct3D11,
+            GraphicsDeviceType.Direct3D12,
+            GraphicsDeviceType.Vulkan,
+        };
+
+        static readonly int RunsId = Shader.PropertyToID("_Runs");
+        static readonly int BlocksId = Shader.PropertyToID("_Blocks");
+        static readonly int RunCountId = Shader.PropertyToID("_RunCount");
+        static readonly int BlocksWideId = Shader.PropertyToID("_BlocksWide");
+        static readonly int BlocksHighId = Shader.PropertyToID("_BlocksHigh");
+        static readonly int EmptyBlockId = Shader.PropertyToID("_EmptyBlock");
+        static readonly int TargetBc1Id = Shader.PropertyToID("_TargetBc1");
+        static readonly int TargetBc7Id = Shader.PropertyToID("_TargetBc7");
+        static readonly int ReadBackId = Shader.PropertyToID("_ReadBack");
+
+        /// <summary>The self-test's result per block size, once it has run.</summary>
+        static readonly Dictionary<int, bool> SelfTestPassed = new Dictionary<int, bool>();
+
+        static ComputeShader ScatterShader;
+        static bool HasLoadedShader;
+        static int Bc1Kernel = -1;
+        static int Bc7Kernel = -1;
+        static int ReadBc1Kernel = -1;
+        static int ReadBc7Kernel = -1;
+
+        /// <summary>False keeps every surface on the CPU path, for tests and for comparing the two paths.</summary>
+        internal static bool isEnabled = true;
+
+        readonly int[] emptyBlockWords = new int[4];
+        ComputeBuffer runBuffer;
+        ComputeBuffer blockBuffer;
+
+        /// <summary>
+        /// True when frames of <paramref name="textureFormat"/> can take the GPU path on this device: compute shaders, a writable target format,
+        /// a proven graphics API, the compute shader, and a passed self-test. Runs the self-test the first time it is asked about a format.
+        /// Call it from the main thread.
+        /// </summary>
+        public static bool IsSupported(TextureFormat textureFormat)
+        {
+            int blockSize = FrameVideoStreamFormat.BlockSizeOf((int)textureFormat);
+            bool isKnownFormat = blockSize == Bc1BlockSize || blockSize == Bc7BlockSize;
+            if (!isEnabled || !isKnownFormat)
+                return false;
+
+            if (SelfTestPassed.TryGetValue(blockSize, out bool passed))
+                return passed;
+
+            bool canTry = SystemInfo.supportsComputeShaders
+                && Array.IndexOf(ProvenDevices, SystemInfo.graphicsDeviceType) >= 0
+                && SystemInfo.IsFormatSupported(TargetFormat(blockSize), FormatUsage.LoadStore)
+                && SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(textureFormat, false), FormatUsage.Sample)
+                && LoadShader()
+                && ScatterShader.IsSupported(KernelFor(blockSize));
+
+            passed = canTry && RunSelfTest(textureFormat, blockSize);
+            SelfTestPassed[blockSize] = passed;
+            return passed;
+        }
+
+        /// <summary>Forgets the self-tests' results, so the next <see cref="IsSupported"/> runs them again. For tests.</summary>
+        internal static void ForgetSelfTests()
+        {
+            SelfTestPassed.Clear();
+        }
+
+        /// <summary>
+        /// Shows <paramref name="frame"/> in <paramref name="texture"/>: uploads its runs and stored blocks, places them, and copies the result into the texture.
+        /// The texture must have the stream's size and format, and must not be readable, since a readable texture keeps a CPU copy that this doesn't update.
+        /// </summary>
+        public void Upload(FrameVideoStoredFrame frame, FrameVideoStreamHeader header, Texture2D texture)
+        {
+            int blockSize = header.blockSize;
+            int blocksWide = header.width / FrameVideoBlockMap.BlockPixels;
+            int blocksHigh = header.height / FrameVideoBlockMap.BlockPixels;
+
+            // Both buffers need at least one element, even for a frame with no stored block.
+            EnsureCapacity(ref runBuffer, Math.Max(1, frame.runCount * FrameVideoBlockMap.IntsPerRun), sizeof(int), ComputeBufferType.Structured);
+            EnsureCapacity(ref blockBuffer, Math.Max(1, frame.storedLength / sizeof(int)), sizeof(int), ComputeBufferType.Raw);
+
+            // A frame with no stored block has no runs, and may have no run array at all, which SetData rejects even for 0 elements.
+            if (frame.runCount > 0)
+                runBuffer.SetData(frame.runs, 0, 0, frame.runCount * FrameVideoBlockMap.IntsPerRun);
+
+            // Indices count bytes here, the managed array's elements. The stored blocks start right after the block map, at any byte.
+            if (frame.storedLength > 0)
+                blockBuffer.SetData(frame.data, frame.storedStart, 0, frame.storedLength);
+
+            for (int i = 0; i < emptyBlockWords.Length; i++)
+            {
+                bool isInBlock = i * sizeof(int) < blockSize;
+                emptyBlockWords[i] = isInBlock ? BitConverter.ToInt32(header.emptyBlock, i * sizeof(int)) : 0;
+            }
+
+            int kernel = KernelFor(blockSize);
+            RenderTextureDescriptor descriptor = new RenderTextureDescriptor(blocksWide, blocksHigh, TargetFormat(blockSize), 0)
+            {
+                enableRandomWrite = true,
+                msaaSamples = 1,
+            };
+
+            RenderTexture target = RenderTexture.GetTemporary(descriptor);
+            if (!target.IsCreated())
+                target.Create();
+
+            ScatterShader.SetBuffer(kernel, RunsId, runBuffer);
+            ScatterShader.SetBuffer(kernel, BlocksId, blockBuffer);
+            ScatterShader.SetInt(RunCountId, frame.runCount);
+            ScatterShader.SetInt(BlocksWideId, blocksWide);
+            ScatterShader.SetInt(BlocksHighId, blocksHigh);
+            ScatterShader.SetInts(EmptyBlockId, emptyBlockWords);
+            ScatterShader.SetTexture(kernel, blockSize == Bc1BlockSize ? TargetBc1Id : TargetBc7Id, target);
+            ScatterShader.Dispatch(kernel, (blocksWide + ThreadGroupSize - 1) / ThreadGroupSize, (blocksHigh + ThreadGroupSize - 1) / ThreadGroupSize, 1);
+
+            // The element overload copies the whole mip. The overload with only source and destination checks that their sizes match,
+            // and the target is 4 times smaller on each side than the texture.
+            Graphics.CopyTexture(target, 0, 0, texture, 0, 0);
+
+            // The commands above run in order, so the pool can hand the target to the next surface at once.
+            RenderTexture.ReleaseTemporary(target);
+        }
+
+        /// <summary>Releases the buffers.</summary>
+        public void Dispose()
+        {
+            runBuffer?.Release();
+            runBuffer = null;
+            blockBuffer?.Release();
+            blockBuffer = null;
+        }
+
+        static GraphicsFormat TargetFormat(int blockSize)
+        {
+            return blockSize == Bc1BlockSize ? GraphicsFormat.R32G32_UInt : GraphicsFormat.R32G32B32A32_UInt;
+        }
+
+        static int KernelFor(int blockSize)
+        {
+            return blockSize == Bc1BlockSize ? Bc1Kernel : Bc7Kernel;
+        }
+
+        static bool LoadShader()
+        {
+            if (!HasLoadedShader)
+            {
+                HasLoadedShader = true;
+                ScatterShader = Resources.Load<ComputeShader>(ShaderName);
+
+                if (ScatterShader != null)
+                {
+                    Bc1Kernel = ScatterShader.FindKernel("ScatterBc1");
+                    Bc7Kernel = ScatterShader.FindKernel("ScatterBc7");
+                    ReadBc1Kernel = ScatterShader.FindKernel("ReadBc1");
+                    ReadBc7Kernel = ScatterShader.FindKernel("ReadBc7");
+                }
+            }
+
+            return ScatterShader != null;
+        }
+
+        static void EnsureCapacity(ref ComputeBuffer buffer, int count, int stride, ComputeBufferType type)
+        {
+            if (buffer != null && buffer.count >= count)
+                return;
+
+            int grown = buffer == null ? count : Math.Max(count, buffer.count * 2);
+            buffer?.Release();
+            buffer = new ComputeBuffer(grown, stride, type);
+        }
+
+        /// <summary>
+        /// Reads a BC texture's blocks back from the GPU, in block order, as <see cref="Texture2D.LoadRawTextureData(byte[])"/> takes them.
+        /// Copies the texture into a block target and reads that out with a compute kernel, since AsyncGPUReadback can't read integer formats on every API.
+        /// Waits for the GPU, so it is for tests and checks only. Call it only where <see cref="IsSupported"/> is true for the texture's format.
+        /// </summary>
+        internal static byte[] ReadBlocks(Texture2D texture)
+        {
+            int blockSize = FrameVideoStreamFormat.BlockSizeOf((int)texture.format);
+            int blocksWide = texture.width / FrameVideoBlockMap.BlockPixels;
+            int blocksHigh = texture.height / FrameVideoBlockMap.BlockPixels;
+            int byteCount = blocksWide * blocksHigh * blockSize;
+
+            RenderTexture blocks = new RenderTexture(new RenderTextureDescriptor(blocksWide, blocksHigh, TargetFormat(blockSize), 0) { enableRandomWrite = true });
+            ComputeBuffer readBack = new ComputeBuffer(byteCount / sizeof(int), sizeof(int), ComputeBufferType.Raw);
+
+            try
+            {
+                blocks.hideFlags = HideFlags.HideAndDontSave;
+                blocks.Create();
+                Graphics.CopyTexture(texture, 0, 0, blocks, 0, 0);
+
+                int kernel = blockSize == Bc1BlockSize ? ReadBc1Kernel : ReadBc7Kernel;
+                ScatterShader.SetInt(BlocksWideId, blocksWide);
+                ScatterShader.SetInt(BlocksHighId, blocksHigh);
+                ScatterShader.SetTexture(kernel, blockSize == Bc1BlockSize ? TargetBc1Id : TargetBc7Id, blocks);
+                ScatterShader.SetBuffer(kernel, ReadBackId, readBack);
+                ScatterShader.Dispatch(kernel, (blocksWide + ThreadGroupSize - 1) / ThreadGroupSize, (blocksHigh + ThreadGroupSize - 1) / ThreadGroupSize, 1);
+
+                int[] words = new int[byteCount / sizeof(int)];
+                readBack.GetData(words);
+
+                byte[] bytes = new byte[byteCount];
+                Buffer.BlockCopy(words, 0, bytes, 0, byteCount);
+                return bytes;
+            }
+            finally
+            {
+                readBack.Release();
+                DestroyObject(blocks);
+            }
+        }
+
+        /// <summary>
+        /// Places a 2x2-block frame whose left two blocks are stored and right two are empty, copies it into a BC texture,
+        /// and checks the colors the GPU decodes from it. Catches an API that drops or garbles the copy into a BC texture.
+        /// </summary>
+        /// <remarks>
+        /// It checks decoded colors, which is what a surface shows, rather than bytes, which would need the copy back out of the BC texture too.
+        /// The stored blocks decode to one solid color, BC1 red or BC7 opaque white, and the empty blocks to black.
+        /// The stored column is the same top and bottom, so a blit that flips the rows can't fail it. The byte-exact block order is for the tests.
+        /// </remarks>
+        static bool RunSelfTest(TextureFormat textureFormat, int blockSize)
+        {
+            const int BlocksWide = 2;
+            int pixels = BlocksWide * FrameVideoBlockMap.BlockPixels;
+            bool isBc7 = blockSize == Bc7BlockSize;
+
+            FrameVideoStreamHeader header = new FrameVideoStreamHeader
+            {
+                width = pixels,
+                height = pixels,
+                textureFormat = (int)textureFormat,
+                blockSize = blockSize,
+                emptyBlock = FrameVideoBlockMap.EmptyBlock(isBc7),
+            };
+
+            // A 3-byte block map in front puts the stored blocks at an odd offset, as a real frame's map does.
+            const int StoredStart = 3;
+            byte[] solidBlock = SolidBlock(isBc7);
+            byte[] data = new byte[StoredStart + 2 * blockSize];
+            Buffer.BlockCopy(solidBlock, 0, data, StoredStart, blockSize);
+            Buffer.BlockCopy(solidBlock, 0, data, StoredStart + blockSize, blockSize);
+
+            // Blocks 0 and 2: the left column of the 2x2 grid.
+            FrameVideoStoredFrame frame = new FrameVideoStoredFrame
+            {
+                data = data,
+                storedStart = StoredStart,
+                storedLength = 2 * blockSize,
+                runs = new[] { 0, 1, 0, 2, 1, 1 },
+                runCount = 2,
+            };
+
+            Color32 stored = isBc7 ? new Color32(255, 255, 255, 255) : new Color32(255, 0, 0, 255);
+            Color32 empty = isBc7 ? new Color32(0, 0, 0, 0) : new Color32(0, 0, 0, 255);
+
+            Texture2D texture = null;
+            Texture2D decoded = null;
+            RenderTexture target = null;
+            RenderTexture previous = RenderTexture.active;
+            FrameVideoGpuScatter scatter = new FrameVideoGpuScatter();
+
+            try
+            {
+                texture = new Texture2D(pixels, pixels, textureFormat, false, true);
+                texture.hideFlags = HideFlags.HideAndDontSave;
+                texture.Apply(false, true);
+
+                scatter.Upload(frame, header, texture);
+
+                target = RenderTexture.GetTemporary(pixels, pixels, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                Graphics.Blit(texture, target);
+                RenderTexture.active = target;
+
+                decoded = new Texture2D(pixels, pixels, TextureFormat.RGBA32, false, true);
+                decoded.hideFlags = HideFlags.HideAndDontSave;
+                decoded.ReadPixels(new Rect(0, 0, pixels, pixels), 0, 0);
+
+                bool matches = true;
+                for (int y = 0; y < pixels; y++)
+                {
+                    for (int x = 0; x < pixels; x++)
+                    {
+                        Color32 expected = x < FrameVideoBlockMap.BlockPixels ? stored : empty;
+                        matches &= IsClose(decoded.GetPixel(x, y), expected);
+                    }
+                }
+
+                if (!matches)
+                    Debug.LogWarning($"Frame videos show {textureFormat} frames through the CPU, because placing blocks on the GPU failed its self-test on {SystemInfo.graphicsDeviceType}.");
+
+                return matches;
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning($"Frame videos show {textureFormat} frames through the CPU, because placing blocks on the GPU failed its self-test on {SystemInfo.graphicsDeviceType}: {exception.Message}");
+                return false;
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+
+                if (target != null)
+                    RenderTexture.ReleaseTemporary(target);
+
+                scatter.Dispose();
+                DestroyObject(texture);
+                DestroyObject(decoded);
+            }
+        }
+
+        /// <summary>Returns a block that decodes to one solid color in every pixel: BC1 pure red, or BC7 opaque white.</summary>
+        static byte[] SolidBlock(bool isBc7)
+        {
+            if (!isBc7)
+            {
+                // Both endpoints 0xF800, red in RGB565, and every index 0.
+                return new byte[] { 0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0 };
+            }
+
+            // Mode 6: the mode bit, then every 7-bit endpoint channel and both p-bits at 1, so both endpoints are (255, 255, 255, 255), and every index 0.
+            byte[] block = new byte[Bc7BlockSize];
+            block[0] = 0xC0;
+            for (int i = 1; i < 8; i++)
+            {
+                block[i] = 0xFF;
+            }
+
+            block[8] = 0x01;
+            return block;
+        }
+
+        static bool IsClose(Color32 actual, Color32 expected)
+        {
+            const int Tolerance = 8;
+
+            return Math.Abs(actual.r - expected.r) <= Tolerance
+                && Math.Abs(actual.g - expected.g) <= Tolerance
+                && Math.Abs(actual.b - expected.b) <= Tolerance
+                && Math.Abs(actual.a - expected.a) <= Tolerance;
+        }
+
+        static void DestroyObject(UnityEngine.Object target)
+        {
+            if (target == null)
+                return;
+
+            if (Application.isPlaying)
+                UnityEngine.Object.Destroy(target);
+            else
+                UnityEngine.Object.DestroyImmediate(target);
+        }
+    }
+}
