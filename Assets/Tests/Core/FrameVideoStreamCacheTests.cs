@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
@@ -335,6 +337,88 @@ namespace Brian.FrameVideo.Tests
             second.Dispose();
             Assert.AreEqual(0, HeldBytesSinceStart());
             Assert.Throws<ObjectDisposedException>(() => first.ReadByte());
+        }
+
+        [Test]
+        public void Release_ByTheLastReader_FreesTheBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            Release(first);
+            Assert.IsTrue(first.isLoaded);
+
+            Release(first);
+            Assert.IsFalse(first.isLoaded);
+            Assert.IsNull(first.OpenStream());
+        }
+
+        [Test]
+        public void Read_OfABytesStreamAfterTheFree_ThrowsInsteadOfReadingFreedMemory()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            using (Stream bytes = first.OpenStream())
+            {
+                Assert.AreEqual(BytesOf(FirstFileSize, 1)[0], bytes.ReadByte());
+
+                Release(first);
+                Release(first);
+
+                Assert.Throws<ObjectDisposedException>(() => bytes.ReadByte());
+            }
+        }
+
+        [Test]
+        public void Free_Twice_DoesNothingTheSecondTime()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream first = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+
+            Release(first);
+            Release(first);
+
+            Assert.DoesNotThrow(() => first.Free());
+            Assert.IsFalse(first.isLoaded);
+        }
+
+        [Test]
+        public void Finalize_OfStreamsNobodyDisposed_GivesTheirCountsBackAndFreesTheBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream shared = null;
+
+            // Opened on another thread, so no stale pointer on this thread's stack keeps the streams alive.
+            Thread opener = new Thread(() => shared = OpenAndForget(path));
+            opener.Start();
+            opener.Join();
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(shared.isLoaded);
+
+            for (int i = 0; i < 3 && shared.isLoaded; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            Assert.IsFalse(shared.isLoaded);
+            Assert.AreEqual(0, shared.readerCount);
+            Assert.AreEqual(0, HeldBytesSinceStart());
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static FrameVideoSharedStream OpenAndForget(string path)
+        {
+            FrameVideoStreamCache.SharedStream first = (FrameVideoStreamCache.SharedStream)FrameVideoStreamCache.Open(path);
+            FrameVideoStreamCache.Open(path);
+            return first.sharedStream;
         }
 
         [Test]
