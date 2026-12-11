@@ -16,6 +16,7 @@ namespace Brian.FrameVideo.Tests
 
         readonly List<FrameVideoSharedStream> held = new List<FrameVideoSharedStream>();
         readonly List<Stream> opened = new List<Stream>();
+        readonly List<string> warnings = new List<string>();
         string folder;
         int loadCountAtStart;
         int loadedCountAtStart;
@@ -29,11 +30,14 @@ namespace Brian.FrameVideo.Tests
             loadCountAtStart = FrameVideoStreamCache.loadCount;
             loadedCountAtStart = FrameVideoStreamCache.loadedCount;
             heldBytesAtStart = FrameVideoStreamCache.heldBytes;
+            FrameVideoStreamCache.warning += warnings.Add;
         }
 
         [TearDown]
         public void TearDown()
         {
+            FrameVideoStreamCache.warning -= warnings.Add;
+            warnings.Clear();
             foreach (Stream stream in opened)
                 stream.Dispose();
 
@@ -421,6 +425,157 @@ namespace Brian.FrameVideo.Tests
             return first.sharedStream;
         }
 
+        // Load types. The sizes stand for megabytes at 1 KB each: the cache works in bytes, and a 20 KB file loads quickly.
+        const int Kilobyte = 1024;
+
+        [Test]
+        public void Acquire_FourClipsPastTheBudget_AutoStopsAndLoadIntoMemoryLoadsWithOneWarning()
+        {
+            // The owner's worked example: four 20 MB clips, each played by two surfaces, a 32 MB file limit and a 64 MB budget.
+            Assume.That(heldBytesAtStart, Is.EqualTo(0));
+            FrameVideoStreamCache.maxStreamSize = 32 * Kilobyte;
+            FrameVideoStreamCache.maxHeldBytes = 64 * Kilobyte;
+            string[] names = { "A", "B", "C", "D" };
+            FrameVideoSharedStream[] clips = new FrameVideoSharedStream[names.Length];
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                string path = WriteFile(names[i] + ".fvstream", 20 * Kilobyte, i + 1);
+                clips[i] = Acquire(path, FrameVideoLoadType.Auto, names[i]);
+                Acquire(path, FrameVideoLoadType.Auto, names[i]);
+            }
+
+            for (int i = 0; i < 3; i++)
+                Assert.IsTrue(clips[i].WaitForLoad(LoadTimeout), names[i]);
+
+            // 60 KB held. D would reach 80, past 64, so as Auto it keeps streaming.
+            Assert.AreEqual(60 * Kilobyte, HeldBytesSinceStart());
+            Assert.AreEqual(3, LoadsSinceStart());
+            Assert.IsFalse(clips[3].isLoaded);
+            Assert.IsEmpty(warnings);
+
+            // A surface marks D Load Into Memory.
+            Assert.AreSame(clips[3], Acquire(clips[3].path, FrameVideoLoadType.LoadIntoMemory, "D"));
+            Assert.IsTrue(clips[3].WaitForLoad(LoadTimeout));
+
+            Assert.IsTrue(clips[3].isLoaded);
+            Assert.AreEqual(80 * Kilobyte, HeldBytesSinceStart());
+            Assert.AreEqual(1, warnings.Count);
+            StringAssert.Contains("hold 80 KB, past the cache budget of 64 KB", warnings[0]);
+            StringAssert.Contains("Loaded: A (20 KB), B (20 KB), C (20 KB), D (20 KB).", warnings[0]);
+        }
+
+        [Test]
+        public void Open_StreamingBeforeAnyLoad_ReadsTheFileAndHoldsNothing()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+
+            Stream first = Open(path, FrameVideoLoadType.Streaming);
+            Stream second = Open(path, FrameVideoLoadType.Streaming);
+
+            Assert.IsInstanceOf<FileStream>(first);
+            Assert.IsInstanceOf<FileStream>(second);
+            Assert.AreEqual(0, LoadsSinceStart());
+            Assert.AreEqual(0, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Open_StreamingAfterAnotherReaderLoaded_ReadsTheSharedBytes()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoSharedStream shared = Acquire(path);
+            Acquire(path);
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+
+            FrameVideoStreamCache.SharedStream streaming = Open(path, FrameVideoLoadType.Streaming) as FrameVideoStreamCache.SharedStream;
+
+            Assert.IsNotNull(streaming);
+            Assert.AreSame(shared, streaming.sharedStream);
+            Assert.IsTrue(streaming.isReadingSharedBytes);
+            CollectionAssert.AreEqual(BytesOf(FirstFileSize, 1), ReadBytes(streaming, FirstFileSize));
+            Assert.AreEqual(1, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Acquire_LoadIntoMemoryOnOneReader_Loads()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+
+            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.LoadIntoMemory);
+
+            Assert.AreEqual(2, FrameVideoStreamCache.minReadersToLoad);
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(shared.isLoaded);
+            Assert.AreEqual(1, LoadsSinceStart());
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+        }
+
+        [Test]
+        public void Acquire_LoadIntoMemoryOverTheFileLimit_LoadsAndAutoReadersJoinIt()
+        {
+            string path = WriteFile("first.fvstream", FirstFileSize, 1);
+            FrameVideoStreamCache.maxStreamSize = FirstFileSize - 1;
+            Assert.IsNull(Acquire(path));
+
+            FrameVideoSharedStream shared = Acquire(path, FrameVideoLoadType.LoadIntoMemory);
+            Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+
+            Assert.IsTrue(shared.isLoaded);
+            Assert.AreSame(shared, Acquire(path));
+            Assert.AreEqual(1, LoadsSinceStart());
+        }
+
+        [Test]
+        public void Acquire_LoadIntoMemoryPastTheBudget_WarnsOnceUntilTheCacheIsBackWithinIt()
+        {
+            Assume.That(heldBytesAtStart, Is.EqualTo(0));
+            FrameVideoStreamCache.maxHeldBytes = 200;
+            string firstPath = WriteFile("first.fvstream", FirstFileSize, 1);
+            string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
+            string thirdPath = WriteFile("third.fvstream", SecondFileSize, 3);
+
+            // 155 fits 200. 257 passes it and warns. 359 is still past it and doesn't warn again.
+            FrameVideoSharedStream first = Acquire(firstPath, FrameVideoLoadType.LoadIntoMemory);
+            Assert.IsEmpty(warnings);
+            FrameVideoSharedStream second = Acquire(secondPath, FrameVideoLoadType.LoadIntoMemory);
+            Assert.AreEqual(1, warnings.Count);
+            FrameVideoSharedStream third = Acquire(thirdPath, FrameVideoLoadType.LoadIntoMemory);
+            Assert.AreEqual(1, warnings.Count);
+            Assert.AreEqual(FirstFileSize + 2 * SecondFileSize, HeldBytesSinceStart());
+
+            foreach (FrameVideoSharedStream shared in new[] { first, second, third })
+            {
+                Assert.IsTrue(shared.WaitForLoad(LoadTimeout));
+                Release(shared);
+            }
+
+            Assert.AreEqual(0, HeldBytesSinceStart());
+
+            // Back within the budget, so passing it again warns again.
+            FrameVideoSharedStream firstAgain = Acquire(firstPath, FrameVideoLoadType.LoadIntoMemory);
+            FrameVideoSharedStream secondAgain = Acquire(secondPath, FrameVideoLoadType.LoadIntoMemory);
+            Assert.AreEqual(2, warnings.Count);
+            Assert.IsTrue(firstAgain.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(secondAgain.WaitForLoad(LoadTimeout));
+        }
+
+        [TestCase(102, "102 bytes")]
+        [TestCase(20 * 1024, "20 KB")]
+        [TestCase(1536, "1.5 KB")]
+        [TestCase(80L * 1024 * 1024, "80 MB")]
+        [TestCase(21348370, "20.4 MB")]
+        public void FormatSize_GivesBytesKilobytesOrMegabytes(long bytes, string expected)
+        {
+            Assert.AreEqual(expected, FrameVideoStreamCache.FormatSize(bytes));
+        }
+
+        Stream Open(string path, FrameVideoLoadType loadType)
+        {
+            Stream stream = FrameVideoStreamCache.Open(path, loadType);
+            opened.Add(stream);
+            return stream;
+        }
+
         [Test]
         public void Dispose_AfterAFailedHeaderRead_ReleasesTheBytes()
         {
@@ -646,9 +801,9 @@ namespace Brian.FrameVideo.Tests
             return slice;
         }
 
-        FrameVideoSharedStream Acquire(string path)
+        FrameVideoSharedStream Acquire(string path, FrameVideoLoadType loadType = FrameVideoLoadType.Auto, string name = null)
         {
-            FrameVideoSharedStream shared = FrameVideoStreamCache.Acquire(path);
+            FrameVideoSharedStream shared = FrameVideoStreamCache.Acquire(path, loadType, name);
             if (shared != null)
                 held.Add(shared);
 

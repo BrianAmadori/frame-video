@@ -29,29 +29,44 @@ namespace Brian.FrameVideo
         static long maxHeldBytesValue = DefaultMaxHeldBytes;
         static int minReadersToLoadValue = DefaultMinReadersToLoad;
         static int loadCountValue;
+        static int loadedCountValue;
+        static long heldBytesValue;
+
+        /// <summary>True once a warning reported the cache past its budget. It re-arms once the cache is back within the budget.</summary>
+        static bool isOverBudgetWarned;
 
         static FrameVideoStreamCache()
         {
             AppDomain.CurrentDomain.DomainUnload += FreeAll;
         }
-        static int loadedCountValue;
-        static long heldBytesValue;
 
-        /// <summary>The largest stream file, in bytes, that the cache shares. 0 turns the cache off.</summary>
+        /// <summary>
+        /// Receives the cache's warnings, as when a video set to <see cref="FrameVideoLoadType.LoadIntoMemory"/> takes it past
+        /// <see cref="maxHeldBytes"/>. The runtime logs them to the console. Called on the thread that opened the stream.
+        /// </summary>
+        public static event Action<string> warning;
+
+        /// <summary>
+        /// The largest stream file, in bytes, that a video set to <see cref="FrameVideoLoadType.Auto"/> shares. A larger one streams.
+        /// 0 keeps every Auto video streaming. Project Settings > Frame Video sets it.
+        /// </summary>
         public static long maxStreamSize
         {
             get { lock (Gate) return maxStreamSizeValue; }
             set { lock (Gate) maxStreamSizeValue = Math.Max(0, value); }
         }
 
-        /// <summary>The most bytes the cache loads across all files. A load that would pass it waits for a later Acquire.</summary>
+        /// <summary>
+        /// The most bytes the cache loads across all files. An Auto load that would pass it waits for a later Acquire.
+        /// A <see cref="FrameVideoLoadType.LoadIntoMemory"/> load passes it, with a <see cref="warning"/>. Project Settings > Frame Video sets it.
+        /// </summary>
         public static long maxHeldBytes
         {
             get { lock (Gate) return maxHeldBytesValue; }
             set { lock (Gate) maxHeldBytesValue = Math.Max(0, value); }
         }
 
-        /// <summary>How many readers must acquire a file before it loads. 1 loads on the first reader.</summary>
+        /// <summary>How many readers must acquire an Auto file before it loads. 1 loads on the first reader.</summary>
         public static int minReadersToLoad
         {
             get { lock (Gate) return minReadersToLoadValue; }
@@ -77,13 +92,16 @@ namespace Brian.FrameVideo
         public static long heldBytes { get { lock (Gate) return heldBytesValue; } }
 
         /// <summary>
-        /// Opens the stream at <paramref name="path"/> for reading. Once a second reader opens the same small stream, both read it from memory.
-        /// A stream larger than <see cref="maxStreamSize"/> opens as a plain file. Throws the IO exceptions a file open throws.
-        /// Dispose the result when done, from one thread at a time, like any <see cref="Stream"/>.
+        /// Opens the stream at <paramref name="path"/> for reading, loaded into memory or not by <paramref name="loadType"/>.
+        /// Every reader of a file whose load has started reads the shared bytes, whatever its own load type.
+        /// Throws the IO exceptions a file open throws. Dispose the result when done, from one thread at a time, like any <see cref="Stream"/>.
         /// </summary>
-        public static Stream Open(string path)
+        /// <param name="path">The stream file.</param>
+        /// <param name="loadType">Whether this reader's video streams, loads into memory, or leaves it to the cache's rule.</param>
+        /// <param name="name">The video's name, which a warning shows. Null shows the file name.</param>
+        public static Stream Open(string path, FrameVideoLoadType loadType = FrameVideoLoadType.Auto, string name = null)
         {
-            FrameVideoSharedStream shared = Acquire(path);
+            FrameVideoSharedStream shared = Acquire(path, loadType, name);
             if (shared == null)
                 return OpenFile(path);
 
@@ -109,56 +127,114 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the shared handle for the stream file at <paramref name="path"/>, or null when the file is larger than
-        /// <see cref="maxStreamSize"/>. Starts the file's load once it has <see cref="minReadersToLoad"/> readers and fits
-        /// <see cref="maxHeldBytes"/>. Never reads the file's contents on the calling thread.
-        /// Throws the IO exceptions a file open throws. Call <see cref="Release"/> once per non-null result.
+        /// Returns the shared handle for the stream file at <paramref name="path"/>, or null when this reader streams the file on its own.
+        /// Never reads the file's contents on the calling thread. Throws the IO exceptions a file open throws.
+        /// Call <see cref="Release"/> once per non-null result.
+        /// <list type="bullet">
+        /// <item>Any load type joins a file whose load has started.</item>
+        /// <item><see cref="FrameVideoLoadType.Auto"/> returns null for a file over <see cref="maxStreamSize"/>. It starts the load once the file has
+        /// <see cref="minReadersToLoad"/> readers and fits <see cref="maxHeldBytes"/>.</item>
+        /// <item><see cref="FrameVideoLoadType.Streaming"/> returns null unless the load has started.</item>
+        /// <item><see cref="FrameVideoLoadType.LoadIntoMemory"/> starts the load at once, past both limits, and warns when it takes the cache past the budget.</item>
+        /// </list>
         /// </summary>
-        internal static FrameVideoSharedStream Acquire(string path)
+        internal static FrameVideoSharedStream Acquire(string path, FrameVideoLoadType loadType = FrameVideoLoadType.Auto, string name = null)
         {
             FileInfo info = new FileInfo(path);
             long length = info.Length;                  // throws FileNotFoundException for a missing file
             DateTime writeTime = info.LastWriteTimeUtc;
             FrameVideoSharedStream toLoad = null;
             FrameVideoSharedStream shared;
+            string overBudgetWarning = null;
 
             lock (Gate)
             {
-                if (length > maxStreamSizeValue)
-                    return null;
-
                 bool isKnown = Entries.TryGetValue(path, out shared) && shared.length == length && shared.writeTime == writeTime;
+
+                // Memory is cheaper than the disk once it's paid for, so any reader shares a load that has started.
+                bool joinsLoad = isKnown && shared.isLoadStarted;
+                if (!joinsLoad)
+                {
+                    bool isStreamed = loadType == FrameVideoLoadType.Streaming
+                        || (loadType == FrameVideoLoadType.Auto && length > maxStreamSizeValue);
+
+                    if (isStreamed)
+                        return null;
+                }
+
                 if (!isKnown)
                 {
                     // A handle for an older write of the file leaves the table. Its readers keep what they hold.
                     if (shared != null)
                         Drop(shared);
 
-                    shared = new FrameVideoSharedStream(path, length, writeTime) { isInTable = true };
+                    shared = new FrameVideoSharedStream(path, length, writeTime, name ?? Path.GetFileName(path)) { isInTable = true };
                     Entries[path] = shared;
                     Live.Add(shared);
                 }
 
                 shared.readerCount++;
 
-                bool startsLoad = !shared.isLoadStarted
-                    && shared.readerCount >= minReadersToLoadValue
-                    && heldBytesValue + length <= maxHeldBytesValue;
+                bool isWanted = loadType == FrameVideoLoadType.LoadIntoMemory
+                    || (shared.readerCount >= minReadersToLoadValue && heldBytesValue + length <= maxHeldBytesValue);
 
-                if (startsLoad)
+                if (!shared.isLoadStarted && isWanted)
                 {
                     shared.isLoadStarted = true;
                     shared.isCounted = true;
                     heldBytesValue += length;
-                    loadCountValue++;
+                    shared.loadOrder = ++loadCountValue;
                     toLoad = shared;
+
+                    if (heldBytesValue > maxHeldBytesValue && !isOverBudgetWarned)
+                    {
+                        isOverBudgetWarned = true;
+                        overBudgetWarning = OverBudgetWarning();
+                    }
                 }
             }
 
             if (toLoad != null)
                 ThreadPool.QueueUserWorkItem(_ => toLoad.Load());
 
+            if (overBudgetWarning != null)
+                warning?.Invoke(overBudgetWarning);
+
             return shared;
+        }
+
+        // Call while holding Gate.
+        static string OverBudgetWarning()
+        {
+            List<FrameVideoSharedStream> loaded = new List<FrameVideoSharedStream>();
+            foreach (FrameVideoSharedStream shared in Entries.Values)
+            {
+                if (shared.isCounted)
+                    loaded.Add(shared);
+            }
+
+            loaded.Sort((a, b) => a.loadOrder.CompareTo(b.loadOrder));
+            List<string> parts = new List<string>(loaded.Count);
+            foreach (FrameVideoSharedStream shared in loaded)
+                parts.Add($"{shared.name} ({FormatSize(shared.length)})");
+
+            return $"Frame videos loaded into memory hold {FormatSize(heldBytesValue)}, past the cache budget of {FormatSize(maxHeldBytesValue)} "
+                + $"in Project Settings > Frame Video, because a video or surface is set to Load Into Memory. Loaded: {string.Join(", ", parts)}.";
+        }
+
+        /// <summary>A size for a message: whole bytes, KB or MB, with 1024 bytes to the KB.</summary>
+        internal static string FormatSize(long bytes)
+        {
+            const long Kilobyte = 1024;
+            const long Megabyte = 1024 * Kilobyte;
+
+            if (bytes >= Megabyte)
+                return (bytes % Megabyte == 0 ? (bytes / Megabyte).ToString() : (bytes / (double)Megabyte).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)) + " MB";
+
+            if (bytes >= Kilobyte)
+                return (bytes % Kilobyte == 0 ? (bytes / Kilobyte).ToString() : (bytes / (double)Kilobyte).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)) + " KB";
+
+            return bytes + " bytes";
         }
 
         /// <summary>
@@ -214,6 +290,9 @@ namespace Brian.FrameVideo
             {
                 heldBytesValue -= shared.length;
                 shared.isCounted = false;
+
+                if (heldBytesValue <= maxHeldBytesValue)
+                    isOverBudgetWarned = false;
             }
         }
 

@@ -21,7 +21,7 @@ namespace Brian.FrameVideo
         /// <summary>The label of <see cref="FrameVideoImporter.frameRate"/>, which names the source's own rate beside it.</summary>
         static readonly GUIContent FrameRateLabel = new GUIContent();
 
-        static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
+        static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap), nameof(FrameVideoImporter.loadType) };
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
 

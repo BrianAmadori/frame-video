@@ -89,6 +89,36 @@ namespace Brian.FrameVideo
         int missCountValue;
         string lastErrorValue;
 
+        static FrameVideoReader()
+        {
+            // The cache can't log from Core, which has no engine references.
+            FrameVideoStreamCache.warning += message => Debug.LogWarning(message);
+        }
+
+        /// <summary>
+        /// Loads the stream file into memory when this reader opens it, whatever the video's <see cref="FrameVideo.loadType"/>.
+        /// A surface sets it from its own Load Into Memory. It takes effect the next time the reader opens a file.
+        /// </summary>
+        public bool loadIntoMemory { get; set; }
+
+        /// <summary>The load type this reader opens its file with: Load Into Memory when <see cref="loadIntoMemory"/> is set, otherwise the video's.</summary>
+        FrameVideoLoadType LoadTypeOf(FrameVideo video)
+        {
+            return loadIntoMemory ? FrameVideoLoadType.LoadIntoMemory : video.loadType;
+        }
+
+        /// <summary>
+        /// Opens <paramref name="video"/>'s stream file now, without reading a frame, so a load into memory starts before the first <see cref="Take"/>.
+        /// Returns false when the file can't be opened. Call it on the thread that calls Take.
+        /// </summary>
+        public bool Prepare(FrameVideo video)
+        {
+            if (isDisposed)
+                throw new ObjectDisposedException(nameof(FrameVideoReader));
+
+            return Open(video);
+        }
+
         /// <summary>Starts a reader with no file open. The first <see cref="Take"/> opens the video's stream file.</summary>
         public FrameVideoReader()
         {
@@ -329,7 +359,7 @@ namespace Brian.FrameVideo
                 if (path == null)
                     throw new FileNotFoundException("The frame video has no stream file to read.");
 
-                opened = FrameVideoStreamCache.Open(path);
+                opened = FrameVideoStreamCache.Open(path, LoadTypeOf(video), video.name);
                 FrameVideoStreamHeader openedHeader = FrameVideoStreamFormat.ReadHeader(opened);
 
                 lock (fileGate)

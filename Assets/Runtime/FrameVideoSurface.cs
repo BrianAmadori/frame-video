@@ -31,6 +31,9 @@ namespace Brian.FrameVideo
         [Tooltip("The frame video this surface shows.")]
         public FrameVideo video;
 
+        [Tooltip(LoadIntoMemoryTooltip)]
+        public bool loadIntoMemory;
+
         [Tooltip("In play mode, call Play each time the object is enabled, so the video plays from its start. Turn it off to key Time instead, or to call Play from code.")]
         public bool playOnEnable = true;
 
@@ -46,6 +49,10 @@ namespace Brian.FrameVideo
         [Tooltip("On a renderer with several materials, the index of the one that shows the frames. The others keep their own textures.")]
         [Min(0)]
         public int materialIndex;
+
+        internal const string LoadIntoMemoryTooltip = "Loads the video into memory when this surface is enabled, before its first play, "
+            + "whatever the video's Load Type, so its first loop has no hitch. Every surface playing the video then reads that copy. "
+            + "It can only raise the video's setting: off, the video's Load Type decides.";
 
         FrameVideoReader reader;
 
@@ -414,6 +421,7 @@ namespace Brian.FrameVideo
             usesClock = false;
             RestartClock();
             isShowingExternalFrame = false;
+            PrepareLoadIntoMemory();
 
             if (isInPlayMode && playOnEnable)
             {
@@ -954,6 +962,7 @@ namespace Brian.FrameVideo
                 if (reader == null)
                     reader = new FrameVideoReader();
 
+                reader.loadIntoMemory = loadIntoMemory;
                 int missesBefore = reader.missCount;
                 byte[] pixels;
                 using (TakeMarker.Auto())
@@ -1282,6 +1291,22 @@ namespace Brian.FrameVideo
             shownStreamPath = null;
             shownFrame = -1;
             shownFrameSequence++;
+        }
+
+        /// <summary>
+        /// With <see cref="loadIntoMemory"/> set, opens the reader's stream file now, so its load into memory starts before the first play.
+        /// </summary>
+        void PrepareLoadIntoMemory()
+        {
+            bool isWanted = loadIntoMemory && video != null && video.isBaked && CanShow();
+            if (!isWanted)
+                return;
+
+            if (reader == null)
+                reader = new FrameVideoReader();
+
+            reader.loadIntoMemory = true;
+            reader.Prepare(video);
         }
 
         void Release()
