@@ -158,20 +158,22 @@ namespace Brian.FrameVideo
             return $"Stored-Frame Interval (stores {(decodeRate / interval).ToString("0.##", CultureInfo.InvariantCulture)} fps)";
         }
 
-        /// <summary>Draws the compression strength, disabled for a video baked or set to bake as BC7, which ignores it.</summary>
+        /// <summary>Draws the compression strength, disabled for a video baked or set to bake in a format the RDO pass doesn't rewrite, which ignores it.</summary>
         void DrawCompressionStrength()
         {
             SerializedProperty format = serializedObject.FindProperty(nameof(FrameVideoImporter.format));
-            bool isBc7 = false;
+            bool isIgnored = false;
             if (!format.hasMultipleDifferentValues)
             {
+                // An Auto video's format depends on its source, so it is known once the video is baked.
                 FrameVideoFormat chosen = (FrameVideoFormat)format.enumValueIndex;
-                FrameVideo video = assetTarget as FrameVideo;
-                bool isBakedAsBc7 = video != null && video.isBaked && video.textureFormat == TextureFormat.BC7;
-                isBc7 = chosen == FrameVideoFormat.BC7 || chosen == FrameVideoFormat.Auto && isBakedAsBc7;
+                if (chosen != FrameVideoFormat.Auto)
+                    isIgnored = !FrameVideoFormatChoice.Pick(chosen, false).supportsBc1Rdo;
+                else if (FrameVideoFormatChoice.TryBaked(assetTarget as FrameVideo, out FrameVideoBlockFormat baked))
+                    isIgnored = !baked.supportsBc1Rdo;
             }
 
-            using (new EditorGUI.DisabledScope(isBc7))
+            using (new EditorGUI.DisabledScope(isIgnored))
             {
                 SerializedProperty strength = serializedObject.FindProperty(nameof(FrameVideoImporter.compressionStrength));
                 CompressionStrengthLabel.tooltip = strength.tooltip;

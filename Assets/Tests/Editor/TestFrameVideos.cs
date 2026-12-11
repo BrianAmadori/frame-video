@@ -52,7 +52,7 @@ namespace Brian.FrameVideo.Tests
                 contentWidth = width,
                 contentHeight = height,
                 framesPerSecond = 10,
-                hasAlpha = hasAlpha,
+                format = hasAlpha ? FrameVideoBlockFormat.Bc7 : FrameVideoBlockFormat.Bc1,
                 blackThreshold = video.blackThreshold,
             };
 
