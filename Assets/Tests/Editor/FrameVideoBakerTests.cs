@@ -295,7 +295,7 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(new[] { true, false, false, true }, storedBlocks);
             CollectionAssert.AreEqual(Slice(wholeBlocks, 0, 8), Slice(baked, 0, 8), "block 0");
             CollectionAssert.AreEqual(Slice(wholeBlocks, 24, 8), Slice(baked, 24, 8), "block 3");
-            CollectionAssert.AreEqual(FrameVideoBlockMap.EmptyBlock(false), header.emptyBlock);
+            CollectionAssert.AreEqual(FrameVideoBlockFormat.Bc1.EmptyBlock(), header.emptyBlock);
         }
 
         [Test]

@@ -17,11 +17,11 @@ namespace Brian.FrameVideo
         readonly int blockSize;
         readonly Texture2D texture;
 
-        /// <summary>Starts a compressor to <paramref name="textureFormat"/>, whose blocks are <paramref name="blockSize"/> bytes long.</summary>
-        public FrameVideoChunkCompressor(TextureFormat textureFormat, int blockSize)
+        /// <summary>Starts a compressor to <paramref name="format"/>.</summary>
+        public FrameVideoChunkCompressor(FrameVideoBlockFormat format)
         {
-            this.textureFormat = textureFormat;
-            this.blockSize = blockSize;
+            textureFormat = (TextureFormat)format.textureFormat;
+            blockSize = format.blockBytes;
             texture = new Texture2D(4, 4, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
         }
 

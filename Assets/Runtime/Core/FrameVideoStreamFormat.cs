@@ -330,13 +330,7 @@ namespace Brian.FrameVideo
         /// <param name="textureFormat">The numeric value of Unity's <c>TextureFormat</c>.</param>
         public static int BlockSizeOf(int textureFormat)
         {
-            if (textureFormat == Bc1TextureFormat)
-                return 8;
-
-            if (textureFormat == Bc7TextureFormat)
-                return 16;
-
-            return 0;
+            return FrameVideoBlockFormat.TryOf(textureFormat, out FrameVideoBlockFormat format) ? format.blockBytes : 0;
         }
 
         /// <summary>
