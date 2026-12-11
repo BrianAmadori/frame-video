@@ -332,6 +332,20 @@ namespace Brian.FrameVideo.Tests
             StringAssert.IsMatch(@"^(Boludin|LZ4), \d+\.\d% \((Boludin|LZ4): \d+\.\d%\)$", video.losslessPassResult);
         }
 
+        [Test]
+        public void BakeSettings_CarryEveryImporterSetting()
+        {
+            // The importer's settings reach the frame video through BakeSettings, so each must come out as it went in.
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(video));
+            FrameVideoBakeSettings sample = FrameVideoBakeSettingsTests.SampleSettings();
+
+            FrameVideoBakeSettingsTests.SetFields(importer, sample);
+
+            FrameVideoBakeSettingsTests.AssertHasSettings(importer.bakeSettings, importer);
+            FrameVideoBakeSettingsTests.AssertHasSettings(sample, importer);
+        }
+
         FrameVideo ImportFrameVideo(string name, int width, int height)
         {
             string assetPath = WriteVideo(name, width, height, true);
