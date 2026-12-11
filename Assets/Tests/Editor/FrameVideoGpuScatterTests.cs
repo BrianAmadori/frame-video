@@ -151,14 +151,16 @@ namespace Brian.FrameVideo.Tests
                         textures.ShowStoredFrame(frame, stored);
 
                         Assert.IsFalse(textures.current.isReadable, "the GPU path keeps no CPU copy");
-                        CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame), FrameVideoGpuScatter.ReadBlocks(textures.current), $"frame {frame}");
 
                         bool isLast = frame == fileHeader.frameCount - 1;
                         if (isLast)
                         {
                             Assert.IsFalse(textures.IsWaitingForNext(0.5), "the last frame has no next frame to blend toward");
+                            CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame), FrameVideoGpuScatter.ReadBlocks(textures.current), $"frame {frame}");
                             continue;
                         }
+
+                        // The next frame uploads right after the current one, through the same buffers, with no readback between them.
 
                         for (int attempt = 0; attempt < 200 && !textures.canBlend; attempt++)
                         {
@@ -170,6 +172,7 @@ namespace Brian.FrameVideo.Tests
                         Assert.IsTrue(textures.canBlend, $"frame {frame} got its next frame and field");
                         Texture2D next = (Texture2D)textures.next;
                         Assert.IsFalse(next.isReadable, "the next frame keeps no CPU copy either");
+                        CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame), FrameVideoGpuScatter.ReadBlocks(textures.current), $"frame {frame}");
                         CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame + 1), FrameVideoGpuScatter.ReadBlocks(next), $"the frame after {frame}");
                     }
                 }
