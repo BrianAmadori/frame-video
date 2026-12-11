@@ -73,6 +73,9 @@ namespace Brian.FrameVideo
             this.takeBuffer = takeBuffer;
         }
 
+        /// <summary>The size of one block's pixels as <see cref="CopyBlockPixels"/> lays them out: 16 RGBA32 pixels, 4 rows of 4.</summary>
+        public const int BlockPixelBytes = BlockPixels * BlockPixels * 4;
+
         /// <summary>The number of blocks a full chunk holds.</summary>
         public int capacity => blocksWide * blocksHigh;
 
@@ -164,6 +167,41 @@ namespace Brian.FrameVideo
 
             onChunk(current);
             current = null;
+        }
+
+        /// <summary>
+        /// Copies the pixels of <paramref name="count"/> blocks of a chunk, from slot <paramref name="firstSlot"/>, into <paramref name="destination"/> at
+        /// <paramref name="offset"/>, <see cref="BlockPixelBytes"/> per block in slot order, as a lossy pass such as <see cref="FrameVideoBc1Rdo.Apply"/> reads them.
+        /// </summary>
+        public static unsafe void CopyBlockPixels(FrameVideoChunk chunk, int firstSlot, int count, byte[] destination, int offset)
+        {
+            int blocksWide = chunk.width / BlockPixels;
+            int rowBytes = chunk.width * 4;
+            int blockRowBytes = BlockPixels * 4;
+
+            if (offset + count * BlockPixelBytes > destination.Length)
+                throw new ArgumentException($"{count} blocks' pixels need {count * BlockPixelBytes} bytes from {offset}, but only {destination.Length - offset} are there.", nameof(destination));
+
+            int lastStart = ((firstSlot + count - 1) / blocksWide * BlockPixels + BlockPixels - 1) * rowBytes + ((firstSlot + count - 1) % blocksWide + 1) * blockRowBytes;
+            if (count > 0 && lastStart > chunk.pixels.Length)
+                throw new ArgumentException($"Slots {firstSlot} to {firstSlot + count - 1} reach past the chunk's pixels.", nameof(count));
+
+            // Each block row of 16 bytes moves as two 8-byte copies: a block call per row would cost more than the copy.
+            fixed (byte* source = chunk.pixels)
+            fixed (byte* target = destination)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    int slot = firstSlot + i;
+                    byte* from = source + (slot / blocksWide) * BlockPixels * rowBytes + (slot % blocksWide) * blockRowBytes;
+                    byte* to = target + offset + i * BlockPixelBytes;
+                    for (int row = 0; row < BlockPixels; row++)
+                    {
+                        *(ulong*)(to + row * blockRowBytes) = *(ulong*)(from + row * rowBytes);
+                        *(ulong*)(to + row * blockRowBytes + 8) = *(ulong*)(from + row * rowBytes + 8);
+                    }
+                }
+            }
         }
 
         void StartChunk()

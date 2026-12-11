@@ -37,7 +37,7 @@ namespace Brian.FrameVideo
         public const int BlockBytes = 8;
 
         /// <summary>The size of one block's pixels as <see cref="Apply"/> reads them: 16 RGBA32 pixels, 4 rows of 4.</summary>
-        public const int BlockPixelBytes = 64;
+        public const int BlockPixelBytes = FrameVideoBlockPacker.BlockPixelBytes;
 
         /// <summary>
         /// The scratch <see cref="Apply"/> needs: the decoded pixels of the blocks in the window and of the block being chosen,
@@ -203,42 +203,6 @@ namespace Brian.FrameVideo
             }
 
             return sum;
-        }
-
-        /// <summary>
-        /// Copies the pixels of <paramref name="count"/> blocks of a chunk, from slot <paramref name="firstSlot"/>, into <paramref name="destination"/> at
-        /// <paramref name="offset"/>, <see cref="BlockPixelBytes"/> per block in slot order, as <see cref="Apply"/> reads them.
-        /// </summary>
-        public static void CopyBlockPixels(FrameVideoChunk chunk, int firstSlot, int count, byte[] destination, int offset)
-        {
-            const int BlockPixels = FrameVideoBlockMap.BlockPixels;
-            int blocksWide = chunk.width / BlockPixels;
-            int rowBytes = chunk.width * 4;
-            int blockRowBytes = BlockPixels * 4;
-
-            if (offset + count * BlockPixelBytes > destination.Length)
-                throw new ArgumentException($"{count} blocks' pixels need {count * BlockPixelBytes} bytes from {offset}, but only {destination.Length - offset} are there.", nameof(destination));
-
-            int lastStart = ((firstSlot + count - 1) / blocksWide * BlockPixels + BlockPixels - 1) * rowBytes + ((firstSlot + count - 1) % blocksWide + 1) * blockRowBytes;
-            if (count > 0 && lastStart > chunk.pixels.Length)
-                throw new ArgumentException($"Slots {firstSlot} to {firstSlot + count - 1} reach past the chunk's pixels.", nameof(count));
-
-            // Each block row of 16 bytes moves as two 8-byte copies: a block call per row would cost more than the copy.
-            fixed (byte* source = chunk.pixels)
-            fixed (byte* target = destination)
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    int slot = firstSlot + i;
-                    byte* from = source + (slot / blocksWide) * BlockPixels * rowBytes + (slot % blocksWide) * blockRowBytes;
-                    byte* to = target + offset + i * BlockPixelBytes;
-                    for (int row = 0; row < BlockPixels; row++)
-                    {
-                        *(ulong*)(to + row * blockRowBytes) = *(ulong*)(from + row * rowBytes);
-                        *(ulong*)(to + row * blockRowBytes + 8) = *(ulong*)(from + row * rowBytes + 8);
-                    }
-                }
-            }
         }
 
         /// <summary>Widens a 5:6:5 color to RGBA32 as a little-endian uint, alpha 0.</summary>
