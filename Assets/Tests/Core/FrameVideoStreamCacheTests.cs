@@ -443,6 +443,76 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Read_Version5MotionStream_TwoStreamsAtDifferentFramesReadLikeTheFile()
+        {
+            // Two surfaces play the same motion video at different times. Each reads its frame, the frame after it and the
+            // motion field between them, in turns, from the shared bytes. Neither moves the other's position.
+            byte[][] fields = { new byte[] { 5, 0xFE, 1 }, new byte[] { 0x80, 3, 0 } };
+            string path = Path.Combine(folder, "motion.fvstream");
+            using (FileStream file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite))
+            {
+                FrameVideoStreamWriter writer = new FrameVideoStreamWriter(file, FrameVideoMotionTests.MotionHeader(3));
+                FrameVideoMotionTests.WriteEmptyFrames(writer, 3);
+                writer.SetMotionFields(fields);
+                writer.Finish();
+            }
+
+            FrameVideoStreamHeader fileHeader;
+            byte[][] expectedFrames = new byte[3][];
+            byte[][] expectedFields = new byte[2][];
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read))
+            {
+                fileHeader = FrameVideoStreamFormat.ReadHeader(file);
+                for (int frame = 0; frame < 3; frame++)
+                    expectedFrames[frame] = ReadFrame(file, fileHeader, frame);
+                for (int pair = 0; pair < 2; pair++)
+                    expectedFields[pair] = ReadField(file, fileHeader, pair);
+            }
+
+            CollectionAssert.AreEqual(fields[0], expectedFields[0]);
+            CollectionAssert.AreEqual(fields[1], expectedFields[1]);
+
+            FrameVideoStreamCache.SharedStream early = OpenShared(path);
+            FrameVideoStreamHeader earlyHeader = FrameVideoStreamFormat.ReadHeader(early);
+            FrameVideoStreamCache.SharedStream late = OpenShared(path);
+            Assert.IsTrue(early.sharedStream.WaitForLoad(LoadTimeout));
+            FrameVideoStreamHeader lateHeader = FrameVideoStreamFormat.ReadHeader(late);
+
+            foreach (FrameVideoStreamHeader read in new[] { earlyHeader, lateHeader })
+            {
+                Assert.AreEqual(5, read.version);
+                Assert.IsTrue(read.hasMotion);
+                Assert.AreEqual(fileHeader.motionDataStart, read.motionDataStart);
+            }
+
+            // The early surface shows frame 1 and blends toward frame 2. The late one shows frame 0 and blends toward frame 1.
+            CollectionAssert.AreEqual(expectedFrames[1], ReadFrame(early, earlyHeader, 1), "early surface, its frame");
+            CollectionAssert.AreEqual(expectedFrames[0], ReadFrame(late, lateHeader, 0), "late surface, its frame");
+            CollectionAssert.AreEqual(expectedFrames[2], ReadFrame(early, earlyHeader, 2), "early surface, the next frame");
+            CollectionAssert.AreEqual(expectedFields[0], ReadField(late, lateHeader, 0), "late surface, its field");
+            CollectionAssert.AreEqual(expectedFields[1], ReadField(early, earlyHeader, 1), "early surface, its field");
+            CollectionAssert.AreEqual(expectedFrames[1], ReadFrame(late, lateHeader, 1), "late surface, the next frame");
+
+            Assert.IsTrue(early.isReadingSharedBytes);
+            Assert.IsTrue(late.isReadingSharedBytes);
+        }
+
+        static byte[] ReadFrame(Stream stream, FrameVideoStreamHeader header, int frame)
+        {
+            byte[] packed = new byte[header.packedBufferSize];
+            int size = FrameVideoStreamFormat.ReadFrame(stream, header, frame, packed);
+            return Slice(packed, 0, size);
+        }
+
+        static byte[] ReadField(Stream stream, FrameVideoStreamHeader header, int pair)
+        {
+            byte[] packed = new byte[header.motionFieldSize];
+            byte[] field = new byte[header.motionFieldSize + FrameVideoLz4Decoder.Slack];
+            FrameVideoStreamFormat.ReadMotionField(stream, header, pair, packed, field);
+            return Slice(field, 0, header.motionFieldSize);
+        }
+
+        [Test]
         public void Open_StreamOverTheLimit_ReadsTheFileAndHoldsNothing()
         {
             string path = WriteFile("first.fvstream", FirstFileSize, 1);
