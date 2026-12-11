@@ -436,7 +436,7 @@ namespace Brian.FrameVideo
                 using (motion)
                 using (FrameProducer producer = new FrameProducer(settings, header, readFrame))
                 {
-                    using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(format))
+                    using (IFrameVideoBlockEncoder encoder = FrameVideoBlockEncoders.For(format))
                     {
                         using (FileStream file = CreateTempFile(outputPath, FileAccess.Write))
                         {
@@ -446,16 +446,16 @@ namespace Brian.FrameVideo
                                 FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
-                                // The RDO pass rewrites BC1 blocks only. Any other format ignores its compression strength, the pass's lambda.
-                                int rdoLambda = format.supportsBc1Rdo ? Math.Max(0, video.compressionStrength) : 0;
+                                // The lossy pass, such as RDO at the compression strength, or none: a format no pass rewrites ignores the strength.
+                                IFrameVideoBlockPass pass = FrameVideoBlockPasses.For(format, video.compressionStrength);
 
-                                // RDO runs on each frame just before LZ4 packs it, on the same threads.
+                                // The pass runs on each frame just before LZ4 packs it, on the same threads.
                                 int lz4Threads = Lz4ThreadsForTests > 0 ? Lz4ThreadsForTests : Lz4Threads;
-                                if (framePacker == null && rdoLambda == 0)
+                                if (framePacker == null && pass == null)
                                     lz4Threads = 1;
 
                                 using (FrameWriter writer = new FrameWriter(streamWriter, blockSize, ChunkBlocks * ChunkBlocks * blockSize, producer.RecycleRuns, sourceName, lz4Threads,
-                                           rdoLambda, producer.RecycleBuffer))
+                                           pass, producer.RecycleBuffer))
                                 {
                                     if (settings.decodesInBackground)
                                     {
@@ -488,11 +488,11 @@ namespace Brian.FrameVideo
                                                 byte[] blocks = writer.TakeBlockBuffer();
 
                                                 compressTime.Start();
-                                                compressor.Compress(item.chunk, blocks);
+                                                encoder.Encode(item.chunk, blocks);
                                                 compressTime.Stop();
 
-                                                // RDO needs the pixels each block was compressed from, so the writer takes the chunk and gives its buffer back.
-                                                if (rdoLambda > 0)
+                                                // A pass such as RDO needs the pixels each block was compressed from, so the writer takes the chunk and gives its buffer back.
+                                                if (pass != null && pass.needsPixels)
                                                 {
                                                     writer.AddChunk(blocks, item.chunk.blockCount, item.chunk);
                                                 }
@@ -540,19 +540,19 @@ namespace Brian.FrameVideo
                                         writeThread = " on another background thread";
                                     }
 
-                                    // The write step's time includes waiting for LZ4 and RDO, whose own times are summed over their threads.
+                                    // The write step's time includes waiting for LZ4 and the pass, whose own times are summed over their threads.
                                     string lz4Step = "";
                                     if (framePacker != null)
                                         lz4Step = $", which waited {writer.packWaitTime.TotalSeconds:0.0} s for LZ4 packing frames for {writer.lz4Time.TotalSeconds:0.0} s on up to {writer.packThreadCount} threads";
 
                                     int frameCount = streamWriter.framesWritten;
                                     string rdoStep = "";
-                                    if (rdoLambda > 0)
+                                    if (pass != null)
                                     {
-                                        double changedShare = 100.0 * writer.rdoChangedBlocks / Math.Max(1, writer.rdoStoredBlocks);
-                                        // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames RDO ran on.
-                                        rdoStep = $"; RDO at compression strength {rdoLambda} changed {changedShare:0.0}% of the stored blocks in {writer.rdoTime.TotalSeconds:0.0} s "
-                                                  + $"over up to {writer.packThreadCount} threads, {writer.rdoTime.TotalMilliseconds / Math.Max(1, writer.rdoFrames):0.0} ms per frame over {writer.rdoFrames} frames";
+                                        double changedShare = 100.0 * writer.passChangedBlocks / Math.Max(1, writer.passStoredBlocks);
+                                        // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames the pass ran on.
+                                        rdoStep = $"; RDO at compression strength {video.compressionStrength} changed {changedShare:0.0}% of the stored blocks in {writer.passTime.TotalSeconds:0.0} s "
+                                                  + $"over up to {writer.packThreadCount} threads, {writer.passTime.TotalMilliseconds / Math.Max(1, writer.passFrames):0.0} ms per frame over {writer.passFrames} frames";
                                         if (framePacker == null)
                                             rdoStep += $", and the writer waited {writer.packWaitTime.TotalSeconds:0.0} s for it";
                                     }
@@ -933,8 +933,8 @@ namespace Brian.FrameVideo
         /// Cuts the compressed chunks back into frames and writes each frame once all its blocks are back, in frame order.
         /// It runs on a background thread once started, or inline in each call. It touches no Unity object.
         /// Frames pack with LZ4 on several threads while it cuts the next ones, and go into the file in frame order.
-        /// With an RDO lambda above 0, it also cuts the chunks' pixels into frames, and each frame's BC1 blocks go through
-        /// <see cref="FrameVideoBc1Rdo"/> on the packing thread, just before LZ4.
+        /// With a lossy pass, such as RDO, each frame's blocks go through it on the packing thread, just before LZ4.
+        /// When the pass needs pixels, the writer cuts the chunks' pixels into frames too.
         /// </summary>
         sealed class FrameWriter : IDisposable
         {
@@ -954,41 +954,46 @@ namespace Brian.FrameVideo
                 public FrameVideoChunk chunk;
             }
 
-            /// <summary>One frame between cutting and writing: the frame as the stream stores it, and for RDO, its blocks' pixels.</summary>
+            /// <summary>One frame between cutting and writing: the frame as the stream stores it, and for a pass that needs them, its blocks' pixels.</summary>
             sealed class PackingFrame
             {
                 public readonly FrameVideoPendingFrame frame = new FrameVideoPendingFrame();
-                public readonly byte[] scratch = new byte[FrameVideoBc1Rdo.ScratchBytes];
+                public readonly byte[] scratch;
                 public byte[] pixels = new byte[0];
                 public int changedBlocks;
+
+                public PackingFrame(int scratchBytes)
+                {
+                    scratch = new byte[scratchBytes];
+                }
             }
 
-            /// <summary>Time spent cutting chunks into frames and writing them, waiting for LZ4 and RDO included.</summary>
+            /// <summary>Time spent cutting chunks into frames and writing them, waiting for LZ4 and the pass included.</summary>
             public readonly Stopwatch writeTime = new Stopwatch();
 
             /// <summary>The time LZ4 took to pack the frames, summed over its threads.</summary>
-            public TimeSpan lz4Time => packing.workTime - rdoTime;
+            public TimeSpan lz4Time => packing.workTime - passTime;
 
-            /// <summary>The time RDO took over the frames, summed over its threads.</summary>
-            public TimeSpan rdoTime => TimeSpan.FromSeconds((double)Interlocked.Read(ref rdoTicks) / Stopwatch.Frequency);
+            /// <summary>The time the lossy pass took over the frames, summed over its threads.</summary>
+            public TimeSpan passTime => TimeSpan.FromSeconds((double)Interlocked.Read(ref passTicks) / Stopwatch.Frequency);
 
-            /// <summary>The time the writer waited for frames to finish RDO and LZ4.</summary>
+            /// <summary>The time the writer waited for frames to finish the pass and LZ4.</summary>
             public TimeSpan packWaitTime => packing.waitTime.Elapsed;
 
-            /// <summary>The most frames going through RDO and LZ4 at once.</summary>
+            /// <summary>The most frames going through the pass and LZ4 at once.</summary>
             public int packThreadCount => packing.threadCount;
 
-            /// <summary>The stored blocks RDO gave other bytes, over the frames the stream stores: a held frame, stored once, counts once.</summary>
-            public long rdoChangedBlocks { get; private set; }
+            /// <summary>The stored blocks the pass gave other bytes, over the frames the stream stores: a held frame, stored once, counts once.</summary>
+            public long passChangedBlocks { get; private set; }
 
-            /// <summary>The stored blocks of the frames the stream stores.</summary>
-            public long rdoStoredBlocks { get; private set; }
+            /// <summary>The stored blocks of the frames the stream stores, while a pass runs.</summary>
+            public long passStoredBlocks { get; private set; }
 
             /// <summary>
-            /// The frames RDO ran on: every frame with a stored block. A held frame counts, since RDO runs before the writer finds it repeats
+            /// The frames the pass ran on: every frame with a stored block. A held frame counts, since the pass runs before the writer finds it repeats
             /// the frame before. An empty frame doesn't.
             /// </summary>
-            public int rdoFrames { get; private set; }
+            public int passFrames { get; private set; }
 
             readonly FrameVideoStreamWriter streamWriter;
             readonly FrameVideoBlockSlicer slicer;
@@ -996,13 +1001,13 @@ namespace Brian.FrameVideo
             readonly Action<List<int>> recycleRuns;
             readonly Action<byte[]> recycleChunkPixels;
             readonly string sourceName;
-            readonly int rdoLambda;
+            readonly IFrameVideoBlockPass pass;
             readonly BlockingCollection<Item> items = new BlockingCollection<Item>();
             readonly BlockingCollection<byte[]> freeBlockBuffers = new BlockingCollection<byte[]>();
             readonly FrameVideoOrderedWork<PackingFrame> packing;
             readonly Stack<PackingFrame> freeFrames = new Stack<PackingFrame>();
             byte[] chunkBlockPixels = new byte[0];
-            long rdoTicks;
+            long passTicks;
             Thread thread;
             volatile Exception failure;
             volatile bool isStopping;
@@ -1012,20 +1017,20 @@ namespace Brian.FrameVideo
             /// <param name="chunkBlockBytes">The size of one chunk's compressed blocks, for <see cref="TakeBlockBuffer"/>.</param>
             /// <param name="recycleRuns">Receives each frame's block runs once the frame is written.</param>
             /// <param name="sourceName">The source's name, for errors.</param>
-            /// <param name="packThreads">The most frames going through RDO and LZ4 at once.</param>
-            /// <param name="rdoLambda">The BC1 RDO pass's lambda, or 0 for no pass.</param>
+            /// <param name="packThreads">The most frames going through the pass and LZ4 at once.</param>
+            /// <param name="pass">The lossy pass each frame goes through before LZ4, or null for none.</param>
             /// <param name="recycleChunkPixels">Receives each chunk's pixel buffer that <see cref="AddChunk"/> handed over, once its pixels are copied.</param>
             public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<List<int>> recycleRuns, string sourceName, int packThreads,
-                int rdoLambda, Action<byte[]> recycleChunkPixels)
+                IFrameVideoBlockPass pass, Action<byte[]> recycleChunkPixels)
             {
                 this.streamWriter = streamWriter;
                 this.recycleRuns = recycleRuns;
                 this.recycleChunkPixels = recycleChunkPixels;
                 this.sourceName = sourceName;
-                this.rdoLambda = rdoLambda;
+                this.pass = pass;
                 slicer = new FrameVideoBlockSlicer(blockSize);
-                if (rdoLambda > 0)
-                    pixelSlicer = new FrameVideoBlockSlicer(FrameVideoBc1Rdo.BlockPixelBytes);
+                if (pass != null && pass.needsPixels)
+                    pixelSlicer = new FrameVideoBlockSlicer(FrameVideoBlockPacker.BlockPixelBytes);
 
                 packing = new FrameVideoOrderedWork<PackingFrame>(packThreads, PackFrame, CommitFrame);
 
@@ -1087,7 +1092,7 @@ namespace Brian.FrameVideo
 
             /// <summary>
             /// Adds the next chunk's compressed blocks, in a buffer from <see cref="TakeBlockBuffer"/>, which goes back once cut.
-            /// With RDO, <paramref name="chunk"/> is the chunk the blocks were compressed from, whose pixel buffer goes back once its pixels are copied.
+            /// With a pass that needs pixels, <paramref name="chunk"/> is the chunk the blocks were compressed from, whose pixel buffer goes back once its pixels are copied.
             /// Without, it is null.
             /// </summary>
             public void AddChunk(byte[] blocks, int blockCount, FrameVideoChunk chunk)
@@ -1162,11 +1167,11 @@ namespace Brian.FrameVideo
 
                                 if (pixelSlicer != null)
                                 {
-                                    int pixelBytes = item.blockCount * FrameVideoBc1Rdo.BlockPixelBytes;
+                                    int pixelBytes = item.blockCount * FrameVideoBlockPacker.BlockPixelBytes;
                                     if (chunkBlockPixels.Length < pixelBytes)
                                         chunkBlockPixels = new byte[pixelBytes];
 
-                                    FrameVideoBc1Rdo.CopyBlockPixels(item.chunk, 0, item.blockCount, chunkBlockPixels, 0);
+                                    FrameVideoBlockPacker.CopyBlockPixels(item.chunk, 0, item.blockCount, chunkBlockPixels, 0);
                                     pixelSlicer.AddCompressedChunk(chunkBlockPixels, 0, item.blockCount);
                                 }
                             }
@@ -1212,7 +1217,7 @@ namespace Brian.FrameVideo
                 while (slicer.TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset))
                 {
                     // The slicers' data moves at the next chunk, so the frame and its pixels are copied out before it packs.
-                    PackingFrame frame = freeFrames.Count > 0 ? freeFrames.Pop() : new PackingFrame();
+                    PackingFrame frame = freeFrames.Count > 0 ? freeFrames.Pop() : new PackingFrame(pass != null ? pass.scratchBytes : 0);
                     streamWriter.PrepareFrame(blockRuns, blockData, offset, frame.frame);
 
                     if (pixelSlicer != null)
@@ -1221,7 +1226,7 @@ namespace Brian.FrameVideo
                         if (!pixelSlicer.TryTakeFrame(out List<int> _, out byte[] pixelData, out int pixelOffset))
                             throw new InvalidOperationException($"A frame of {sourceName} got its compressed blocks back, but not its pixels.");
 
-                        int pixelBytes = frame.frame.storedBlockCount * FrameVideoBc1Rdo.BlockPixelBytes;
+                        int pixelBytes = frame.frame.storedBlockCount * FrameVideoBlockPacker.BlockPixelBytes;
                         if (frame.pixels.Length < pixelBytes)
                             frame.pixels = new byte[pixelBytes];
 
@@ -1233,11 +1238,11 @@ namespace Brian.FrameVideo
                 }
             }
 
-            /// <summary>Runs RDO over a frame's blocks when the lambda is above 0, then packs it with LZ4. Runs on any thread, and touches only the frame.</summary>
+            /// <summary>Runs the lossy pass over a frame's blocks, when there is one, then packs it with LZ4. Runs on any thread, and touches only the frame.</summary>
             unsafe void PackFrame(PackingFrame frame)
             {
                 frame.changedBlocks = 0;
-                if (rdoLambda > 0)
+                if (pass != null)
                 {
                     long start = Stopwatch.GetTimestamp();
                     FrameVideoPendingFrame pending = frame.frame;
@@ -1246,11 +1251,10 @@ namespace Brian.FrameVideo
                     fixed (byte* pixels = frame.pixels)
                     fixed (byte* scratch = frame.scratch)
                     {
-                        // A video with alpha bakes BC7, so every video the pass runs on is opaque, and alpha doesn't count.
-                        frame.changedBlocks = FrameVideoBc1RdoBurst.Apply(frameBytes + pending.storedBlocksStart, pixels, pending.storedBlockCount, rdoLambda, 0, scratch);
+                        frame.changedBlocks = pass.Apply(frameBytes + pending.storedBlocksStart, pixels, pending.storedBlockCount, scratch);
                     }
 
-                    Interlocked.Add(ref rdoTicks, Stopwatch.GetTimestamp() - start);
+                    Interlocked.Add(ref passTicks, Stopwatch.GetTimestamp() - start);
                 }
 
                 streamWriter.PackFrame(frame.frame);
@@ -1262,14 +1266,14 @@ namespace Brian.FrameVideo
                 int heldBefore = streamWriter.heldFramesWritten;
                 streamWriter.CommitFrame(frame.frame);
 
-                if (rdoLambda > 0 && frame.frame.storedBlockCount > 0)
-                    rdoFrames++;
+                if (pass != null && frame.frame.storedBlockCount > 0)
+                    passFrames++;
 
                 bool isHeld = streamWriter.heldFramesWritten > heldBefore;
                 if (!isHeld)
                 {
-                    rdoChangedBlocks += frame.changedBlocks;
-                    rdoStoredBlocks += frame.frame.storedBlockCount;
+                    passChangedBlocks += frame.changedBlocks;
+                    passStoredBlocks += frame.frame.storedBlockCount;
                 }
 
                 freeFrames.Push(frame);
