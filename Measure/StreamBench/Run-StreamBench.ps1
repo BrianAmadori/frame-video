@@ -1,11 +1,13 @@
 # Runs the whole warm-SSD bench unattended: imports and bakes the videos, builds the Mono and IL2CPP players,
 # plays each video with the cache on and off, and runs the heap probe in both players.
 # Every result and log lands in Results\<time>\. Run Setup-StreamBench.ps1 once first.
-# -HeapDiagnoseOnly builds the players and runs only the heap probe with -heapDiagnose, for both videos.
+# -HeapOnly builds the players and runs only the heap probe, for both videos.
+# -HeapDiagnoseOnly does the same with -heapDiagnose.
 param(
     [string]$Unity = 'C:\Program Files\Unity\Hub\Editor\2021.3.24f1\Editor\Unity.exe',
     [int]$Repeats = 3,
     [switch]$SkipIl2cpp,
+    [switch]$HeapOnly,
     [switch]$HeapDiagnoseOnly
 )
 
@@ -69,6 +71,14 @@ function Invoke-Runs([string]$exe, [string]$backend)
     {
         foreach ($video in 'ember', 'sunrise')
             { Invoke-Player $exe "heap-diagnose-$backend-$video" @('-video', $video, '-heapDiagnose') }
+
+        return
+    }
+
+    if ($HeapOnly)
+    {
+        foreach ($video in 'ember', 'sunrise')
+            { Invoke-Player $exe "heap-$backend-$video" @('-video', $video, '-heapProbe') }
 
         return
     }
