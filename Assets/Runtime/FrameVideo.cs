@@ -113,6 +113,27 @@ namespace Brian.FrameVideo
         [Tooltip("The name of the stream file in a build: the GUID of the video file.")]
         public string streamId;
 
+        /// <summary>Sets every bake setting from <paramref name="settings"/>, as the importer does when it makes the frame video.</summary>
+        internal void ApplySettings(in FrameVideoBakeSettings settings)
+        {
+            maxSize = settings.maxSize;
+            frameRate = settings.frameRate;
+            format = settings.format;
+            filterMode = settings.filterMode;
+            blackThreshold = settings.blackThreshold;
+            wrap = settings.wrap;
+            losslessPass = settings.losslessPass;
+            compressionStrength = settings.compressionStrength;
+            interpolateMotion = settings.interpolateMotion;
+            motionBias = settings.motionBias;
+            motionSearchRange = settings.motionSearchRange;
+            motionBlockSize = settings.motionBlockSize;
+            storedFrameInterval = settings.storedFrameInterval;
+            encodedFromGuid = settings.encodedFromGuid;
+            encodeQuality = settings.encodeQuality;
+            encodeFrameRate = settings.encodeFrameRate;
+        }
+
         /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, the source's length.</summary>
         public float length
         {
