@@ -172,7 +172,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EmptyBlock_Bc1_DecodesToOpaqueBlack()
         {
-            byte[] decoded = Bc1.DecodeBlock(FrameVideoBlockMap.EmptyBlock(false), 0);
+            byte[] decoded = Bc1.DecodeBlock(FrameVideoBlockFormat.Bc1.EmptyBlock(), 0);
 
             for (int pixel = 0; pixel < 16; pixel++)
             {

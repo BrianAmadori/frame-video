@@ -26,23 +26,6 @@ namespace Brian.FrameVideo
         const int MaxEightByteThreshold = 127;
 
         /// <summary>
-        /// Returns the compressed block that fills a frame's unstored blocks: opaque black in BC1, or transparent black in BC7.
-        /// The bake writes these constants instead of compressing an empty block, so every compressor gives the same empty block.
-        /// </summary>
-        /// <param name="hasAlpha">True for a BC7 video with alpha, false for an opaque BC1 video.</param>
-        public static byte[] EmptyBlock(bool hasAlpha)
-        {
-            // BC1: both endpoints 0 and every index 0 decode to opaque black.
-            if (!hasAlpha)
-                return new byte[8];
-
-            // BC7 mode 6, the 1 bit after six 0 bits, with every endpoint, p-bit and index 0, decodes to (0, 0, 0, 0).
-            byte[] block = new byte[16];
-            block[0] = 0x40;
-            return block;
-        }
-
-        /// <summary>
         /// Returns the number of 4x4 blocks in a frame of <paramref name="width"/> by <paramref name="height"/> pixels.
         /// Both must be multiples of 4.
         /// </summary>

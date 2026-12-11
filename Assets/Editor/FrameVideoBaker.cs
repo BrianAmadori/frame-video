@@ -32,8 +32,6 @@ namespace Brian.FrameVideo
     public static class FrameVideoBaker
     {
         const string ProgressTitle = "Baking frame video";
-        const int Bc1BlockSize = 8;
-        const int Bc7BlockSize = 16;
 
         /// <summary>The width and height of a chunk in blocks: 2048x2048 pixels, 262,144 blocks.</summary>
         const int ChunkBlocks = 512;
@@ -120,9 +118,7 @@ namespace Brian.FrameVideo
 
                 FrameVideoSize.Fit(probe.width, probe.height, video.maxSize, out int contentWidth, out int contentHeight);
 
-                bool hasAlpha = probe.hasAlpha;
-                if (video.format != FrameVideoFormat.Auto)
-                    hasAlpha = video.format == FrameVideoFormat.BC7;
+                FrameVideoBlockFormat format = FrameVideoFormatChoice.Pick(video.format, probe.hasAlpha);
 
                 // The source's own rate passes to ffmpeg as the fraction ffprobe printed, so a rate such as 30000/1001 stays exact.
                 string frameRate = probe.frameRate;
@@ -167,7 +163,7 @@ namespace Brian.FrameVideo
                         contentWidth = contentWidth,
                         contentHeight = contentHeight,
                         framesPerSecond = framesPerSecond,
-                        hasAlpha = hasAlpha,
+                        format = format,
                         blackThreshold = video.blackThreshold,
                         // ffmpeg decodes every GIF to RGBA, so an opaque GIF's frames get their alpha set too.
                         isSourceOpaque = !probe.hasAlpha && !IsGif(probe),
@@ -227,8 +223,8 @@ namespace Brian.FrameVideo
             /// <summary>The frames per second the frames play at.</summary>
             public float framesPerSecond;
 
-            /// <summary>True to bake BC7 frames that keep alpha, false for opaque BC1 frames.</summary>
-            public bool hasAlpha;
+            /// <summary>The format the frames bake to. One with alpha keeps the frames' alpha, an opaque one makes every pixel opaque.</summary>
+            public FrameVideoBlockFormat format;
 
             /// <summary>The brightest channel value an opaque frame's empty blocks may hold.</summary>
             public int blackThreshold;
@@ -402,13 +398,8 @@ namespace Brian.FrameVideo
             Stopwatch total = Stopwatch.StartNew();
             Stopwatch compressTime = new Stopwatch();
 
-            TextureFormat textureFormat = TextureFormat.DXT1;
-            int blockSize = Bc1BlockSize;
-            if (settings.hasAlpha)
-            {
-                textureFormat = TextureFormat.BC7;
-                blockSize = Bc7BlockSize;
-            }
+            FrameVideoBlockFormat format = settings.format;
+            int blockSize = format.blockBytes;
 
             header = new FrameVideoStreamHeader
             {
@@ -417,9 +408,9 @@ namespace Brian.FrameVideo
                 contentWidth = settings.contentWidth,
                 contentHeight = settings.contentHeight,
                 framesPerSecond = settings.framesPerSecond,
-                textureFormat = (int)textureFormat,
+                textureFormat = format.textureFormat,
                 blockSize = blockSize,
-                emptyBlock = FrameVideoBlockMap.EmptyBlock(settings.hasAlpha),
+                emptyBlock = format.EmptyBlock(),
             };
 
             // With motion, the stream stores every Nth decoded frame at 1/N of the rate, and a field per pair rebuilds the rest.
@@ -434,7 +425,7 @@ namespace Brian.FrameVideo
                 header.motionSearchRange = motionSettings.searchRange;
 
                 int motionThreads = MotionThreadsForTests > 0 ? MotionThreadsForTests : MotionThreads;
-                motion = new FrameVideoMotionBake(readFrame, settings.contentWidth, settings.contentHeight, header.width, header.height, settings.hasAlpha,
+                motion = new FrameVideoMotionBake(readFrame, settings.contentWidth, settings.contentHeight, header.width, header.height, format.hasAlpha,
                     settings.blackThreshold, motionSettings, motionThreads, FrameVideoMotionBurst.Kernels);
                 readFrame = motion.Read;
                 expectedFrameCount = FrameVideoTiming.MotionStoredFrameCount(expectedFrameCount, motionSettings.interval);
@@ -445,7 +436,7 @@ namespace Brian.FrameVideo
                 using (motion)
                 using (FrameProducer producer = new FrameProducer(settings, header, readFrame))
                 {
-                    using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(textureFormat, blockSize))
+                    using (FrameVideoChunkCompressor compressor = new FrameVideoChunkCompressor(format))
                     {
                         using (FileStream file = CreateTempFile(outputPath, FileAccess.Write))
                         {
@@ -455,8 +446,8 @@ namespace Brian.FrameVideo
                                 FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
-                                // The RDO pass rewrites BC1 blocks only. A BC7 video ignores its compression strength, the pass's lambda.
-                                int rdoLambda = settings.hasAlpha ? 0 : Math.Max(0, video.compressionStrength);
+                                // The RDO pass rewrites BC1 blocks only. Any other format ignores its compression strength, the pass's lambda.
+                                int rdoLambda = format.supportsBc1Rdo ? Math.Max(0, video.compressionStrength) : 0;
 
                                 // RDO runs on each frame just before LZ4 packs it, on the same threads.
                                 int lz4Threads = Lz4ThreadsForTests > 0 ? Lz4ThreadsForTests : Lz4Threads;
@@ -772,7 +763,7 @@ namespace Brian.FrameVideo
                 contentPixels = new byte[settings.contentWidth * settings.contentHeight * 4];
                 paddedPixels = new byte[header.width * header.height * 4];
                 storedBlocks = new bool[header.blockCount];
-                forcesOpaque = !settings.hasAlpha && !settings.isSourceOpaque;
+                forcesOpaque = !settings.format.hasAlpha && !settings.isSourceOpaque;
             }
 
             /// <summary>The number of frames read and packed so far.</summary>
@@ -882,7 +873,7 @@ namespace Brian.FrameVideo
                 Parallel.For(0, header.height / FrameVideoBlockMap.BlockPixels, PackingOptions, blockRow =>
                 {
                     PadBlockRow(contentPixels, header.contentWidth, header.contentHeight, header.width, forcesOpaque, paddedPixels, blockRow);
-                    FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, settings.hasAlpha, settings.blackThreshold, storedBlocks, blockRow, 1);
+                    FrameVideoBlockMap.FindStoredBlocks(paddedPixels, header.width, header.height, settings.format.hasAlpha, settings.blackThreshold, storedBlocks, blockRow, 1);
                 });
 
                 FrameVideoPackedFrame packed = packer.AddFrame(paddedPixels, header.width, header.height, storedBlocks, AddChunk);

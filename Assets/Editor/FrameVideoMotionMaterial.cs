@@ -197,7 +197,7 @@ namespace Brian.FrameVideo
                 }
             }
 
-            bool hasAlpha = video != null && video.isBaked && video.textureFormat == TextureFormat.BC7;
+            bool hasAlpha = FrameVideoFormatChoice.TryBaked(video, out FrameVideoBlockFormat baked) && baked.hasAlpha;
             SetUpSurface(material, pipeline, hasAlpha);
             return material;
         }
