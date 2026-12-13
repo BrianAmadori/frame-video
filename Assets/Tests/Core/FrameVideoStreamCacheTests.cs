@@ -225,6 +225,44 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Load_ThatFails_GivesItsBytesBackSoASecondVideoFitsAndALaterAcquireLoadsIt()
+        {
+            // Windows refuses to open a file another handle holds with FileShare.None, as when a tool has it locked for a moment.
+            Assume.That(Environment.OSVersion.Platform, Is.EqualTo(PlatformID.Win32NT), "Only Windows enforces FileShare.None.");
+            string firstPath = WriteFile("first.fvstream", FirstFileSize, 1);
+            string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
+            FrameVideoStreamCache.maxHeldBytes = 200;
+            FrameVideoSharedStream first;
+
+            using (new FileStream(firstPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                first = Acquire(firstPath);
+                Acquire(firstPath);
+                Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+            }
+
+            Assert.IsFalse(first.isLoaded);
+            Assert.AreEqual(0, HeldBytesSinceStart());
+            Assert.AreEqual(loadedCountAtStart, FrameVideoStreamCache.loadedCount);
+
+            // The failed load's share of the budget is free again, so the second video fits.
+            FrameVideoSharedStream second = Acquire(secondPath);
+            Acquire(secondPath);
+            Assert.IsTrue(second.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(second.isLoaded);
+            Assert.AreEqual(SecondFileSize, HeldBytesSinceStart());
+
+            // With the file free and room in the budget, the next reader of the first video starts its load again.
+            Release(second);
+            Release(second);
+            Assert.AreSame(first, Acquire(firstPath));
+            Assert.IsTrue(first.WaitForLoad(LoadTimeout));
+            Assert.IsTrue(first.isLoaded);
+            Assert.AreEqual(FirstFileSize, HeldBytesSinceStart());
+            Assert.AreEqual(3, LoadsSinceStart());
+        }
+
+        [Test]
         public void Acquire_AfterTheFileIsWrittenAgain_MakesANewHandle()
         {
             string path = WriteFile("first.fvstream", FirstFileSize, 1);

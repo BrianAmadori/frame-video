@@ -86,6 +86,21 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
+        /// Gives back the budget of a load that failed or found its file written again, and lets a later Acquire start the load again.
+        /// Called from the loading thread. A handle that <see cref="Drop"/> already uncounted, because its last reader released it
+        /// or its file left the table, isn't subtracted twice.
+        /// </summary>
+        internal static void CountFailed(FrameVideoSharedStream shared)
+        {
+            lock (Gate)
+            {
+                shared.isLoadStarted = false;
+                Uncount(shared);
+                shared.EndFailedLoad();
+            }
+        }
+
+        /// <summary>
         /// The bytes of the loading and loaded files in the table. A handle that left the table, because its file was written
         /// again, no longer counts, though its readers may still hold its bytes until they close.
         /// </summary>
@@ -182,6 +197,7 @@ namespace Brian.FrameVideo
                 {
                     shared.isLoadStarted = true;
                     shared.isCounted = true;
+                    shared.BeginLoad();
                     heldBytesValue += length;
                     shared.loadOrder = ++loadCountValue;
                     toLoad = shared;
@@ -286,14 +302,20 @@ namespace Brian.FrameVideo
                 shared.isInTable = false;
             }
 
-            if (shared.isCounted)
-            {
-                heldBytesValue -= shared.length;
-                shared.isCounted = false;
+            Uncount(shared);
+        }
 
-                if (heldBytesValue <= maxHeldBytesValue)
-                    isOverBudgetWarned = false;
-            }
+        // Call while holding Gate.
+        static void Uncount(FrameVideoSharedStream shared)
+        {
+            if (!shared.isCounted)
+                return;
+
+            heldBytesValue -= shared.length;
+            shared.isCounted = false;
+
+            if (heldBytesValue <= maxHeldBytesValue)
+                isOverBudgetWarned = false;
         }
 
         /// <summary>

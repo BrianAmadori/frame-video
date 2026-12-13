@@ -84,21 +84,41 @@ namespace Brian.FrameVideo
             bytes?.Dispose();
         }
 
+        /// <summary>Readies the handle for a new load. The cache calls it under its lock when it starts one.</summary>
+        internal void BeginLoad()
+        {
+            loadEnded.Reset();
+        }
+
+        /// <summary>Ends a load that failed. The cache calls it under its lock, after giving the load's bytes back.</summary>
+        internal void EndFailedLoad()
+        {
+            loadEnded.Set();
+        }
+
         /// <summary>Waits until a started load ends, loaded or failed. For tests and the bench.</summary>
         public bool WaitForLoad(int millisecondsTimeout)
         {
             return loadEnded.Wait(millisecondsTimeout);
         }
 
-        /// <summary>Reads the whole file. Runs on a thread-pool thread.</summary>
+        /// <summary>
+        /// Reads the whole file. Runs on a thread-pool thread. A load that fails, or finds the file written again, gives its bytes
+        /// back to the cache's budget, so other files can load and a later Acquire of this one can try again.
+        /// </summary>
         internal void Load()
         {
+            bool isFailed = true;
             try
             {
                 lock (bytesGate)
                 {
                     if (isFreed)
+                    {
+                        // Every reader released the handle before the load began, which already gave its bytes back.
+                        isFailed = false;
                         return;
+                    }
                 }
 
                 using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -117,7 +137,8 @@ namespace Brian.FrameVideo
                             Volatile.Write(ref bytesValue, bytes);
                     }
 
-                    // Every reader released the handle while the load ran. Nothing will read these bytes.
+                    // Every reader released the handle while the load ran, which already gave its bytes back. Nothing will read these bytes.
+                    isFailed = false;
                     if (!isPublished)
                     {
                         bytes.Dispose();
@@ -133,7 +154,11 @@ namespace Brian.FrameVideo
             }
             finally
             {
-                loadEnded.Set();
+                // A failed load ends under the cache's lock, so a retry that starts at once can't have its own wait ended by this one.
+                if (isFailed)
+                    FrameVideoStreamCache.CountFailed(this);
+                else
+                    loadEnded.Set();
             }
         }
 
