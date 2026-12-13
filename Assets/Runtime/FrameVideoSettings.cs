@@ -17,7 +17,7 @@ namespace Brian.FrameVideo
         /// <summary>The tooltip of a video's Load Type, in the video's inspector.</summary>
         internal const string LoadTypeTooltip = "Whether the video plays from disk or from memory. "
             + "Auto loads it once a second surface plays it, if it fits the per-file limit and the budget in Project Settings > Frame Video. "
-            + "Streaming plays it from disk, but reads the copy in memory once another surface has loaded it. "
+            + "Streaming plays it from disk, but a surface that opens it after another surface started loading it reads the copy in memory. "
             + "Compressed In Memory loads it when the first surface opens it, whatever its size, and warns when that passes the budget. "
             + "A surface's Compressed In Memory overrides it. "
             + "It's saved in the Frame Video settings asset, not the import settings, so changing it doesn't bake the video again.";

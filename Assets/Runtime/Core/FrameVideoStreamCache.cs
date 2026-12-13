@@ -108,7 +108,9 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Opens the stream at <paramref name="path"/> for reading, loaded into memory or not by <paramref name="loadType"/>.
-        /// Every reader of a file whose load has started reads the shared bytes, whatever its own load type.
+        /// Every reader that opens a file after its load started reads the shared bytes, whatever its own load type.
+        /// A reader the cache left on its own file, a Streaming one or an Auto one over <see cref="maxStreamSize"/>, keeps reading from disk
+        /// even if a later reader loads the file.
         /// Throws the IO exceptions a file open throws. Dispose the result when done, from one thread at a time, like any <see cref="Stream"/>.
         /// </summary>
         /// <param name="path">The stream file.</param>
@@ -146,7 +148,7 @@ namespace Brian.FrameVideo
         /// Never reads the file's contents on the calling thread. Throws the IO exceptions a file open throws.
         /// Call <see cref="Release"/> once per non-null result.
         /// <list type="bullet">
-        /// <item>Any load type joins a file whose load has started.</item>
+        /// <item>Any load type joins a file whose load has started. A reader that got null before then stays on its own file.</item>
         /// <item><see cref="FrameVideoLoadType.Auto"/> returns null for a file over <see cref="maxStreamSize"/>. It starts the load once the file has
         /// <see cref="minReadersToLoad"/> readers and fits <see cref="maxHeldBytes"/>.</item>
         /// <item><see cref="FrameVideoLoadType.Streaming"/> returns null unless the load has started.</item>

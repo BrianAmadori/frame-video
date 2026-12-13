@@ -12,7 +12,10 @@ namespace Brian.FrameVideo
         /// </summary>
         Auto,
 
-        /// <summary>Plays from disk. Once another reader has loaded the file, it reads those bytes, because they cost nothing more.</summary>
+        /// <summary>
+        /// Plays from disk. A reader that opens the file after another reader's load started reads those bytes instead, because they
+        /// cost nothing more. A reader that opened it before keeps reading from disk.
+        /// </summary>
         Streaming,
 
         /// <summary>
