@@ -8,8 +8,9 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// The load type's engine side: the Project Settings asset's defaults, a video set to Compressed In Memory,
+    /// The load type's engine side: the Project Settings asset's defaults, each video's Load Type in it, a video set to Compressed In Memory,
     /// and a surface's Compressed In Memory, which loads its video when the surface is enabled.
+    /// Each test sets load types on its own settings instance, made current for the test, so the project's asset stays as it is.
     /// </summary>
     public class FrameVideoLoadTypeTests
     {
@@ -23,6 +24,8 @@ namespace Brian.FrameVideo.Tests
         long heldBytesAtStart;
         long maxStreamSizeAtStart;
         long maxHeldBytesAtStart;
+        FrameVideoSettings settingsAtStart;
+        FrameVideoSettings settings;
 
         [SetUp]
         public void SetUp()
@@ -33,6 +36,10 @@ namespace Brian.FrameVideo.Tests
             heldBytesAtStart = FrameVideoStreamCache.heldBytes;
             maxStreamSizeAtStart = FrameVideoStreamCache.maxStreamSize;
             maxHeldBytesAtStart = FrameVideoStreamCache.maxHeldBytes;
+            settingsAtStart = FrameVideoSettings.Current;
+            settings = Keep(ScriptableObject.CreateInstance<FrameVideoSettings>());
+            settings.hideFlags = HideFlags.DontSave;
+            FrameVideoSettings.SetCurrent(settings);
         }
 
         [TearDown]
@@ -47,6 +54,7 @@ namespace Brian.FrameVideo.Tests
 
             readers.Clear();
             objects.Clear();
+            FrameVideoSettings.SetCurrent(settingsAtStart);
             FrameVideoStreamCache.maxStreamSize = maxStreamSizeAtStart;
             FrameVideoStreamCache.maxHeldBytes = maxHeldBytesAtStart;
 
@@ -71,10 +79,31 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void SetLoadType_KeepsAnEntryOnlyForAVideoThatIsNotAuto()
+        {
+            Assert.AreEqual(FrameVideoLoadType.Auto, settings.LoadTypeOf("a-id"));
+
+            Assert.IsTrue(settings.SetLoadType("a-id", FrameVideoLoadType.Streaming));
+            Assert.IsTrue(settings.SetLoadType("b-id", FrameVideoLoadType.CompressedInMemory));
+            Assert.IsFalse(settings.SetLoadType("b-id", FrameVideoLoadType.CompressedInMemory));
+            Assert.IsFalse(settings.SetLoadType("c-id", FrameVideoLoadType.Auto));
+
+            Assert.AreEqual(FrameVideoLoadType.Streaming, settings.LoadTypeOf("a-id"));
+            Assert.AreEqual(FrameVideoLoadType.CompressedInMemory, settings.LoadTypeOf("b-id"));
+            Assert.AreEqual(FrameVideoLoadType.Auto, settings.LoadTypeOf("c-id"));
+            Assert.AreEqual(2, new SerializedObject(settings).FindProperty("loadTypes").arraySize);
+
+            // Back to Auto removes the entry.
+            Assert.IsTrue(settings.SetLoadType("a-id", FrameVideoLoadType.Auto));
+            Assert.AreEqual(FrameVideoLoadType.Auto, settings.LoadTypeOf("a-id"));
+            Assert.AreEqual(1, new SerializedObject(settings).FindProperty("loadTypes").arraySize);
+        }
+
+        [Test]
         public void Take_VideoSetToCompressedInMemory_LoadsOnTheFirstReader()
         {
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
-            video.loadType = FrameVideoLoadType.CompressedInMemory;
+            settings.SetLoadType(video.streamId, FrameVideoLoadType.CompressedInMemory);
             FrameVideoReader reader = NewReader();
 
             Assert.IsNotNull(reader.Take(video, 0));
@@ -87,7 +116,7 @@ namespace Brian.FrameVideo.Tests
         public void Take_VideoSetToStreaming_ReadsTheFileWithTwoReaders()
         {
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
-            video.loadType = FrameVideoLoadType.Streaming;
+            settings.SetLoadType(video.streamId, FrameVideoLoadType.Streaming);
 
             NewReader().Take(video, 0);
             NewReader().Take(video, 0);
@@ -100,7 +129,7 @@ namespace Brian.FrameVideo.Tests
         public void Enable_SurfaceWithCompressedInMemory_LoadsBeforeItsFirstPlay()
         {
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
-            video.loadType = FrameVideoLoadType.Streaming;
+            settings.SetLoadType(video.streamId, FrameVideoLoadType.Streaming);
             GameObject holder = Keep(new GameObject("Surface"));
             holder.SetActive(false);
             FrameVideoSurface surface = holder.AddComponent<FrameVideoSurface>();

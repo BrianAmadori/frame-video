@@ -96,7 +96,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Loads the stream file into memory when this reader opens it, whatever the video's <see cref="FrameVideo.loadType"/>.
+        /// Loads the stream file into memory when this reader opens it, whatever the video's Load Type in <see cref="FrameVideoSettings"/>.
         /// A surface sets it from its own Compressed In Memory. It takes effect the next time the reader opens a file.
         /// </summary>
         public bool compressedInMemory { get; set; }
@@ -104,7 +104,7 @@ namespace Brian.FrameVideo
         /// <summary>The load type this reader opens its file with: Compressed In Memory when <see cref="compressedInMemory"/> is set, otherwise the video's.</summary>
         FrameVideoLoadType LoadTypeOf(FrameVideo video)
         {
-            return compressedInMemory ? FrameVideoLoadType.CompressedInMemory : video.loadType;
+            return compressedInMemory ? FrameVideoLoadType.CompressedInMemory : FrameVideoSettings.Current.LoadTypeOf(video.streamId);
         }
 
         /// <summary>

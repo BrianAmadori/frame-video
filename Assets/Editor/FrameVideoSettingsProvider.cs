@@ -6,6 +6,7 @@ namespace Brian.FrameVideo
     /// <summary>
     /// Project Settings > Frame Video: the project-wide settings that ship with builds, in <see cref="FrameVideoSettings"/>.
     /// The page edits the defaults until the first change, which creates the asset at <see cref="AssetPath"/>.
+    /// A video's inspector sets that video's Load Type here too, through <see cref="SetLoadType"/>.
     /// The per-machine settings, such as the ffmpeg path, stay in Preferences > Frame Video.
     /// </summary>
     static class FrameVideoSettingsProvider
@@ -38,8 +39,9 @@ namespace Brian.FrameVideo
             FrameVideoSettings settings = FrameVideoSettings.Current;
             SerializedObject serialized = new SerializedObject(settings);
 
-            EditorGUILayout.LabelField("Which videos play from memory. A video's Load Type picks Auto, Streaming or Compressed In Memory, "
-                + "and a surface's Compressed In Memory overrides it. These limits apply to Auto videos. They ship with builds.", EditorStyles.wordWrappedLabel);
+            EditorGUILayout.LabelField("Which videos play from memory. A video's Load Type, in its inspector, picks Auto, Streaming or Compressed In Memory, "
+                + "and a surface's Compressed In Memory overrides it. These limits apply to Auto videos. They and each video's Load Type ship with builds.",
+                EditorStyles.wordWrappedLabel);
             EditorGUILayout.Space();
 
             EditorGUI.BeginChangeCheck();
@@ -66,6 +68,37 @@ namespace Brian.FrameVideo
             EditorGUILayout.Space();
             string where = EditorUtility.IsPersistent(settings) ? AssetDatabase.GetAssetPath(settings) : AssetPath + ", on the first change";
             EditorGUILayout.LabelField($"Saved in {where}.", EditorStyles.miniLabel);
+        }
+
+        /// <summary>
+        /// Sets the Load Type of the videos imported from <paramref name="guids"/> in <paramref name="settings"/>, and saves the asset when it is one.
+        /// Their importers stay as they are, so the videos aren't imported or baked again.
+        /// </summary>
+        internal static void SetLoadType(FrameVideoSettings settings, string[] guids, FrameVideoLoadType loadType)
+        {
+            bool isAsset = EditorUtility.IsPersistent(settings);
+            if (isAsset)
+                Undo.RecordObject(settings, "Change Load Type");
+
+            bool isChanged = false;
+            foreach (string guid in guids)
+                isChanged |= settings.SetLoadType(guid, loadType);
+
+            if (!isChanged || !isAsset)
+                return;
+
+            EditorUtility.SetDirty(settings);
+            AssetDatabase.SaveAssetIfDirty(settings);
+        }
+
+        /// <summary>The current settings as an asset: the one in Resources, or the defaults saved as the asset at <see cref="AssetPath"/>.</summary>
+        internal static FrameVideoSettings CurrentAsset()
+        {
+            FrameVideoSettings settings = FrameVideoSettings.Current;
+            if (!EditorUtility.IsPersistent(settings))
+                CreateAsset(settings);
+
+            return settings;
         }
 
         /// <summary>Saves the default instance as the project's settings asset, and makes it the current settings.</summary>
