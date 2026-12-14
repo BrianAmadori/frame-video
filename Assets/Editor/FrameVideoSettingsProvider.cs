@@ -41,11 +41,16 @@ namespace Brian.FrameVideo
 
             EditorGUILayout.LabelField("Auto Load Type Settings", EditorStyles.boldLabel);
 
+            // The default label column cuts off the longest label, so it widens to fit it.
+            float labelWidth = EditorGUIUtility.labelWidth;
+            EditorGUIUtility.labelWidth = Mathf.Max(labelWidth, EditorStyles.label.CalcSize(MaxAutoFileLabel).x + 8);
+
             EditorGUI.BeginChangeCheck();
             SerializedProperty maxAutoFile = serialized.FindProperty(nameof(FrameVideoSettings.maxAutoFileMegabytes));
             EditorGUILayout.PropertyField(maxAutoFile, new GUIContent(MaxAutoFileLabel.text, maxAutoFile.tooltip));
             SerializedProperty cacheBudget = serialized.FindProperty(nameof(FrameVideoSettings.cacheBudgetMegabytes));
             EditorGUILayout.PropertyField(cacheBudget, new GUIContent(CacheBudgetLabel.text, cacheBudget.tooltip));
+            EditorGUIUtility.labelWidth = labelWidth;
 
             if (EditorGUI.EndChangeCheck())
             {
