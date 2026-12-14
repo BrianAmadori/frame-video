@@ -963,17 +963,9 @@ namespace Brian.FrameVideo
             if (!isShown)
             {
                 // The GPU path uploads only the stored blocks. Where the device can't place them, the CPU rebuilds and uploads the full frame.
-                bool placesOnGpu = FrameVideoGpuScatter.IsSupported(frameVideo.textureFormat);
-                FrameVideoFrameLayout layout = placesOnGpu ? FrameVideoFrameLayout.StoredRuns : FrameVideoFrameLayout.Expanded;
-
-                if (reader != null && reader.layout != layout)
-                {
-                    reader.Dispose();
-                    reader = null;
-                }
-
-                if (reader == null)
-                    reader = new FrameVideoReader(layout);
+                FrameVideoFrameLayout layout = LayoutFor(frameVideo);
+                bool placesOnGpu = layout == FrameVideoFrameLayout.StoredRuns;
+                EnsureReader(layout);
 
                 reader.compressedInMemory = compressedInMemory;
                 int missesBefore = reader.missCount;
@@ -1321,11 +1313,35 @@ namespace Brian.FrameVideo
             if (!isWanted)
                 return;
 
-            if (reader == null)
-                reader = new FrameVideoReader();
-
+            // The reader the first frame will use, so the frame path keeps it and its loaded file.
+            EnsureReader(LayoutFor(video));
             reader.compressedInMemory = true;
             reader.Prepare(video);
+        }
+
+        /// <summary>
+        /// The layout this surface reads <paramref name="frameVideo"/> in: stored runs where the GPU places the stored blocks,
+        /// otherwise expanded frames, which the CPU uploads whole.
+        /// </summary>
+        static FrameVideoFrameLayout LayoutFor(FrameVideo frameVideo)
+        {
+            if (FrameVideoGpuScatter.IsSupported(frameVideo.textureFormat))
+                return FrameVideoFrameLayout.StoredRuns;
+
+            return FrameVideoFrameLayout.Expanded;
+        }
+
+        /// <summary>Makes <see cref="reader"/> one that reads in <paramref name="layout"/>, replacing a reader with another layout.</summary>
+        void EnsureReader(FrameVideoFrameLayout layout)
+        {
+            if (reader != null && reader.layout != layout)
+            {
+                reader.Dispose();
+                reader = null;
+            }
+
+            if (reader == null)
+                reader = new FrameVideoReader(layout);
         }
 
         void Release()
