@@ -143,12 +143,17 @@ namespace Brian.FrameVideo.Tests
                     }
 
                     frames.Add(0);
+                    Texture previousNext = null;
+                    int previousFrame = -1;
 
                     foreach (int frame in frames)
                     {
                         Assert.IsTrue(reader.TakeStored(video, frame, out FrameVideoStoredFrame stored), $"frame {frame} read");
                         textures.Prepare(reader.header, video.streamPath, video.name, true);
                         textures.ShowStoredFrame(frame, stored);
+
+                        if (previousNext != null && frame == previousFrame + 1)
+                            Assert.AreSame(previousNext, textures.current, $"frame {frame}: a step forward swaps the next texture in");
 
                         Assert.IsFalse(textures.current.isReadable, "the GPU path keeps no CPU copy");
 
@@ -172,6 +177,8 @@ namespace Brian.FrameVideo.Tests
                         Assert.IsTrue(textures.canBlend, $"frame {frame} got its next frame and field");
                         Texture2D next = (Texture2D)textures.next;
                         Assert.IsFalse(next.isReadable, "the next frame keeps no CPU copy either");
+                        previousNext = next;
+                        previousFrame = frame;
                         CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame), FrameVideoGpuScatter.ReadBlocks(textures.current), $"frame {frame}");
                         CollectionAssert.AreEqual(Expanded(stream, fileHeader, frame + 1), FrameVideoGpuScatter.ReadBlocks(next), $"the frame after {frame}");
                     }
