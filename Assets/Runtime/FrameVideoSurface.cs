@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Playables;
+using UnityEngine.Serialization;
 #if UNITY_EDITOR
 using UnityEditor;
 using UnityEngine.UI;
@@ -30,6 +32,10 @@ namespace Brian.FrameVideo
         [Tooltip("The frame video this surface shows.")]
         public FrameVideo video;
 
+        [Tooltip(CompressedInMemoryTooltip)]
+        [FormerlySerializedAs("loadIntoMemory")]
+        public bool compressedInMemory;
+
         [Tooltip("In play mode, call Play each time the object is enabled, so the video plays from its start. Turn it off to key Time instead, or to call Play from code.")]
         public bool playOnEnable = true;
 
@@ -45,6 +51,8 @@ namespace Brian.FrameVideo
         [Tooltip("On a renderer with several materials, the index of the one that shows the frames. The others keep their own textures.")]
         [Min(0)]
         public int materialIndex;
+
+        internal const string CompressedInMemoryTooltip = "Loads the video into memory before it plays, so its first loop doesn't hitch. Overrides the video's Load Type.";
 
         FrameVideoReader reader;
 
@@ -129,6 +137,10 @@ namespace Brian.FrameVideo
         bool hasPlayStart;
 
         static readonly List<Material> SharedMaterials = new List<Material>();
+
+        // Time the read and the upload of a newly shown frame. They record only where the profiler runs: the editor and Development builds.
+        static readonly ProfilerMarker TakeMarker = new ProfilerMarker(ProfilerCategory.Scripts, "FrameVideo.Take");
+        static readonly ProfilerMarker UploadMarker = new ProfilerMarker(ProfilerCategory.Scripts, "FrameVideo.Upload");
 
         MaterialPropertyBlock propertyBlock;
 
@@ -409,6 +421,7 @@ namespace Brian.FrameVideo
             usesClock = false;
             RestartClock();
             isShowingExternalFrame = false;
+            PrepareCompressedInMemory();
 
             if (isInPlayMode && playOnEnable)
             {
@@ -949,8 +962,12 @@ namespace Brian.FrameVideo
                 if (reader == null)
                     reader = new FrameVideoReader();
 
+                reader.compressedInMemory = compressedInMemory;
                 int missesBefore = reader.missCount;
-                byte[] pixels = reader.Take(frameVideo, frame);
+                byte[] pixels;
+                using (TakeMarker.Auto())
+                    pixels = reader.Take(frameVideo, frame);
+
                 if (pixels == null)
                 {
                     ShowNothing();
@@ -962,8 +979,11 @@ namespace Brian.FrameVideo
                 isErrorReported = false;
 
                 FrameVideoStreamHeader header = reader.header;
-                frameTextures.Prepare(header, streamPath, frameVideo.name);
-                frameTextures.ShowFrame(frame, pixels);
+                using (UploadMarker.Auto())
+                {
+                    frameTextures.Prepare(header, streamPath, frameVideo.name);
+                    frameTextures.ShowFrame(frame, pixels);
+                }
 
                 shownVideo = frameVideo;
                 shownFrame = frame;
@@ -1271,6 +1291,22 @@ namespace Brian.FrameVideo
             shownStreamPath = null;
             shownFrame = -1;
             shownFrameSequence++;
+        }
+
+        /// <summary>
+        /// With <see cref="compressedInMemory"/> set, opens the reader's stream file now, so loading its video into memory starts before the first play.
+        /// </summary>
+        void PrepareCompressedInMemory()
+        {
+            bool isWanted = compressedInMemory && video != null && video.isBaked && CanShow();
+            if (!isWanted)
+                return;
+
+            if (reader == null)
+                reader = new FrameVideoReader();
+
+            reader.compressedInMemory = true;
+            reader.Prepare(video);
         }
 
         void Release()

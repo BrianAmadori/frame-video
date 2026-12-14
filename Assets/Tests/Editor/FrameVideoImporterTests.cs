@@ -58,6 +58,35 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void ChangingTheLoadType_LeavesTheImporterAsItIs()
+        {
+            // Load Type lives in the Frame Video settings, not in the import settings, so changing it doesn't import or bake the video again.
+            FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
+            string assetPath = AssetDatabase.GetAssetPath(video);
+            string guid = AssetDatabase.AssetPathToGUID(assetPath);
+            FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(assetPath);
+            string importerBefore = EditorJsonUtility.ToJson(importer);
+            Hash128 dependenciesBefore = AssetDatabase.GetAssetDependencyHash(guid);
+            FrameVideoSettings settings = ScriptableObject.CreateInstance<FrameVideoSettings>();
+            settings.hideFlags = HideFlags.DontSave;
+
+            try
+            {
+                FrameVideoSettingsProvider.SetLoadType(settings, new[] { guid }, FrameVideoLoadType.CompressedInMemory);
+                AssetDatabase.Refresh();
+
+                Assert.AreEqual(FrameVideoLoadType.CompressedInMemory, settings.LoadTypeOf(video.streamId));
+                Assert.IsFalse(EditorUtility.IsDirty(importer));
+                Assert.AreEqual(importerBefore, EditorJsonUtility.ToJson(importer));
+                Assert.AreEqual(dependenciesBefore, AssetDatabase.GetAssetDependencyHash(guid));
+            }
+            finally
+            {
+                Object.DestroyImmediate(settings);
+            }
+        }
+
+        [Test]
         public void BakeThatThrows_StillImportsAnUnbakedFrameVideo()
         {
             // An unexpected exception in the bake logs an import error, and the video file keeps a frame video, so references to it stay.

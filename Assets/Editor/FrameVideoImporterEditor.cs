@@ -9,6 +9,7 @@ namespace Brian.FrameVideo
     /// <summary>
     /// The inspector of a video file that <see cref="FrameVideoImporter"/> imports: the bake and playback settings with Unity's Revert and Apply,
     /// where Apply imports the video again and re-bakes it, then the read-only bake result, and why the video isn't baked when it isn't.
+    /// Load Type sits with the playback settings but lives in <see cref="FrameVideoSettings"/>: it saves at once, with no Apply, and never re-bakes.
     /// </summary>
     [CustomEditor(typeof(FrameVideoImporter))]
     class FrameVideoImporterEditor : ScriptedImporterEditor
@@ -22,6 +23,8 @@ namespace Brian.FrameVideo
         static readonly GUIContent FrameRateLabel = new GUIContent();
 
         static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
+
+        static readonly GUIContent LoadTypeLabel = new GUIContent("Load Type", FrameVideoSettings.LoadTypeTooltip);
 
         static readonly string[] AdvancedSettingNames = { nameof(FrameVideoImporter.losslessPass) };
 
@@ -82,6 +85,7 @@ namespace Brian.FrameVideo
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Playback Settings", EditorStyles.boldLabel);
             DrawProperties(PlaybackSettingNames);
+            DrawLoadType();
 
             EditorGUILayout.Space();
             bool isAdvancedOpen = EditorGUILayout.Foldout(SessionState.GetBool(AdvancedFoldoutKey, false), "Advanced", true);
@@ -237,6 +241,31 @@ namespace Brian.FrameVideo
             }
 
             return EditorUtility.FormatBytes(bytes);
+        }
+
+        /// <summary>
+        /// Draws the videos' Load Type from <see cref="FrameVideoSettings"/>, outside the importer's settings, so a change saves the settings asset
+        /// at once and leaves the importer as it is: no Apply, no import and no bake.
+        /// </summary>
+        void DrawLoadType()
+        {
+            FrameVideoSettings settings = FrameVideoSettings.Current;
+            string[] guids = new string[targets.Length];
+            for (int i = 0; i < targets.Length; i++)
+                guids[i] = AssetDatabase.AssetPathToGUID(((AssetImporter)targets[i]).assetPath);
+
+            FrameVideoLoadType shown = settings.LoadTypeOf(guids[0]);
+            bool isMixed = false;
+            for (int i = 1; i < guids.Length; i++)
+                isMixed |= settings.LoadTypeOf(guids[i]) != shown;
+
+            EditorGUI.showMixedValue = isMixed;
+            EditorGUI.BeginChangeCheck();
+            FrameVideoLoadType chosen = (FrameVideoLoadType)EditorGUILayout.EnumPopup(LoadTypeLabel, shown);
+            EditorGUI.showMixedValue = false;
+
+            if (EditorGUI.EndChangeCheck())
+                FrameVideoSettingsProvider.SetLoadType(FrameVideoSettingsProvider.CurrentAsset(), guids, chosen);
         }
 
         void DrawProperties(string[] names)

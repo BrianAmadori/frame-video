@@ -437,7 +437,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>A motion header at interval 2: <paramref name="frameCount"/> stored frames stand for 2 x frameCount - 1 decoded frames.</summary>
-        static FrameVideoStreamHeader MotionHeader(int frameCount)
+        internal static FrameVideoStreamHeader MotionHeader(int frameCount)
         {
             return new FrameVideoStreamHeader
             {
@@ -458,7 +458,7 @@ namespace Brian.FrameVideo.Tests
             };
         }
 
-        static void WriteEmptyFrames(FrameVideoStreamWriter writer, int count)
+        internal static void WriteEmptyFrames(FrameVideoStreamWriter writer, int count)
         {
             for (int i = 0; i < count; i++)
             {
