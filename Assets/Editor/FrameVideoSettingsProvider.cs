@@ -14,8 +14,8 @@ namespace Brian.FrameVideo
         /// <summary>Where the first edit creates the settings asset.</summary>
         internal const string AssetPath = "Assets/Resources/" + FrameVideoSettings.ResourceName + ".asset";
 
-        static readonly GUIContent MaxAutoFileLabel = new GUIContent("Max Auto File Size (MB)");
-        static readonly GUIContent CacheBudgetLabel = new GUIContent("Cache Budget (MB)");
+        static readonly GUIContent MaxAutoFileLabel = new GUIContent("Max In-Memory Video Size (MB)");
+        static readonly GUIContent CacheBudgetLabel = new GUIContent("Memory Budget (MB)");
 
         [SettingsProvider]
         static SettingsProvider Create()
@@ -39,10 +39,7 @@ namespace Brian.FrameVideo
             FrameVideoSettings settings = FrameVideoSettings.Current;
             SerializedObject serialized = new SerializedObject(settings);
 
-            EditorGUILayout.LabelField("Which videos play from memory. A video's Load Type, in its inspector, picks Auto, Streaming or Compressed In Memory, "
-                + "and a surface's Compressed In Memory overrides it. These limits apply to Auto videos. They and each video's Load Type ship with builds.",
-                EditorStyles.wordWrappedLabel);
-            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Auto Load Type Settings", EditorStyles.boldLabel);
 
             EditorGUI.BeginChangeCheck();
             SerializedProperty maxAutoFile = serialized.FindProperty(nameof(FrameVideoSettings.maxAutoFileMegabytes));
@@ -64,10 +61,6 @@ namespace Brian.FrameVideo
 
                 settings.Apply();
             }
-
-            EditorGUILayout.Space();
-            string where = EditorUtility.IsPersistent(settings) ? AssetDatabase.GetAssetPath(settings) : AssetPath + ", on the first change";
-            EditorGUILayout.LabelField($"Saved in {where}.", EditorStyles.miniLabel);
         }
 
         /// <summary>

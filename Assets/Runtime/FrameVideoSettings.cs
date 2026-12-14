@@ -15,26 +15,21 @@ namespace Brian.FrameVideo
         public const string ResourceName = "FrameVideoSettings";
 
         /// <summary>The tooltip of a video's Load Type, in the video's inspector.</summary>
-        internal const string LoadTypeTooltip = "Whether the video plays from disk or from memory. "
-            + "Auto loads it once a second surface plays it, if it fits the per-file limit and the budget in Project Settings > Frame Video. "
-            + "Streaming plays it from disk, but a surface that opens it after another surface started loading it reads the copy in memory. "
-            + "Compressed In Memory loads it when the first surface opens it, whatever its size, and warns when that passes the budget. "
-            + "A surface's Compressed In Memory overrides it. "
-            + "It's saved in the Frame Video settings asset, not the import settings, so changing it doesn't bake the video again.";
+        internal const string LoadTypeTooltip = "Auto: loads the video into memory when several surfaces play it.\n"
+            + "Streaming: plays from disk.\n"
+            + "Compressed In Memory: always loads into memory. Use it for loops that must not hitch.";
 
         const long Megabyte = 1024 * 1024;
 
-        [Tooltip("The largest video, in MB, that loads into memory when set to Auto. A larger Auto video always plays from disk. "
-                 + "Videos set to Compressed In Memory ignore it.")]
+        [Tooltip("Larger videos play from disk.")]
         [Min(0)]
         public int maxAutoFileMegabytes = 32;
 
-        [Tooltip("The most memory, in MB, that every video loaded into memory may hold together. Auto videos stop loading here. "
-                 + "Videos set to Compressed In Memory still load past it, with a warning naming the loaded videos.")]
+        [Tooltip("Once videos in memory use this much, the rest play from disk.")]
         [Min(0)]
         public int cacheBudgetMegabytes = 64;
 
-        [Tooltip("Each video's Load Type, by the video's GUID. A video with no entry is Auto. The video's inspector edits them.")]
+        [Tooltip("Load Types set in each video's inspector.")]
         [SerializeField]
         List<FrameVideoLoadTypeEntry> loadTypes = new List<FrameVideoLoadTypeEntry>();
 

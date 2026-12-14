@@ -499,7 +499,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(clips[3].isLoaded);
             Assert.AreEqual(80 * Kilobyte, HeldBytesSinceStart());
             Assert.AreEqual(1, warnings.Count);
-            StringAssert.Contains("hold 80 KB, past the cache budget of 64 KB", warnings[0]);
+            StringAssert.Contains("Frame videos in memory use 80 KB, over the 64 KB Memory Budget in Project Settings > Frame Video.", warnings[0]);
             StringAssert.Contains("Loaded: A (20 KB), B (20 KB), C (20 KB), D (20 KB).", warnings[0]);
         }
 

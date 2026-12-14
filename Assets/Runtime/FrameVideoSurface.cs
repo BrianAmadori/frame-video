@@ -52,9 +52,7 @@ namespace Brian.FrameVideo
         [Min(0)]
         public int materialIndex;
 
-        internal const string CompressedInMemoryTooltip = "Loads the video's packed stream into memory when this surface is enabled, before its first play, "
-            + "whatever the video's Load Type, so its first loop has no hitch. Every surface playing the video then reads that copy. "
-            + "It can only raise the video's setting: off, the video's Load Type decides.";
+        internal const string CompressedInMemoryTooltip = "Loads the video into memory before it plays, so its first loop doesn't hitch. Overrides the video's Load Type.";
 
         FrameVideoReader reader;
 

@@ -236,8 +236,8 @@ namespace Brian.FrameVideo
             foreach (FrameVideoSharedStream shared in loaded)
                 parts.Add($"{shared.name} ({FormatSize(shared.length)})");
 
-            return $"Frame videos loaded into memory hold {FormatSize(heldBytesValue)}, past the cache budget of {FormatSize(maxHeldBytesValue)} "
-                + $"in Project Settings > Frame Video, because a video or surface is set to Compressed In Memory. Loaded: {string.Join(", ", parts)}.";
+            return $"Frame videos in memory use {FormatSize(heldBytesValue)}, over the {FormatSize(maxHeldBytesValue)} Memory Budget "
+                + $"in Project Settings > Frame Video. Loaded: {string.Join(", ", parts)}.";
         }
 
         /// <summary>A size for a message: whole bytes, KB or MB, with 1024 bytes to the KB.</summary>
