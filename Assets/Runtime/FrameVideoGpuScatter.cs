@@ -43,6 +43,8 @@ namespace Brian.FrameVideo
         static readonly int EmptyBlockId = Shader.PropertyToID("_EmptyBlock");
         static readonly int TargetBc1Id = Shader.PropertyToID("_TargetBc1");
         static readonly int TargetBc7Id = Shader.PropertyToID("_TargetBc7");
+        static readonly int SourceBc1Id = Shader.PropertyToID("_SourceBc1");
+        static readonly int SourceBc7Id = Shader.PropertyToID("_SourceBc7");
         static readonly int ReadBackId = Shader.PropertyToID("_ReadBack");
 
         /// <summary>The self-test's result per block size, once it has run.</summary>
@@ -80,7 +82,7 @@ namespace Brian.FrameVideo
             bool canTry = SystemInfo.supportsComputeShaders
                 && Array.IndexOf(ProvenDevices, SystemInfo.graphicsDeviceType) >= 0
                 && SystemInfo.IsFormatSupported(TargetFormat(blockSize), FormatUsage.LoadStore)
-                && SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(textureFormat, false), FormatUsage.Sample)
+                && SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(textureFormat, true), FormatUsage.Sample)
                 && LoadShader()
                 && ScatterShader.IsSupported(KernelFor(blockSize));
 
@@ -131,9 +133,23 @@ namespace Brian.FrameVideo
             };
 
             RenderTexture target = RenderTexture.GetTemporary(descriptor);
-            if (!target.IsCreated())
-                target.Create();
 
+            try
+            {
+                if (!target.IsCreated())
+                    target.Create();
+
+                Scatter(frame, kernel, blockSize, blocksWide, blocksHigh, target, texture);
+            }
+            finally
+            {
+                // The commands run in order, so the pool can hand the target to the next surface at once.
+                RenderTexture.ReleaseTemporary(target);
+            }
+        }
+
+        void Scatter(FrameVideoStoredFrame frame, int kernel, int blockSize, int blocksWide, int blocksHigh, RenderTexture target, Texture2D texture)
+        {
             ScatterShader.SetBuffer(kernel, RunsId, runBuffer);
             ScatterShader.SetBuffer(kernel, BlocksId, blockBuffer);
             ScatterShader.SetInt(RunCountId, frame.runCount);
@@ -146,9 +162,6 @@ namespace Brian.FrameVideo
             // The element overload copies the whole mip. The overload with only source and destination checks that their sizes match,
             // and the target is 4 times smaller on each side than the texture.
             Graphics.CopyTexture(target, 0, 0, texture, 0, 0);
-
-            // The commands above run in order, so the pool can hand the target to the next surface at once.
-            RenderTexture.ReleaseTemporary(target);
         }
 
         /// <summary>Releases the buffers.</summary>
@@ -224,7 +237,7 @@ namespace Brian.FrameVideo
                 int kernel = blockSize == Bc1BlockSize ? ReadBc1Kernel : ReadBc7Kernel;
                 ScatterShader.SetInt(BlocksWideId, blocksWide);
                 ScatterShader.SetInt(BlocksHighId, blocksHigh);
-                ScatterShader.SetTexture(kernel, blockSize == Bc1BlockSize ? TargetBc1Id : TargetBc7Id, blocks);
+                ScatterShader.SetTexture(kernel, blockSize == Bc1BlockSize ? SourceBc1Id : SourceBc7Id, blocks);
                 ScatterShader.SetBuffer(kernel, ReadBackId, readBack);
                 ScatterShader.Dispatch(kernel, (blocksWide + ThreadGroupSize - 1) / ThreadGroupSize, (blocksHigh + ThreadGroupSize - 1) / ThreadGroupSize, 1);
 
@@ -295,7 +308,8 @@ namespace Brian.FrameVideo
 
             try
             {
-                texture = new Texture2D(pixels, pixels, textureFormat, false, true);
+                // sRGB, as a surface's frame texture is. Pure red, white and black decode the same either way.
+                texture = new Texture2D(pixels, pixels, textureFormat, false, false);
                 texture.hideFlags = HideFlags.HideAndDontSave;
                 texture.Apply(false, true);
 

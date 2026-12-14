@@ -25,6 +25,10 @@ uint4 _EmptyBlock;
 RWTexture2D<uint2> _TargetBc1;
 RWTexture2D<uint4> _TargetBc7;
 
+// The read kernels' block target, read only: a typed load from a writable R32G32 or R32G32B32A32 texture is optional on Direct3D 11.
+Texture2D<uint2> _SourceBc1;
+Texture2D<uint4> _SourceBc7;
+
 // Receives a block target's blocks in block order, for the read kernels.
 RWByteAddressBuffer _ReadBack;
 
@@ -85,7 +89,7 @@ void ReadBc1(uint3 id : SV_DispatchThreadID)
     if (id.x >= _BlocksWide || id.y >= _BlocksHigh)
         return;
 
-    _ReadBack.Store2((id.y * _BlocksWide + id.x) * 8, _TargetBc1[id.xy]);
+    _ReadBack.Store2((id.y * _BlocksWide + id.x) * 8, _SourceBc1[id.xy]);
 }
 
 [numthreads(8, 8, 1)]
@@ -94,5 +98,5 @@ void ReadBc7(uint3 id : SV_DispatchThreadID)
     if (id.x >= _BlocksWide || id.y >= _BlocksHigh)
         return;
 
-    _ReadBack.Store4((id.y * _BlocksWide + id.x) * 16, _TargetBc7[id.xy]);
+    _ReadBack.Store4((id.y * _BlocksWide + id.x) * 16, _SourceBc7[id.xy]);
 }
