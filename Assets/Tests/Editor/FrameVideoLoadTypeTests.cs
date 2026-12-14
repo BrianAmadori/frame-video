@@ -109,7 +109,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsNotNull(reader.Take(video, 0));
 
             Assert.AreEqual(1, FrameVideoStreamCache.loadCount - loadCountAtStart);
-            Assert.AreEqual(video.streamBytes, FrameVideoStreamCache.heldBytes - heldBytesAtStart);
+            Assert.AreEqual(StreamFileLength(video), FrameVideoStreamCache.heldBytes - heldBytesAtStart);
         }
 
         [Test]
@@ -141,10 +141,16 @@ namespace Brian.FrameVideo.Tests
 
             // The surface beats the clip's Streaming, and one surface is enough.
             Assert.AreEqual(1, FrameVideoStreamCache.loadCount - loadCountAtStart);
-            Assert.AreEqual(video.streamBytes, FrameVideoStreamCache.heldBytes - heldBytesAtStart);
+            Assert.AreEqual(StreamFileLength(video), FrameVideoStreamCache.heldBytes - heldBytesAtStart);
 
             holder.SetActive(false);
             Assert.AreEqual(0, FrameVideoStreamCache.heldBytes - heldBytesAtStart);
+        }
+
+        /// <summary>The size of the video's baked stream file, which the cache counts. Only the importer sets <see cref="FrameVideo.streamBytes"/>.</summary>
+        static long StreamFileLength(FrameVideo video)
+        {
+            return new FileInfo(video.streamPath).Length;
         }
 
         FrameVideoReader NewReader()
