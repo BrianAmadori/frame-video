@@ -55,6 +55,7 @@ namespace Brian.FrameVideo.Tests
             readers.Clear();
             objects.Clear();
             FrameVideoSettings.SetCurrent(settingsAtStart);
+            FrameVideoGpuScatter.isEnabled = true;
             FrameVideoStreamCache.maxStreamSize = maxStreamSizeAtStart;
             FrameVideoStreamCache.maxHeldBytes = maxHeldBytesAtStart;
 
@@ -125,9 +126,15 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, FrameVideoStreamCache.heldBytes - heldBytesAtStart);
         }
 
+        /// <remarks>
+        /// Runs once with the GPU path allowed and once with it off, since the two read frames in different layouts:
+        /// the reader the surface opens on enable must be the one its first frame reads with, or the file loads twice.
+        /// Where the device can't take the GPU path, both runs take the CPU path.
+        /// </remarks>
         [Test]
-        public void Enable_SurfaceWithCompressedInMemory_LoadsBeforeItsFirstPlay()
+        public void Enable_SurfaceWithCompressedInMemory_LoadsBeforeItsFirstPlay([Values] bool allowsGpuPath)
         {
+            FrameVideoGpuScatter.isEnabled = allowsGpuPath;
             FrameVideo video = Keep(TestFrameVideos.BakeBlack(folder, "Twenty", 20));
             settings.SetLoadType(video.streamId, FrameVideoLoadType.Streaming);
             GameObject holder = Keep(new GameObject("Surface"));

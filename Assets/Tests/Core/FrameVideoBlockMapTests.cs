@@ -210,6 +210,129 @@ namespace Brian.FrameVideo.Tests
             Assert.Throws<InvalidDataException>(() => FrameVideoBlockMap.Expand(frameData.ToArray(), frameData.Count, 4, Filled(8, 0x00), new byte[32]));
         }
 
+        [Test]
+        public void GetStoredRuns_ListsEachStoredRunWithItsFirstStoredBlock()
+        {
+            // The map 2,3,1,2 over 8 blocks: 2 empty, 3 stored, 1 empty, 2 stored.
+            List<byte> frameData = new List<byte> { 2, 3, 1, 2 };
+            frameData.AddRange(Filled(5 * 8, 0x33));
+            int[] runs = null;
+
+            int runCount = FrameVideoBlockMap.GetStoredRuns(frameData.ToArray(), frameData.Count, 8, 8, ref runs, out int storedStart);
+
+            Assert.AreEqual(2, runCount);
+            Assert.AreEqual(4, storedStart, "the stored blocks start after the 4-byte map");
+            CollectionAssert.AreEqual(new[] { 2, 3, 0, 6, 2, 3 }, Head(runs, runCount));
+        }
+
+        [Test]
+        public void GetStoredRuns_EveryBlockStored_GivesOneRun()
+        {
+            List<byte> frameData = new List<byte> { 0, 4 };
+            frameData.AddRange(Filled(4 * 16, 0x44));
+            int[] runs = new int[0];
+
+            int runCount = FrameVideoBlockMap.GetStoredRuns(frameData.ToArray(), frameData.Count, 4, 16, ref runs, out int storedStart);
+
+            Assert.AreEqual(1, runCount);
+            Assert.AreEqual(2, storedStart);
+            CollectionAssert.AreEqual(new[] { 0, 4, 0 }, Head(runs, runCount));
+        }
+
+        [Test]
+        public void GetStoredRuns_NoBlockStored_GivesNoRuns()
+        {
+            byte[] frameData = { 4 };
+            int[] runs = null;
+
+            int runCount = FrameVideoBlockMap.GetStoredRuns(frameData, frameData.Length, 4, 8, ref runs, out int storedStart);
+
+            Assert.AreEqual(0, runCount);
+            Assert.AreEqual(1, storedStart);
+        }
+
+        [Test]
+        public void GetStoredRuns_GrowsASmallRunArray()
+        {
+            // Stored 1,0,1,0,1,0 gives 3 runs, more than an array of one run holds.
+            List<byte> frameData = new List<byte> { 0, 1, 1, 1, 1, 1, 1 };
+            frameData.AddRange(Filled(3 * 8, 0x55));
+            int[] runs = new int[FrameVideoBlockMap.IntsPerRun];
+
+            int runCount = FrameVideoBlockMap.GetStoredRuns(frameData.ToArray(), frameData.Count, 6, 8, ref runs, out _);
+
+            Assert.AreEqual(3, runCount);
+            CollectionAssert.AreEqual(new[] { 0, 1, 0, 2, 1, 1, 4, 1, 2 }, Head(runs, runCount));
+        }
+
+        [Test]
+        public void GetStoredRuns_RejectsStoredBlocksOneByteShort()
+        {
+            // The map 0,1,3 stores one 8-byte block, but only 7 bytes follow it.
+            List<byte> frameData = new List<byte> { 0, 1, 3 };
+            frameData.AddRange(Filled(7, 0x11));
+            int[] runs = null;
+
+            Assert.Throws<InvalidDataException>(() => FrameVideoBlockMap.GetStoredRuns(frameData.ToArray(), frameData.Count, 4, 8, ref runs, out _));
+        }
+
+        [Test]
+        public void GetStoredRuns_PlacingEachRunInAnEmptyFrame_MatchesExpand()
+        {
+            // The GPU path places the stored blocks by their runs. Doing the same on the CPU must rebuild what Expand rebuilds.
+            Random random = new Random(7);
+            const int BlockCount = 300;
+            const int BlockSize = 8;
+            byte[] emptyBlock = Filled(BlockSize, 0x00);
+
+            for (int frame = 0; frame < 3; frame++)
+            {
+                bool[] stored = new bool[BlockCount];
+                for (int i = 0; i < BlockCount; i++)
+                {
+                    stored[i] = random.Next(3) == 0;
+                }
+
+                MemoryStream data = new MemoryStream();
+                FrameVideoBlockMap.Write(stored, data);
+                for (int i = 0; i < BlockCount; i++)
+                {
+                    if (!stored[i])
+                        continue;
+
+                    byte[] block = new byte[BlockSize];
+                    random.NextBytes(block);
+                    data.Write(block, 0, BlockSize);
+                }
+
+                byte[] frameData = data.ToArray();
+                byte[] expanded = new byte[BlockCount * BlockSize];
+                FrameVideoBlockMap.Expand(frameData, frameData.Length, BlockCount, emptyBlock, expanded);
+
+                int[] runs = null;
+                int runCount = FrameVideoBlockMap.GetStoredRuns(frameData, frameData.Length, BlockCount, BlockSize, ref runs, out int storedStart);
+                byte[] placed = new byte[BlockCount * BlockSize];
+
+                for (int run = 0; run < runCount; run++)
+                {
+                    int firstBlock = runs[run * FrameVideoBlockMap.IntsPerRun];
+                    int length = runs[run * FrameVideoBlockMap.IntsPerRun + 1];
+                    int firstStored = runs[run * FrameVideoBlockMap.IntsPerRun + 2];
+                    Buffer.BlockCopy(frameData, storedStart + firstStored * BlockSize, placed, firstBlock * BlockSize, length * BlockSize);
+                }
+
+                CollectionAssert.AreEqual(expanded, placed, $"frame {frame}");
+            }
+        }
+
+        /// <summary>Returns the first <paramref name="runCount"/> runs of <paramref name="runs"/>.</summary>
+        static int[] Head(int[] runs, int runCount)
+        {
+            int[] head = new int[runCount * FrameVideoBlockMap.IntsPerRun];
+            Array.Copy(runs, head, head.Length);
+            return head;
+        }
+
         static byte[] MakeFrame(int width, int height, byte r, byte g, byte b, byte a)
         {
             byte[] pixels = new byte[width * height * 4];

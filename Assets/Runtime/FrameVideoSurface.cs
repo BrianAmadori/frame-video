@@ -62,6 +62,9 @@ namespace Brian.FrameVideo
         /// <summary>The current frame's texture, or null before the first frame.</summary>
         Texture2D texture => frameTextures.current;
 
+        /// <summary>The textures the surface shows, for tests.</summary>
+        internal FrameVideoFrameTextures textures => frameTextures;
+
         /// <summary>How far playback is from the shown frame toward the next, 0 to below 1, for a video baked with motion. Set with the frame.</summary>
         double shownFraction;
 
@@ -959,16 +962,20 @@ namespace Brian.FrameVideo
 
             if (!isShown)
             {
-                if (reader == null)
-                    reader = new FrameVideoReader();
+                // The GPU path uploads only the stored blocks. Where the device can't place them, the CPU rebuilds and uploads the full frame.
+                FrameVideoFrameLayout layout = LayoutFor(frameVideo);
+                bool placesOnGpu = layout == FrameVideoFrameLayout.StoredRuns;
+                EnsureReader(layout);
 
                 reader.compressedInMemory = compressedInMemory;
                 int missesBefore = reader.missCount;
-                byte[] pixels;
+                byte[] pixels = null;
+                FrameVideoStoredFrame stored = default;
+                bool isRead;
                 using (TakeMarker.Auto())
-                    pixels = reader.Take(frameVideo, frame);
+                    isRead = placesOnGpu ? reader.TakeStored(frameVideo, frame, out stored) : (pixels = reader.Take(frameVideo, frame)) != null;
 
-                if (pixels == null)
+                if (!isRead)
                 {
                     ShowNothing();
                     ReportError(frameVideo, frame);
@@ -981,8 +988,12 @@ namespace Brian.FrameVideo
                 FrameVideoStreamHeader header = reader.header;
                 using (UploadMarker.Auto())
                 {
-                    frameTextures.Prepare(header, streamPath, frameVideo.name);
-                    frameTextures.ShowFrame(frame, pixels);
+                    frameTextures.Prepare(header, streamPath, frameVideo.name, placesOnGpu);
+
+                    if (placesOnGpu)
+                        frameTextures.ShowStoredFrame(frame, stored);
+                    else
+                        frameTextures.ShowFrame(frame, pixels);
                 }
 
                 shownVideo = frameVideo;
@@ -1302,11 +1313,35 @@ namespace Brian.FrameVideo
             if (!isWanted)
                 return;
 
-            if (reader == null)
-                reader = new FrameVideoReader();
-
+            // The reader the first frame will use, so the frame path keeps it and its loaded file.
+            EnsureReader(LayoutFor(video));
             reader.compressedInMemory = true;
             reader.Prepare(video);
+        }
+
+        /// <summary>
+        /// The layout this surface reads <paramref name="frameVideo"/> in: stored runs where the GPU places the stored blocks,
+        /// otherwise expanded frames, which the CPU uploads whole.
+        /// </summary>
+        static FrameVideoFrameLayout LayoutFor(FrameVideo frameVideo)
+        {
+            if (FrameVideoGpuScatter.IsSupported(frameVideo.textureFormat))
+                return FrameVideoFrameLayout.StoredRuns;
+
+            return FrameVideoFrameLayout.Expanded;
+        }
+
+        /// <summary>Makes <see cref="reader"/> one that reads in <paramref name="layout"/>, replacing a reader with another layout.</summary>
+        void EnsureReader(FrameVideoFrameLayout layout)
+        {
+            if (reader != null && reader.layout != layout)
+            {
+                reader.Dispose();
+                reader = null;
+            }
+
+            if (reader == null)
+                reader = new FrameVideoReader(layout);
         }
 
         void Release()
