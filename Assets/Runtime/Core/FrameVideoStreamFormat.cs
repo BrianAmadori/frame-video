@@ -66,6 +66,15 @@ namespace Brian.FrameVideo
         /// <summary>The numeric value of Unity's <c>TextureFormat.BC7</c>.</summary>
         public const int Bc7TextureFormat = 25;
 
+        /// <summary>The numeric value of Unity's <c>TextureFormat.ETC2_RGB</c>.</summary>
+        public const int Etc2RgbTextureFormat = 45;
+
+        /// <summary>The numeric value of Unity's <c>TextureFormat.ETC2_RGBA8</c>.</summary>
+        public const int Etc2RgbaTextureFormat = 47;
+
+        /// <summary>The numeric value of Unity's <c>TextureFormat.ASTC_4x4</c>. ASTC 5x5, 6x6 and 8x8 follow it, 49 to 51.</summary>
+        public const int Astc4x4TextureFormat = 48;
+
 
         /// <summary>
         /// Reads the header and the frame table from the start of <paramref name="stream"/>.
