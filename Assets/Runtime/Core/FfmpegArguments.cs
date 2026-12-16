@@ -114,6 +114,17 @@ namespace Brian.FrameVideo
         /// <param name="rules">The command-line rules to quote the paths by.</param>
         public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, IReadOnlyList<int> droppedFrames, string outputPath, CommandLineRules rules)
         {
+            return EncodeImages(inputPattern, width, height, frameRate, quality, hasAlpha, droppedFrames, null, outputPath, rules);
+        }
+
+        /// <summary>
+        /// Returns the ffmpeg arguments that encode a numbered image sequence into one video, as the overload without
+        /// <paramref name="color"/> does, with the color step <paramref name="color"/> describes for linear float images such as EXR.
+        /// With a color step, ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
+        /// </summary>
+        /// <param name="color">The step from linear light to sRGB, or null for images that already hold display color.</param>
+        public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, IReadOnlyList<int> droppedFrames, LinearToSrgb color, string outputPath, CommandLineRules rules)
+        {
             StringBuilder arguments = new StringBuilder("-v error -nostdin -y -progress pipe:1 ");
             arguments.Append("-framerate ").Append(frameRate).Append(" -start_number 0 -i ").Append(Quote(inputPattern, rules));
 
@@ -128,6 +139,10 @@ namespace Brian.FrameVideo
             bool isOddSize = addedColumns > 0 || addedRows > 0;
             if (isOddSize)
                 filters = $"pad={width + addedColumns}:{height + addedRows}:0:0,fillborders=right={addedColumns}:bottom={addedRows}:mode=smear," + filters;
+
+            // The color step comes before the pad, so the padding repeats sRGB pixels. The frames stay float until scale turns them into YUV.
+            if (color != null)
+                filters = LinearToSrgbFilters(color) + "," + filters;
 
             // select comes first, so its frame number n counts the images as they are numbered.
             bool dropsFrames = droppedFrames.Count > 0;
@@ -157,6 +172,80 @@ namespace Brian.FrameVideo
 
             arguments.Append(' ').Append(Quote(outputPath, rules));
             return arguments.ToString();
+        }
+
+        /// <summary>
+        /// The filters that bring any EXR, half or float, with or without alpha, to 32-bit float RGBA without clipping light above 1.
+        /// swscale clips floats to 1 whenever it changes the pixel format, so zscale makes the change. Any chain that reads EXR light starts with these.
+        /// </summary>
+        public const string LinearFloatFilters = "zscale,format=gbrapf32le";
+
+        /// <summary>
+        /// Returns the filters that turn linear float frames into sRGB float frames: <see cref="LinearFloatFilters"/>, then unpremultiply when
+        /// <see cref="LinearToSrgb.unpremultiplies"/>, then the exposure, then the sRGB curve through lut1d and <see cref="SrgbCube"/>.
+        /// ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
+        /// </summary>
+        public static string LinearToSrgbFilters(LinearToSrgb step)
+        {
+            // Three decimals at most, with a dot whatever the machine's culture.
+            string exposure = step.exposure.ToString("0.###", CultureInfo.InvariantCulture);
+            StringBuilder filters = new StringBuilder(LinearFloatFilters).Append(',');
+
+            if (step.unpremultiplies)
+                filters.Append("unpremultiply=inplace=1,");
+
+            // black=0 keeps exposure a plain multiply of the color. It leaves alpha alone.
+            filters.Append("exposure=exposure=").Append(exposure).Append(":black=0,");
+            filters.Append("lut1d=file=").Append(SrgbCube.FileName).Append(":interp=linear");
+            return filters.ToString();
+        }
+
+        /// <summary>
+        /// Returns the ffmpeg arguments that decode every image of the ffconcat list at <paramref name="concatListPath"/>, in order, one frame each,
+        /// to raw RGBA with the bottom row first, on standard output or to <paramref name="outputPath"/>.
+        /// With <paramref name="color"/>, linear images go through that color step first, and ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
+        /// </summary>
+        /// <param name="concatListPath">The list, as <see cref="ConcatList"/> writes it.</param>
+        /// <param name="color">The step from linear light to sRGB, or null to decode the pixels as they are.</param>
+        /// <param name="outputPath">Where the frames go, such as a named pipe. Null for standard output.</param>
+        /// <param name="rules">The command-line rules to quote the paths by.</param>
+        public static string DecodeImages(string concatListPath, LinearToSrgb color, string outputPath, CommandLineRules rules)
+        {
+            StringBuilder arguments = new StringBuilder("-v error -nostdin -f concat -safe 0 -i ").Append(Quote(concatListPath, rules));
+
+            string filters = "vflip";
+            if (color != null)
+                filters = LinearToSrgbFilters(color) + "," + filters;
+
+            // passthrough keeps one frame per image, at the times the list gives, with no output rate to fill in or drop frames for.
+            arguments.Append(" -vf ").Append(Quote(filters, rules));
+            arguments.Append(" -fps_mode passthrough -f rawvideo -pix_fmt rgba");
+
+            if (outputPath == null)
+            {
+                arguments.Append(" -");
+                return arguments.ToString();
+            }
+
+            arguments.Append(" -avioflags direct -y ").Append(Quote(outputPath, rules));
+            return arguments.ToString();
+        }
+
+        /// <summary>
+        /// Returns the text of an ffconcat list of <paramref name="images"/>, in order: a file line each, with the path in single quotes
+        /// and any single quote in it written as '\'', then a duration line. An image has no duration of its own, and without one
+        /// ffmpeg gives several images the same time and drops some of them.
+        /// </summary>
+        public static string ConcatList(IReadOnlyList<string> images)
+        {
+            StringBuilder list = new StringBuilder("ffconcat version 1.0\n");
+
+            for (int i = 0; i < images.Count; i++)
+            {
+                list.Append("file '").Append(images[i].Replace("'", "'\\''")).Append("'\nduration 1\n");
+            }
+
+            return list.ToString();
         }
 
         /// <summary>Returns the filter that keeps every frame but <paramref name="droppedFrames"/>, such as select='not(eq(n\,1)+eq(n\,6))'.</summary>

@@ -129,6 +129,24 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
+        [Test]
+        public void HasAlphaChannel_TheFormatsEXRTGAAndTIFFDecodeTo()
+        {
+            // EXR decodes to gbrap or gbrp in 16 or 32-bit float, TGA to bgra or bgr24, and 16-bit TIFF to rgba64le or rgb48le.
+            string[] alphaFormats = { "gbrapf32le", "gbrapf16le", "bgra", "rgba64le" };
+            string[] opaqueFormats = { "gbrpf32le", "gbrpf16le", "bgr24", "rgb48le" };
+
+            for (int i = 0; i < alphaFormats.Length; i++)
+            {
+                Assert.IsTrue(FfmpegProbe.HasAlphaChannel(alphaFormats[i]), alphaFormats[i]);
+            }
+
+            for (int i = 0; i < opaqueFormats.Length; i++)
+            {
+                Assert.IsFalse(FfmpegProbe.HasAlphaChannel(opaqueFormats[i]), opaqueFormats[i]);
+            }
+        }
+
         static string StreamJson(string streamMembers)
         {
             return "{ \"streams\": [ { " + streamMembers + " } ], \"format\": { \"duration\": \"1.0\" } }";
