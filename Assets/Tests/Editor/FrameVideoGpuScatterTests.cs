@@ -4,6 +4,7 @@ using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using Object = UnityEngine.Object;
 using Random = System.Random;
 
@@ -284,6 +285,32 @@ namespace Brian.FrameVideo.Tests
 
             Assert.IsFalse(FrameVideoGpuScatter.IsSupported(TextureFormat.DXT1));
             Assert.IsFalse(FrameVideoGpuScatter.IsSupported(TextureFormat.BC7));
+        }
+
+        [TestCase(TextureFormat.DXT1, TextureFormat.ETC2_RGB)]
+        [TestCase(TextureFormat.BC7, TextureFormat.ETC2_RGBA8)]
+        [TestCase(TextureFormat.BC7, TextureFormat.ASTC_4x4)]
+        public void IsSupported_AfterAFormatOfTheSameBlockSizePasses_StillTestsItsOwnFormat(TextureFormat passing, TextureFormat unsampled)
+        {
+            // Keyed by block size, the self-test's result for BC1 would answer for ETC2 RGB, which this GPU can't sample.
+            FrameVideoGpuScatter.ForgetSelfTests();
+            IgnoreUnlessSupported(passing);
+            if (SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(unsampled, true), FormatUsage.Sample))
+                Assert.Ignore($"{SystemInfo.graphicsDeviceType} samples {unsampled}, so this check needs a GPU that doesn't.");
+
+            Assert.IsFalse(FrameVideoGpuScatter.IsSupported(unsampled));
+        }
+
+        [Test]
+        public void TryKnownBlock_Bc1IsRed_AndBc7IsOpaqueWhite()
+        {
+            Assert.IsTrue(FrameVideoGpuScatter.TryKnownBlock(FrameVideoBlockFormat.Bc1, out byte[] bc1, out Color32 bc1Color));
+            CollectionAssert.AreEqual(new byte[] { 0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0 }, bc1);
+            Assert.AreEqual(new Color32(255, 0, 0, 255), bc1Color);
+
+            Assert.IsTrue(FrameVideoGpuScatter.TryKnownBlock(FrameVideoBlockFormat.Bc7, out byte[] bc7, out Color32 bc7Color));
+            CollectionAssert.AreEqual(new byte[] { 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0, 0, 0, 0, 0, 0, 0 }, bc7);
+            Assert.AreEqual(new Color32(255, 255, 255, 255), bc7Color);
         }
 
         static void IgnoreUnlessSupported(TextureFormat format)
