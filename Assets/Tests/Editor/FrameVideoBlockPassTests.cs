@@ -22,11 +22,25 @@ namespace Brian.FrameVideo.Tests
             Assert.IsNull(FrameVideoBlockPasses.For(FrameVideoBlockFormat.Bc1, strength));
         }
 
-        [Test]
-        public void For_Bc7_IsNoPass_WhateverTheStrength()
+        [TestCase(1)]
+        [TestCase(16)]
+        [TestCase(31)]
+        public void For_Bc7AboveStrength0_IsTheBc7RdoPassAtItsLambda(int strength)
         {
-            // The BC1 pass would read BC7's 16-byte blocks as pairs of BC1 blocks, so a format that doesn't allow it never gets it.
-            Assert.IsNull(FrameVideoBlockPasses.For(FrameVideoBlockFormat.Bc7, 16));
+            // BC7 gets its own pass, never the BC1 one, which would read its 16-byte blocks as pairs of BC1 blocks.
+            IFrameVideoBlockPass pass = FrameVideoBlockPasses.For(FrameVideoBlockFormat.Bc7, strength);
+
+            Assert.IsInstanceOf<FrameVideoBc7RdoPass>(pass);
+            Assert.AreEqual(FrameVideoBc7Rdo.LambdaOf(strength), ((FrameVideoBc7RdoPass)pass).lambda);
+            Assert.IsTrue(pass.needsPixels);
+            Assert.AreEqual(FrameVideoBc7Rdo.ScratchBytes, pass.scratchBytes);
+        }
+
+        [TestCase(0)]
+        [TestCase(-3)]
+        public void For_Bc7AtStrength0OrBelow_IsNoPass(int strength)
+        {
+            Assert.IsNull(FrameVideoBlockPasses.For(FrameVideoBlockFormat.Bc7, strength));
         }
 
         [Test]

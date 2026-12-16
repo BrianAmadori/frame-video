@@ -356,19 +356,43 @@ namespace Brian.FrameVideo.Tests
 
         // 23 BC1 frames of 512x512 run past one chunk, so frames take their blocks and pixels from two chunks. Frame 5 repeats frame 4.
         [Test]
-        public void BakeFrames_CompressionStrength_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
+        public unsafe void BakeFrames_CompressionStrength_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
         {
-            const int Width = 512;
-            const int Height = 512;
-            const int FrameCount = 23;
             const int Lambda = 16;
-            List<byte[]> frames = PatternFrames(Width, Height, FrameCount, false);
+            int changedBlocks = AssertBakeIsPlainBlocksAfterPass(512, 512, 23, false, Lambda, (blocks, pixels, count, scratch) =>
+                FrameVideoBc1Rdo.Apply(blocks, pixels, count, Lambda, 0, scratch), FrameVideoBc1Rdo.ScratchBytes);
+
+            Assert.Greater(changedBlocks, 0, "the pass changed no block, so the test compares nothing");
+        }
+
+        // BC7 frames with alpha: the stream is the plain bake's blocks after the BC7 pass at the strength's lambda, on one thread or four.
+        [Test]
+        public unsafe void BakeFrames_CompressionStrengthOnBc7_WritesThePlainBlocksAfterTheBc7PassOverTheirOwnPixels()
+        {
+            const int Strength = 1000;
+            int lambda = FrameVideoBc7Rdo.LambdaOf(Strength);
+            int changedBlocks = AssertBakeIsPlainBlocksAfterPass(256, 128, 7, true, Strength, (blocks, pixels, count, scratch) =>
+                FrameVideoBc7Rdo.Apply(blocks, pixels, count, lambda, scratch), FrameVideoBc7Rdo.ScratchBytes);
+
+            Assert.Greater(changedBlocks, 0, "the pass changed no block, so the test compares nothing");
+        }
+
+        unsafe delegate int PassCall(byte* blocks, byte* pixels, int count, byte* scratch);
+
+        /// <summary>
+        /// Bakes the pattern frames plain, then at <paramref name="strength"/> on one thread and on four, and checks the two RDO bakes are the same file,
+        /// smaller than the plain one, and that each frame is the plain frame's blocks after <paramref name="pass"/> over their own pixels.
+        /// Returns how many blocks the pass changed.
+        /// </summary>
+        int AssertBakeIsPlainBlocksAfterPass(int width, int height, int frameCount, bool hasAlpha, int strength, PassCall pass, int scratchBytes)
+        {
+            List<byte[]> frames = PatternFrames(width, height, frameCount, hasAlpha);
             video.losslessPass = FrameVideoLosslessPass.Lz4;
 
-            byte[] plain = BakeOnThreads(frames, Width, Height, false, 4, "Plain.fvstream");
-            video.compressionStrength = Lambda;
-            byte[] oneThread = BakeOnThreads(frames, Width, Height, false, 1, "RdoOneThread.fvstream");
-            byte[] fourThreads = BakeOnThreads(frames, Width, Height, false, 4, "RdoFourThreads.fvstream");
+            byte[] plain = BakeOnThreads(frames, width, height, hasAlpha, 4, "Plain.fvstream");
+            video.compressionStrength = strength;
+            byte[] oneThread = BakeOnThreads(frames, width, height, hasAlpha, 1, "RdoOneThread.fvstream");
+            byte[] fourThreads = BakeOnThreads(frames, width, height, hasAlpha, 4, "RdoFourThreads.fvstream");
 
             CollectionAssert.AreEqual(oneThread, fourThreads);
 
@@ -378,9 +402,9 @@ namespace Brian.FrameVideo.Tests
             {
                 FrameVideoStreamHeader plainHeader = FrameVideoStreamFormat.ReadHeader(plainStream);
                 FrameVideoStreamHeader rdoHeader = FrameVideoStreamFormat.ReadHeader(rdoStream);
-                Assert.AreEqual(FrameCount, rdoHeader.frameCount);
+                Assert.AreEqual(frameCount, rdoHeader.frameCount);
 
-                for (int frame = 0; frame < FrameCount; frame++)
+                for (int frame = 0; frame < frameCount; frame++)
                 {
                     int plainSize = TestFrameVideos.ReadUnpackedFrame(plainStream, plainHeader, frame, out byte[] plainData);
                     int rdoSize = TestFrameVideos.ReadUnpackedFrame(rdoStream, rdoHeader, frame, out byte[] rdoData);
@@ -388,35 +412,35 @@ namespace Brian.FrameVideo.Tests
 
                     bool[] stored = new bool[plainHeader.blockCount];
                     int mapLength = FrameVideoBlockMap.Read(plainData, plainSize, plainHeader.blockCount, stored);
-                    int storedCount = (plainSize - mapLength) / 8;
+                    int storedCount = (plainSize - mapLength) / plainHeader.blockSize;
 
                     // Each stored block's 16 pixels, in stream order, from the frame as baked: a whole number of blocks, so no padding.
-                    byte[] pixels = new byte[storedCount * FrameVideoBc1Rdo.BlockPixelBytes];
+                    byte[] pixels = new byte[storedCount * FrameVideoBlockPacker.BlockPixelBytes];
                     int next = 0;
                     for (int block = 0; block < stored.Length; block++)
                     {
                         if (!stored[block])
                             continue;
 
-                        int blockX = block % (Width / 4);
-                        int blockY = block / (Width / 4);
+                        int blockX = block % (width / 4);
+                        int blockY = block / (width / 4);
                         for (int row = 0; row < 4; row++)
                         {
-                            System.Buffer.BlockCopy(frames[frame], ((blockY * 4 + row) * Width + blockX * 4) * 4, pixels, next * 64 + row * 16, 16);
+                            System.Buffer.BlockCopy(frames[frame], ((blockY * 4 + row) * width + blockX * 4) * 4, pixels, next * 64 + row * 16, 16);
                         }
 
                         next++;
                     }
 
                     byte[] expected = Slice(plainData, 0, plainSize);
-                    byte[] scratch = new byte[FrameVideoBc1Rdo.ScratchBytes];
+                    byte[] scratch = new byte[scratchBytes];
                     unsafe
                     {
                         fixed (byte* blocks = expected)
                         fixed (byte* pixelPointer = pixels)
                         fixed (byte* scratchPointer = scratch)
                         {
-                            changedBlocks += FrameVideoBc1Rdo.Apply(blocks + mapLength, pixelPointer, storedCount, Lambda, 0, scratchPointer);
+                            changedBlocks += pass(blocks + mapLength, pixelPointer, storedCount, scratchPointer);
                         }
                     }
 
@@ -424,21 +448,8 @@ namespace Brian.FrameVideo.Tests
                 }
             }
 
-            Assert.Greater(changedBlocks, 0, "the pass changed no block, so the test compares nothing");
-            Assert.Less(fourThreads.Length, plain.Length, "the pass should make the gradients' stream smaller");
-        }
-
-        [Test]
-        public void BakeFrames_CompressionStrengthOnBc7_WritesTheSameStreamAsWithout()
-        {
-            List<byte[]> frames = PatternFrames(256, 128, 7, true);
-            video.losslessPass = FrameVideoLosslessPass.Lz4;
-
-            byte[] without = BakeOnThreads(frames, 256, 128, true, 4, "Bc7.fvstream");
-            video.compressionStrength = 1000;
-            byte[] with = BakeOnThreads(frames, 256, 128, true, 4, "Bc7Rdo.fvstream");
-
-            CollectionAssert.AreEqual(without, with);
+            Assert.Less(fourThreads.Length, plain.Length, "the pass should make the stream smaller");
+            return changedBlocks;
         }
 
         static long StoredBlockCount(Stream stream, FrameVideoStreamHeader header)
