@@ -392,9 +392,45 @@ namespace Brian.FrameVideo
                 return true;
             }
 
+            if (format.Equals(FrameVideoBlockFormat.Etc2Rgb))
+            {
+                block = Etc2NearRed();
+                decoded = new Color32(253, 0, 0, 255);
+                return true;
+            }
+
+            if (format.Equals(FrameVideoBlockFormat.Etc2Rgba))
+            {
+                // EAC: base 255, multiplier 1, table 0, every index 0, which is -3, so alpha 252. Then the near-red color block.
+                block = new byte[16];
+                block[0] = 0xFF;
+                block[1] = 0x10;
+                Buffer.BlockCopy(Etc2NearRed(), 0, block, 8, 8);
+                decoded = new Color32(253, 0, 0, 252);
+                return true;
+            }
+
+            if (format.textureFormat == FrameVideoStreamFormat.Astc4x4TextureFormat)
+            {
+                // A void-extent block of opaque red: the same for ASTC with alpha or without.
+                block = FrameVideoBlockFormat.AstcVoidExtent(ushort.MaxValue, 0, 0, ushort.MaxValue);
+                decoded = new Color32(255, 0, 0, 255);
+                return true;
+            }
+
             block = null;
             decoded = default;
             return false;
+        }
+
+        /// <summary>
+        /// An ETC2 RGB block of (253, 0, 0). Individual mode with both base reds 15, which expands to 255, green and blue 0, and table 0.
+        /// The index msb plane all 1s and the lsb plane all 0s pick index 10, which is -2. No ETC2 block in this mode is pure red,
+        /// since one modifier moves every channel: +2 would make green and blue 2.
+        /// </summary>
+        static byte[] Etc2NearRed()
+        {
+            return new byte[] { 0xFF, 0, 0, 0, 0xFF, 0xFF, 0, 0 };
         }
 
         static bool IsClose(Color32 actual, Color32 expected)
