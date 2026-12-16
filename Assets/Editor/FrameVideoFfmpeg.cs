@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -201,6 +202,64 @@ namespace Brian.FrameVideo
                 return false;
 
             return TryFind(out ffmpegPath, out ffprobePath, out location);
+        }
+
+        /// <summary>The answers of <see cref="HasFilter"/>, by ffmpeg path and filter name, since asking runs ffmpeg.</summary>
+        static readonly Dictionary<string, bool> FilterAnswers = new Dictionary<string, bool>();
+
+        /// <summary>When set, <see cref="HasFilter"/> answers with it instead of asking ffmpeg, so a test can play an ffmpeg that lacks a filter.</summary>
+        internal static Func<string, string, bool> hasFilterForTests;
+
+        /// <summary>
+        /// Returns true when the ffmpeg at <paramref name="ffmpegPath"/> has the filter <paramref name="filterName"/>, such as zscale, which only builds
+        /// with libzimg have. It reads ffmpeg's filter list once per path and filter, and remembers the answer for the editor session.
+        /// Returns false when ffmpeg can't list its filters.
+        /// </summary>
+        public static bool HasFilter(string ffmpegPath, string filterName)
+        {
+            if (hasFilterForTests != null)
+                return hasFilterForTests(ffmpegPath, filterName);
+
+            string key = ffmpegPath + "|" + filterName;
+            if (FilterAnswers.TryGetValue(key, out bool known))
+                return known;
+
+            bool hasFilter;
+
+            try
+            {
+                hasFilter = ListsFilter(FfmpegProcess.Run(ffmpegPath, "-hide_banner -filters"), filterName);
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException)
+            {
+                Debug.LogWarning($"{ffmpegPath} couldn't list its filters: {exception.Message}");
+                return false;
+            }
+
+            FilterAnswers[key] = hasFilter;
+            return hasFilter;
+        }
+
+        /// <summary>
+        /// Returns true when <paramref name="filterList"/>, the output of ffmpeg -filters, names <paramref name="filterName"/>.
+        /// Each filter's line holds its flags, its name, its inputs and outputs such as V->V, then its description, so the name is the second word.
+        /// The name must match whole: scale isn't zscale.
+        /// </summary>
+        internal static bool ListsFilter(string filterList, string filterName)
+        {
+            string[] lines = filterList.Split('\n');
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] words = lines[i].Split(new[] { ' ', '\t', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+
+                // The legend above the list has the same shape, but no inputs and outputs such as V->V.
+                bool isFilterLine = words.Length >= 3 && words[2].Contains("->");
+                if (isFilterLine && words[1] == filterName)
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>

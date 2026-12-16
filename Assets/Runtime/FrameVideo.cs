@@ -110,6 +110,9 @@ namespace Brian.FrameVideo
         [Tooltip("The frames per second the video was encoded at from its image folder: the rate the images play at.")]
         public float encodeFrameRate;
 
+        [Tooltip("The stops of light the video's EXR images got before they became 8-bit color, or 0 for other images.")]
+        public float encodeExposure;
+
         [Tooltip("The name of the stream file in a build: the GUID of the video file.")]
         public string streamId;
 
@@ -132,6 +135,7 @@ namespace Brian.FrameVideo
             encodedFromGuid = settings.encodedFromGuid;
             encodeQuality = settings.encodeQuality;
             encodeFrameRate = settings.encodeFrameRate;
+            encodeExposure = settings.encodeExposure;
         }
 
         /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, the source's length.</summary>

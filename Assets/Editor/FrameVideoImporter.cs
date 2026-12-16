@@ -94,6 +94,10 @@ namespace Brian.FrameVideo
         [Tooltip("The frames per second this video was encoded at from its image folder: the rate the images play at.")]
         public float encodeFrameRate;
 
+        [Tooltip("Stops of light added to an EXR folder's images before they become 8-bit color: +1 doubles the light, -1 halves it. "
+                 + "Light still above 1 clips to white. Other images ignore it.")]
+        public float encodeExposure;
+
         [Tooltip("True once the user asked for this video's bake, with Bake, Apply or Create > Frame Video. It then bakes on every import, "
                  + "on a fresh clone too, even when it is over the bake-on-import limit.")]
         [HideInInspector]
@@ -122,6 +126,7 @@ namespace Brian.FrameVideo
             encodedFromGuid = encodedFromGuid,
             encodeQuality = encodeQuality,
             encodeFrameRate = encodeFrameRate,
+            encodeExposure = encodeExposure,
         };
 
         /// <summary>

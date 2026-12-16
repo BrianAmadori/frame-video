@@ -48,7 +48,7 @@ namespace Brian.FrameVideo
 
             EditorApplication.delayCall += () =>
             {
-                FrameVideo result = FrameVideoImageEncoder.EncodeAndBake(encodedFolder, encodedRate, encodedQuality, null);
+                FrameVideo result = FrameVideoImageEncoder.EncodeAndBake(encodedFolder, encodedRate, encodedQuality, 0, null);
                 if (result == null)
                     return;
 

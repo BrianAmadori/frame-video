@@ -25,5 +25,6 @@ namespace Brian.FrameVideo
         public string encodedFromGuid;
         public int encodeQuality;
         public float encodeFrameRate;
+        public float encodeExposure;
     }
 }

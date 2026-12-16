@@ -403,7 +403,7 @@ namespace Brian.FrameVideo
         {
             StopPlaying();
 
-            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.encodeFrameRate, video.encodeQuality - 1, video);
+            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.encodeFrameRate, video.encodeQuality - 1, video.encodeExposure, video);
             if (encoded != null)
                 video = encoded;
 
