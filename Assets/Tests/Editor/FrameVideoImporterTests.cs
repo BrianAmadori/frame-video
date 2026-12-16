@@ -39,6 +39,14 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void CompressionStrength_IsEnabledForBc1AndBc7()
+        {
+            // The inspector greys the field out only for a format no RDO pass rewrites. Both formats now have a pass.
+            Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc1));
+            Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc7));
+        }
+
+        [Test]
         public void ChangingASettingWhileBakingIsPaused_BakesWhenTheUserAskedForIt()
         {
             // After a cancel, a settings change the user applies still bakes: Apply asks for that video's next import to bake.

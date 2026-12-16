@@ -172,9 +172,9 @@ namespace Brian.FrameVideo
                 // An Auto video's format depends on its source, so it is known once the video is baked.
                 FrameVideoFormat chosen = (FrameVideoFormat)format.enumValueIndex;
                 if (chosen != FrameVideoFormat.Auto)
-                    isIgnored = !FrameVideoFormatChoice.Pick(chosen, false).supportsBc1Rdo;
+                    isIgnored = !SupportsRdo(FrameVideoFormatChoice.Pick(chosen, false));
                 else if (FrameVideoFormatChoice.TryBaked(assetTarget as FrameVideo, out FrameVideoBlockFormat baked))
-                    isIgnored = !baked.supportsBc1Rdo;
+                    isIgnored = !SupportsRdo(baked);
             }
 
             using (new EditorGUI.DisabledScope(isIgnored))
@@ -183,6 +183,12 @@ namespace Brian.FrameVideo
                 CompressionStrengthLabel.tooltip = strength.tooltip;
                 EditorGUILayout.PropertyField(strength, CompressionStrengthLabel);
             }
+        }
+
+        /// <summary>True when a bake in <paramref name="format"/> runs an RDO pass, so the format reads the compression strength.</summary>
+        internal static bool SupportsRdo(FrameVideoBlockFormat format)
+        {
+            return format.supportsBc1Rdo || format.supportsBc7Rdo;
         }
 
         /// <summary>Draws the bake settings, with the source's own frame rate in the label of Frame Rate.</summary>

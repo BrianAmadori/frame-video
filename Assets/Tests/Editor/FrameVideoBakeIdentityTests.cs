@@ -48,6 +48,7 @@ namespace Brian.FrameVideo.Tests
             new BakeCase { name = "bc7-alpha-auto-held",     isAlphaClip = true, format = FrameVideoFormat.Auto, lossless = FrameVideoLosslessPass.Auto, frameRate = 30 },
             new BakeCase { name = "bc7-alpha-boludin-strength16-motion", isAlphaClip = true, format = FrameVideoFormat.Auto, lossless = FrameVideoLosslessPass.Boludin, strength = 16, motion = true },
             new BakeCase { name = "bc7-alpha-none",          isAlphaClip = true, format = FrameVideoFormat.Auto, lossless = FrameVideoLosslessPass.None },
+            new BakeCase { name = "bc7-alpha-auto-strength0", isAlphaClip = true, format = FrameVideoFormat.Auto, lossless = FrameVideoLosslessPass.Auto },
             new BakeCase { name = "bc1-forced-on-alpha-strength8", isAlphaClip = true, format = FrameVideoFormat.BC1, lossless = FrameVideoLosslessPass.Lz4, strength = 8 },
         };
 

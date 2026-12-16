@@ -16,10 +16,11 @@ namespace Brian.FrameVideo.Tests
             Assert.IsFalse(format.hasAlpha);
             Assert.IsFalse(format.isHdr);
             Assert.IsTrue(format.supportsBc1Rdo);
+            Assert.IsFalse(format.supportsBc7Rdo);
         }
 
         [Test]
-        public void TryOf_Bc7_IsA16ByteFormatWithAlphaTheRdoPassLeavesAlone()
+        public void TryOf_Bc7_IsA16ByteFormatWithAlphaTheBc7RdoPassRewrites()
         {
             Assert.IsTrue(FrameVideoBlockFormat.TryOf(25, out FrameVideoBlockFormat format));
 
@@ -30,6 +31,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(format.hasAlpha);
             Assert.IsFalse(format.isHdr);
             Assert.IsFalse(format.supportsBc1Rdo);
+            Assert.IsTrue(format.supportsBc7Rdo);
         }
 
         [TestCase(0)]

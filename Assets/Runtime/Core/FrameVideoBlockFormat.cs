@@ -40,13 +40,16 @@ namespace Brian.FrameVideo
         /// <summary>True when the bake's <see cref="FrameVideoBc1Rdo"/> pass may rewrite the format's blocks: BC1 only.</summary>
         public readonly bool supportsBc1Rdo;
 
+        /// <summary>True when the bake's <see cref="FrameVideoBc7Rdo"/> pass may rewrite the format's blocks: BC7 only.</summary>
+        public readonly bool supportsBc7Rdo;
+
         /// <summary>BC1 (DXT1): 8 bytes per 4x4 block, opaque. Unity's <c>TextureFormat.DXT1</c>.</summary>
-        public static readonly FrameVideoBlockFormat Bc1 = new FrameVideoBlockFormat(FrameVideoStreamFormat.Bc1TextureFormat, "BC1", 4, 4, 8, false, false, true);
+        public static readonly FrameVideoBlockFormat Bc1 = new FrameVideoBlockFormat(FrameVideoStreamFormat.Bc1TextureFormat, "BC1", 4, 4, 8, false, false, true, false);
 
         /// <summary>BC7: 16 bytes per 4x4 block, with alpha. Unity's <c>TextureFormat.BC7</c>.</summary>
-        public static readonly FrameVideoBlockFormat Bc7 = new FrameVideoBlockFormat(FrameVideoStreamFormat.Bc7TextureFormat, "BC7", 4, 4, 16, true, false, false);
+        public static readonly FrameVideoBlockFormat Bc7 = new FrameVideoBlockFormat(FrameVideoStreamFormat.Bc7TextureFormat, "BC7", 4, 4, 16, true, false, false, true);
 
-        FrameVideoBlockFormat(int textureFormat, string name, int blockWidth, int blockHeight, int blockBytes, bool hasAlpha, bool isHdr, bool supportsBc1Rdo)
+        FrameVideoBlockFormat(int textureFormat, string name, int blockWidth, int blockHeight, int blockBytes, bool hasAlpha, bool isHdr, bool supportsBc1Rdo, bool supportsBc7Rdo)
         {
             this.textureFormat = textureFormat;
             this.name = name;
@@ -56,6 +59,7 @@ namespace Brian.FrameVideo
             this.hasAlpha = hasAlpha;
             this.isHdr = isHdr;
             this.supportsBc1Rdo = supportsBc1Rdo;
+            this.supportsBc7Rdo = supportsBc7Rdo;
         }
 
         /// <summary>

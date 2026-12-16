@@ -551,7 +551,7 @@ namespace Brian.FrameVideo
                                     {
                                         double changedShare = 100.0 * writer.passChangedBlocks / Math.Max(1, writer.passStoredBlocks);
                                         // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames the pass ran on.
-                                        rdoStep = $"; RDO at compression strength {video.compressionStrength} changed {changedShare:0.0}% of the stored blocks in {writer.passTime.TotalSeconds:0.0} s "
+                                        rdoStep = $"; RDO ({format.name}) at compression strength {video.compressionStrength} changed {changedShare:0.0}% of the stored blocks in {writer.passTime.TotalSeconds:0.0} s "
                                                   + $"over up to {writer.packThreadCount} threads, {writer.passTime.TotalMilliseconds / Math.Max(1, writer.passFrames):0.0} ms per frame over {writer.passFrames} frames";
                                         if (framePacker == null)
                                             rdoStep += $", and the writer waited {writer.packWaitTime.TotalSeconds:0.0} s for it";

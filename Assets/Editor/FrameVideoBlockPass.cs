@@ -51,6 +51,29 @@ namespace Brian.FrameVideo
         }
     }
 
+    /// <summary>
+    /// The BC7 RDO pass at one lambda, in sixteenths, from the video's Compression Strength: <see cref="FrameVideoBc7Rdo"/> through Burst.
+    /// </summary>
+    sealed class FrameVideoBc7RdoPass : IFrameVideoBlockPass
+    {
+        /// <summary>The pass's lambda in sixteenths, above 0.</summary>
+        public readonly int lambda;
+
+        public FrameVideoBc7RdoPass(int lambda)
+        {
+            this.lambda = lambda;
+        }
+
+        public bool needsPixels => true;
+
+        public int scratchBytes => FrameVideoBc7Rdo.ScratchBytes;
+
+        public unsafe int Apply(byte* blocks, byte* pixels, int blockCount, byte* scratch)
+        {
+            return FrameVideoBc7RdoBurst.Apply(blocks, pixels, blockCount, lambda, scratch);
+        }
+    }
+
     /// <summary>Picks the lossy pass a bake runs, from the format and the video's settings. Every bake asks here.</summary>
     static class FrameVideoBlockPasses
     {
@@ -63,7 +86,13 @@ namespace Brian.FrameVideo
             if (compressionStrength <= 0)
                 return null;
 
-            return format.supportsBc1Rdo ? new FrameVideoBc1RdoPass(compressionStrength) : null;
+            if (format.supportsBc1Rdo)
+                return new FrameVideoBc1RdoPass(compressionStrength);
+
+            if (format.supportsBc7Rdo)
+                return new FrameVideoBc7RdoPass(FrameVideoBc7Rdo.LambdaOf(compressionStrength));
+
+            return null;
         }
     }
 }
