@@ -40,6 +40,9 @@ namespace Brian.FrameVideo.Tests
         [TearDown]
         public void TearDown()
         {
+            if (EditorWindow.HasOpenInstances<FrameVideoEncodeReviewWindow>())
+                EditorWindow.GetWindow<FrameVideoEncodeReviewWindow>().Close();
+
             FrameVideoFfmpeg.hasFilterForTests = null;
             FrameVideoBaker.CancelsForTests = () => false;
             FrameVideoImports.isBakingPaused = wasBakingPaused;
@@ -297,6 +300,52 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void Review_ExrFolder_ShowsTheImagesAtTheDraftExposure_AndEncodesAgainAtIt()
+        {
+            // Linear 0.5 shows as 188 at exposure 0. At -1 it is 0.25, which shows as 137, on the images side at once,
+            // and in the frame video once it is encoded again at -1.
+            string imageFolder = AssetFolder + "/Fire";
+            Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
+            WriteExrs(FrameVideoSources.PhysicalPath(imageFolder), "fire_", 3, 64, 48, (x, y) => Rgba(0.5f, 1), false, false);
+            AssetDatabase.Refresh();
+
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
+            FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
+            Assert.AreEqual(0f, review.exposureDraft);
+            AssertAllPixels(review.ImageAt(0), Gray(188), 1, "image at exposure 0");
+
+            review.exposureDraft = -1;
+            AssertAllPixels(review.ImageAt(0), Gray(137), 1, "image at the draft exposure -1");
+            FrameVideoImageEncoderTests.AssertMeanColor(TestFrameVideos.ToBytes(review.VideoFrameAt(0).GetPixels32()), Gray(188), 6, "frame video before the new encode");
+
+            review.EncodeAgainAtDraftExposure();
+
+            Assert.AreEqual(-1f, review.reviewedVideo.encodeExposure);
+            Assert.AreEqual(-1f, review.exposureDraft);
+            AssertAllPixels(review.ImageAt(0), Gray(137), 1, "image after the new encode");
+            FrameVideoImageEncoderTests.AssertMeanColor(TestFrameVideos.ToBytes(review.VideoFrameAt(0).GetPixels32()), Gray(137), 6, "frame video after the new encode");
+        }
+
+        [Test]
+        public void Review_TgaFolder_ShowsTheSamePixelsAsThePngs()
+        {
+            Func<int, int, Color32> pictureAt = Picture(true);
+            string pngFolder = AssetFolder + "/Png";
+            string tgaFolder = AssetFolder + "/Tga";
+            WritePngs(FrameVideoSources.PhysicalPath(pngFolder), 2, pictureAt);
+            WriteTgas(Directory.CreateDirectory(FrameVideoSources.PhysicalPath(tgaFolder)).FullName, "t", 2, 32, 16, pictureAt);
+            AssetDatabase.Refresh();
+
+            FrameVideo pngVideo = FrameVideoImageEncoder.EncodeAndBake(pngFolder, 30, 12, 0, null);
+            FrameVideo tgaVideo = FrameVideoImageEncoder.EncodeAndBake(tgaFolder, 30, 12, 0, null);
+
+            Color32[] pngPixels = FrameVideoEncodeReviewWindow.Open(pngVideo).ImageAt(1).GetPixels32();
+            Color32[] tgaPixels = FrameVideoEncodeReviewWindow.Open(tgaVideo).ImageAt(1).GetPixels32();
+
+            CollectionAssert.AreEqual(TestFrameVideos.ToBytes(pngPixels), TestFrameVideos.ToBytes(tgaPixels));
+        }
+
+        [Test]
         public void ImageColorOf_ExrIsLinear_AndEveryOtherImageTypeIsSrgb()
         {
             Assert.AreEqual(ImageColor.Linear, FrameVideoSources.ImageColorOf(new[] { "C:/Fire/f0.exr" }));
@@ -314,6 +363,19 @@ namespace Brian.FrameVideo.Tests
 
             foreach (string name in new[] { "a.psd", "a.hdr", "a.webp", "a.exr.meta" })
                 Assert.IsFalse(FrameVideoSources.IsImageFile(name), name);
+        }
+
+        static void AssertAllPixels(Texture2D texture, Color32 expected, int tolerance, string what)
+        {
+            Assert.IsNotNull(texture, what);
+            Color32[] pixels = texture.GetPixels32();
+
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                bool isClose = Math.Abs(pixels[i].r - expected.r) <= tolerance && Math.Abs(pixels[i].g - expected.g) <= tolerance
+                               && Math.Abs(pixels[i].b - expected.b) <= tolerance && pixels[i].a == expected.a;
+                Assert.That(isClose, $"{what}: pixel {i} is {pixels[i]}, not within {tolerance} of {expected}");
+            }
         }
 
         void AssertSameFrames(List<string> pngs, List<string> others, bool hasAlpha)

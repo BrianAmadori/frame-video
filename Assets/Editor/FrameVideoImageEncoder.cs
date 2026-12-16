@@ -550,7 +550,7 @@ namespace Brian.FrameVideo
         /// Probes the TGA, TIFF or EXR file at <paramref name="image"/> with ffprobe. Throws <see cref="InvalidDataException"/> when ffmpeg can't decode it,
         /// as with a single-channel float TIFF, whose pixel format ffprobe can't name.
         /// </summary>
-        static FfmpegProbe ProbeImage(string ffprobePath, string image)
+        internal static FfmpegProbe ProbeImage(string ffprobePath, string image)
         {
             string cantRead = $"{image} isn't an image ffmpeg can read. Export it as 8 or 16-bit TGA, TIFF or PNG, or as EXR.";
             FfmpegProbe probe;
