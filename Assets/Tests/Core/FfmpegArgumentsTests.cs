@@ -148,6 +148,141 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void LinearToSrgbFilters_Opaque_ReachesFloatRgbaThroughZscaleThenExposesAndAppliesTheCurve()
+        {
+            LinearToSrgb step = new LinearToSrgb { exposure = -1 };
+
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-1:black=0,lut1d=file=srgb.cube:interp=linear", FfmpegArguments.LinearToSrgbFilters(step));
+        }
+
+        [Test]
+        public void LinearToSrgbFilters_WithAlpha_UnpremultipliesBeforeTheExposure()
+        {
+            LinearToSrgb step = new LinearToSrgb { exposure = -1, unpremultiplies = true };
+
+            Assert.AreEqual("zscale,format=gbrapf32le,unpremultiply=inplace=1,exposure=exposure=-1:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(step));
+        }
+
+        [Test]
+        public void LinearToSrgbFilters_WritesTheExposureWithADotAndAtMostThreeDecimals()
+        {
+            // 1.25 stays 1.25 under a culture that writes 1,25. 0.1234 rounds to 0.123. 0 is 0.
+            // The culture is set here rather than with [SetCulture], which Unity's test runner doesn't apply to the test's thread.
+            System.Globalization.CultureInfo culture = System.Globalization.CultureInfo.CurrentCulture;
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+
+            try
+            {
+                StringAssert.Contains("exposure=exposure=1.25:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 1.25f }));
+                StringAssert.Contains("exposure=exposure=0.123:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 0.1234f }));
+                StringAssert.Contains("exposure=exposure=0:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb()));
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = culture;
+            }
+        }
+
+        [Test]
+        public void LinearToSrgbFilters_ExposureBeyond3Stops_ChainsFiltersOfAtMost3()
+        {
+            // ffmpeg's exposure filter takes -3 to 3. -5.14 is -3 then -2.14, 8 is 3, 3 and 2, and exactly -3 or 3 stays one filter.
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-2.14:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -5.14f }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=3:black=0,exposure=exposure=3:black=0,exposure=exposure=2:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 8 }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-3:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -6 }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -3 }));
+        }
+
+        [Test]
+        public void EncodeImages_WithAColorStep_PutsItBeforeTheScaleToYuv()
+        {
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.exr", 1136, 768, "30", 12, false, NoDrops, new LinearToSrgb { exposure = -1 }, "Fire/Images.mp4", Windows);
+
+            Assert.AreEqual(
+                "-v error -nostdin -y -progress pipe:1 -framerate 30 -start_number 0 -i T/%06d.exr"
+                + " -vf zscale,format=gbrapf32le,exposure=exposure=-1:black=0,lut1d=file=srgb.cube:interp=linear,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p"
+                + " -c:v libx264 -preset slow -crf 12"
+                + " -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv"
+                + " -movflags +faststart Fire/Images.mp4",
+                arguments);
+        }
+
+        [Test]
+        public void EncodeImages_DroppedFramesOddWidthAndAColorStep_SelectsThenColorsThenPads()
+        {
+            // select counts the images as numbered, so it comes first. The pad then repeats sRGB pixels, not linear ones.
+            int[] dropped = { 1, 6 };
+            LinearToSrgb color = new LinearToSrgb { exposure = -1, unpremultiplies = true };
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.exr", 1135, 768, "30", 12, true, dropped, color, "Fire/Images.webm", Windows);
+
+            StringAssert.Contains(
+                " -vf select='not(eq(n\\,1)+eq(n\\,6))',zscale,format=gbrapf32le,unpremultiply=inplace=1,exposure=exposure=-1:black=0,lut1d=file=srgb.cube:interp=linear,"
+                + "pad=1136:768:0:0,fillborders=right=1:bottom=0:mode=smear,scale=out_color_matrix=bt601:out_range=tv,format=yuva420p -fps_mode vfr ",
+                arguments);
+        }
+
+        [Test]
+        public void EncodeImages_NullColorStep_MatchesTheOverloadWithout([Values(false, true)] bool hasAlpha, [Values(1135, 1136)] int width)
+        {
+            int[] dropped = { 1, 6 };
+            string without = FfmpegArguments.EncodeImages("T/%06d.png", width, 768, "30", 12, hasAlpha, dropped, "Ember/Images.mp4", Windows);
+            string withNull = FfmpegArguments.EncodeImages("T/%06d.png", width, 768, "30", 12, hasAlpha, dropped, null, "Ember/Images.mp4", Windows);
+
+            Assert.AreEqual(without, withNull);
+            StringAssert.DoesNotContain("zscale", withNull);
+            StringAssert.DoesNotContain("exposure", withNull);
+            StringAssert.DoesNotContain("lut1d", withNull);
+            StringAssert.DoesNotContain("gbrapf32le", withNull);
+        }
+
+        [Test]
+        public void EncodeImages_WithAColorStepOnUnix_QuotesTheFiltersAndLeavesTheTableNameAlone()
+        {
+            LinearToSrgb color = new LinearToSrgb { exposure = -1 };
+            string arguments = FfmpegArguments.EncodeImages("T/%06d.exr", 1136, 768, "30", 12, false, NoDrops, color, "Fire/Images.mp4", Unix);
+
+            StringAssert.Contains(" -vf \"zscale,format=gbrapf32le,exposure=exposure=-1:black=0,lut1d=file=srgb.cube:interp=linear,scale=out_color_matrix=bt601:out_range=tv,format=yuv420p\" ", arguments);
+        }
+
+        [Test]
+        public void DecodeImages_ReadsTheListThroughConcatAndWritesOneRgbaFramePerImageBottomRowFirst()
+        {
+            string arguments = FfmpegArguments.DecodeImages("T/images.ffconcat", null, null, Windows);
+
+            Assert.AreEqual("-v error -nostdin -f concat -safe 0 -i T/images.ffconcat -vf vflip -fps_mode passthrough -f rawvideo -pix_fmt rgba -", arguments);
+        }
+
+        [Test]
+        public void DecodeImages_WithAColorStepToANamedPipe_ColorsBeforeTheFlipAndWritesStraightThrough()
+        {
+            string arguments = FfmpegArguments.DecodeImages("T/images.ffconcat", new LinearToSrgb { exposure = 2 }, @"\\.\pipe\FrameVideo-1", Windows);
+
+            Assert.AreEqual(
+                "-v error -nostdin -f concat -safe 0 -i T/images.ffconcat"
+                + " -vf zscale,format=gbrapf32le,exposure=exposure=2:black=0,lut1d=file=srgb.cube:interp=linear,vflip"
+                + @" -fps_mode passthrough -f rawvideo -pix_fmt rgba -avioflags direct -y \\.\pipe\FrameVideo-1",
+                arguments);
+        }
+
+        [Test]
+        public void ConcatList_WritesAQuotedFileLineAndADurationPerImageInOrder()
+        {
+            Assert.AreEqual("ffconcat version 1.0\nfile 'C:/A/b.exr'\nduration 1\nfile 'C:/A/c.exr'\nduration 1\n", FfmpegArguments.ConcatList(new[] { "C:/A/b.exr", "C:/A/c.exr" }));
+        }
+
+        [Test]
+        public void ConcatList_PathWithAnApostrophe_ClosesTheQuoteAroundAnEscapedOne()
+        {
+            // It's becomes 'It'\''s': the quote ends, an escaped ' follows, and a new quote starts.
+            Assert.AreEqual("ffconcat version 1.0\nfile 'C:/It'\\''s/a.exr'\nduration 1\n", FfmpegArguments.ConcatList(new[] { "C:/It's/a.exr" }));
+        }
+
+        [Test]
         [SetCulture("de-DE")]
         public void FormatFrameRate_WritesADotForDecimalsInAnyCulture()
         {

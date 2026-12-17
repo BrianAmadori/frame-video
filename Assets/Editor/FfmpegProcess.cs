@@ -49,9 +49,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Starts <paramref name="executablePath"/> with <paramref name="arguments"/>. Throws <see cref="IOException"/> when it can't start.
+        /// Starts <paramref name="executablePath"/> with <paramref name="arguments"/>, in <paramref name="workingDirectory"/> when given,
+        /// so a file the arguments name without a folder, such as lut1d's table, is found there. Throws <see cref="IOException"/> when it can't start.
         /// </summary>
-        public FfmpegProcess(string executablePath, string arguments)
+        public FfmpegProcess(string executablePath, string arguments, string workingDirectory = null)
         {
             executableName = Path.GetFileNameWithoutExtension(executablePath);
 
@@ -62,6 +63,9 @@ namespace Brian.FrameVideo
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+
+            if (!string.IsNullOrEmpty(workingDirectory))
+                startInfo.WorkingDirectory = workingDirectory;
 
             process = new Process { StartInfo = startInfo };
             process.ErrorDataReceived += KeepErrorLine;
@@ -84,13 +88,13 @@ namespace Brian.FrameVideo
         /// as <see cref="FfmpegArguments.Decode"/> does: null for standard output. Read the frames with <see cref="ReadFrame"/>.
         /// On Windows the frames go through a named pipe with a large buffer, which delivered a video's frames in about two thirds
         /// of the time standard output took. Elsewhere they go through standard output.
-        /// Throws <see cref="IOException"/> when the process can't start.
+        /// It runs in <paramref name="workingDirectory"/> when given. Throws <see cref="IOException"/> when the process can't start.
         /// </summary>
-        public static FfmpegProcess StartDecoding(string executablePath, Func<string, string> decodeArguments)
+        public static FfmpegProcess StartDecoding(string executablePath, Func<string, string> decodeArguments, string workingDirectory = null)
         {
             bool isWindows = Path.DirectorySeparatorChar == '\\';
             if (!isWindows)
-                return new FfmpegProcess(executablePath, decodeArguments(null));
+                return new FfmpegProcess(executablePath, decodeArguments(null), workingDirectory);
 
             string pipeName = "FrameVideo-" + Guid.NewGuid().ToString("N");
             NamedPipeServerStream pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, FramePipeBufferSize, FramePipeBufferSize);
@@ -103,7 +107,7 @@ namespace Brian.FrameVideo
 
             try
             {
-                FfmpegProcess decoding = new FfmpegProcess(executablePath, decodeArguments(@"\\.\pipe\" + pipeName));
+                FfmpegProcess decoding = new FfmpegProcess(executablePath, decodeArguments(@"\\.\pipe\" + pipeName), workingDirectory);
                 decoding.framePipe = pipe;
                 decoding.framePipeConnecting = connecting;
                 return decoding;

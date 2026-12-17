@@ -7,12 +7,12 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Finds and makes the frame videos of a source. A frame video is the main object of a video file, which is any file with an extension
-    /// <see cref="FrameVideoImporter"/> takes, once it imports it. A folder of PNG or JPG images counts as a source too:
+    /// <see cref="FrameVideoImporter"/> takes, once it imports it. A folder of images, PNG, JPG, TGA, TIFF or EXR, counts as a source too:
     /// it is first encoded into a video file beside it.
     /// </summary>
     public static class FrameVideoSources
     {
-        static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg" };
+        static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr" };
 
         /// <summary>The file extensions, with the dot, that <see cref="FrameVideoImporter"/> takes, read from its importer attribute.</summary>
         static readonly string[] VideoExtensions = WithDots(FrameVideoImporter.DefaultExtensions, FrameVideoImporter.OverrideExtensions);
@@ -47,7 +47,7 @@ namespace Brian.FrameVideo
             return extensions.ToArray();
         }
 
-        /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one PNG or JPG image.</summary>
+        /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one image an image folder can hold.</summary>
         public static bool IsImageFolder(string assetPath)
         {
             bool isFolder = !string.IsNullOrEmpty(assetPath) && AssetDatabase.IsValidFolder(assetPath);
@@ -65,7 +65,7 @@ namespace Brian.FrameVideo
             return IsVideoFile(assetPath) || IsImageFolder(assetPath);
         }
 
-        /// <summary>True when <paramref name="path"/> names a PNG or JPG file, the images an image folder holds.</summary>
+        /// <summary>True when <paramref name="path"/> names a PNG, JPG, TGA, TIFF or EXR file, the images an image folder holds.</summary>
         public static bool IsImageFile(string path)
         {
             string extension = Path.GetExtension(path).ToLowerInvariant();
@@ -73,7 +73,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Lists the PNG and JPG files of the folder at <paramref name="folderPath"/>, in natural order, as full paths.
+        /// Lists the image files of the folder at <paramref name="folderPath"/>, in natural order, as full paths.
         /// </summary>
         public static List<string> ListImages(string folderPath)
         {
@@ -93,6 +93,24 @@ namespace Brian.FrameVideo
 
             ImageSequenceOrder.Sort(images);
             return images;
+        }
+
+        /// <summary>
+        /// Returns what the pixels of <paramref name="images"/>, the images of one folder, hold, from the first image's extension:
+        /// <see cref="ImageColor.Linear"/> for EXR, which holds scene light in floats, and <see cref="ImageColor.Srgb"/> for the rest.
+        /// An encode turns linear images into sRGB first, and a bake that keeps light above 1 asks this to know it has some.
+        /// </summary>
+        public static ImageColor ImageColorOf(IReadOnlyList<string> images)
+        {
+            if (images.Count == 0)
+                return ImageColor.Srgb;
+
+            // Every EXR decodes to float with a linear transfer, and none of the other image types does, so the extension is enough.
+            bool isExr = string.Equals(Path.GetExtension(images[0]), ".exr", StringComparison.OrdinalIgnoreCase);
+            if (isExr)
+                return ImageColor.Linear;
+
+            return ImageColor.Srgb;
         }
 
         /// <summary>

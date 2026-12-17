@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
@@ -9,6 +10,8 @@ namespace Brian.FrameVideo
     /// Plays the images an encoded frame video came from beside the baked frame video, which is what the game shows,
     /// so the author can check the encode before moving the images to the trash.
     /// One scrub bar, Play button and frame steps drive both sides. The A/B toggle shows one side at a time, larger, to flick between them.
+    /// PNG and JPG images decode in Unity, and TGA, TIFF and EXR in ffmpeg. EXR images show at the draft exposure, through the same color step
+    /// the encode takes, so the author sees what clips and can encode again at another exposure.
     /// Open it from the frame video's inspector with Review Against Source Images, or after an image folder's encode.
     /// </summary>
     public class FrameVideoEncodeReviewWindow : EditorWindow
@@ -16,6 +19,12 @@ namespace Brian.FrameVideo
         const float ToolbarHeight = 22;
         const float LabelHeight = 18;
         const float FooterHeight = 56;
+
+        /// <summary>The footer's height with the exposure row an EXR video adds.</summary>
+        const float LinearFooterHeight = 78;
+
+        /// <summary>The folder the window decodes TGA, TIFF and EXR images in, which holds the sRGB table for EXR.</summary>
+        const string DecodeFolder = "Library/FrameVideoEncode/Review";
 
         [SerializeField] FrameVideo videoValue;
 
@@ -26,11 +35,16 @@ namespace Brian.FrameVideo
         [SerializeField] bool showsOneSide;
         [SerializeField] bool showsImages = true;
 
+        /// <summary>The exposure EXR images show at, which an encode at this exposure would give. It starts at the video's own.</summary>
+        [SerializeField] float exposureDraftValue;
+
         List<string> images = new List<string>();
         long imageBytes;
         long videoBytes;
         Texture2D imageTexture;
         int imageTextureFrame = -1;
+        float imageTextureExposure;
+        bool isLinear;
         Texture2D videoTexture;
         int videoTextureFrame = -1;
         string videoTextureStreamPath;
@@ -42,6 +56,17 @@ namespace Brian.FrameVideo
 
         /// <summary>The frame video under review.</summary>
         public FrameVideo reviewedVideo => video;
+
+        /// <summary>The exposure EXR images show at, in stops. Setting it shows the images again at the new exposure. Other images ignore it.</summary>
+        public float exposureDraft
+        {
+            get => exposureDraftValue;
+            set
+            {
+                exposureDraftValue = Mathf.Clamp(value, -FrameVideoImageEncoder.MaxExposure, FrameVideoImageEncoder.MaxExposure);
+                Repaint();
+            }
+        }
 
         /// <summary>The frame video under review, loaded again from its video file when an import of that file replaced it.</summary>
         FrameVideo video
@@ -102,6 +127,7 @@ namespace Brian.FrameVideo
             FrameVideoEncodeReviewWindow window = GetWindow<FrameVideoEncodeReviewWindow>("Encode Review");
             window.video = video;
             window.frame = 0;
+            window.exposureDraftValue = video.encodeExposure;
             window.Refresh();
             window.Show();
             return window;
@@ -117,10 +143,14 @@ namespace Brian.FrameVideo
             return images[index];
         }
 
-        /// <summary>Returns the image of frame <paramref name="index"/>, decoded, or null when it can't be read. The window owns the texture.</summary>
+        /// <summary>
+        /// Returns the image of frame <paramref name="index"/>, decoded, or null when it can't be read. The window owns the texture.
+        /// An EXR image shows at <see cref="exposureDraft"/>.
+        /// </summary>
         public Texture2D ImageAt(int index)
         {
-            if (imageTextureFrame == index)
+            bool isCurrent = imageTextureFrame == index && (!isLinear || imageTextureExposure == exposureDraftValue);
+            if (isCurrent)
                 return imageTexture;
 
             string path = ImagePathAt(index);
@@ -131,11 +161,77 @@ namespace Brian.FrameVideo
                 imageTexture = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
 
             imageTextureFrame = -1;
-            if (!imageTexture.LoadImage(File.ReadAllBytes(path)))
+            if (FrameVideoImageEncoder.IsUnityImage(path))
+            {
+                if (!imageTexture.LoadImage(File.ReadAllBytes(path)))
+                    return null;
+            }
+            else if (!DecodeWithFfmpeg(path))
+            {
                 return null;
+            }
 
             imageTextureFrame = index;
+            imageTextureExposure = exposureDraftValue;
             return imageTexture;
+        }
+
+        /// <summary>
+        /// Decodes the TGA, TIFF or EXR image at <paramref name="path"/> into the image texture with one ffmpeg run, an EXR through the encode's color step
+        /// at <see cref="exposureDraft"/>. Returns false, and logs why, when it can't.
+        /// </summary>
+        bool DecodeWithFfmpeg(string path)
+        {
+            if (!FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _))
+                return false;
+
+            try
+            {
+                FfmpegProbe probe = FrameVideoImageEncoder.ProbeImage(ffprobePath, path);
+                int width = probe.width;
+                int height = probe.height;
+
+                string decodeFolder = Path.GetFullPath(DecodeFolder);
+                Directory.CreateDirectory(decodeFolder);
+                string listPath = Path.Combine(decodeFolder, "image.ffconcat");
+                File.WriteAllText(listPath, FfmpegArguments.ConcatList(new[] { path }));
+
+                LinearToSrgb color = null;
+                if (isLinear)
+                {
+                    string table = Path.Combine(decodeFolder, SrgbCube.FileName);
+                    if (!File.Exists(table))
+                        File.WriteAllText(table, SrgbCube.Text());
+
+                    // EXR stores color premultiplied by alpha, so an image with an alpha channel divides by it, as its encode does.
+                    color = new LinearToSrgb { exposure = exposureDraftValue, unpremultiplies = probe.hasAlpha };
+                }
+
+                string Arguments(string outputPath)
+                {
+                    return FfmpegArguments.DecodeImages(listPath, color, outputPath, FfmpegArguments.HostRules);
+                }
+
+                byte[] pixels = new byte[width * height * 4];
+                using (FfmpegProcess decode = FfmpegProcess.StartDecoding(ffmpegPath, Arguments, decodeFolder))
+                {
+                    if (decode.ReadFrame(pixels, () => false) < pixels.Length)
+                    {
+                        decode.CheckExitCode();
+                        return false;
+                    }
+                }
+
+                imageTexture.Reinitialize(width, height, TextureFormat.RGBA32, false);
+                imageTexture.LoadRawTextureData(pixels);
+                imageTexture.Apply(false);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"{Path.GetFileName(path)} couldn't be shown: {exception.Message}", video);
+                return false;
+            }
         }
 
         /// <summary>
@@ -191,12 +287,14 @@ namespace Brian.FrameVideo
         {
             string folder = folderPath;
             images = new List<string>();
+            isLinear = false;
             imageBytes = 0;
             videoBytes = 0;
 
             if (folder != null)
             {
                 images = FrameVideoSources.ListImages(folder);
+                isLinear = FrameVideoSources.ImageColorOf(images) == ImageColor.Linear;
 
                 for (int i = 0; i < images.Count; i++)
                 {
@@ -222,7 +320,8 @@ namespace Brian.FrameVideo
 
             DrawToolbar();
 
-            Rect viewArea = new Rect(0, ToolbarHeight, position.width, position.height - ToolbarHeight - FooterHeight);
+            float footerHeight = isLinear ? LinearFooterHeight : FooterHeight;
+            Rect viewArea = new Rect(0, ToolbarHeight, position.width, position.height - ToolbarHeight - footerHeight);
             if (showsOneSide)
             {
                 DrawSide(viewArea, showsImages);
@@ -234,7 +333,7 @@ namespace Brian.FrameVideo
                 DrawSide(new Rect(viewArea.x + half, viewArea.y, half, viewArea.height), false);
             }
 
-            DrawFooter(new Rect(0, position.height - FooterHeight, position.width, FooterHeight));
+            DrawFooter(new Rect(0, position.height - footerHeight, position.width, footerHeight));
         }
 
         void DrawToolbar()
@@ -307,14 +406,39 @@ namespace Brian.FrameVideo
             GUILayout.BeginArea(area);
 
             string videoName = Path.GetFileName(AssetDatabase.GetAssetPath(video));
-            EditorGUILayout.LabelField($"{images.Count} images, {Megabytes(imageBytes)} MB. Encoded video {videoName}, {Megabytes(videoBytes)} MB at quality (CRF) {video.encodeQuality}.");
+            string encodedAt = $"quality (CRF) {video.encodeQuality}";
+            if (isLinear)
+                encodedAt += $" and exposure {video.encodeExposure:0.##}";
+
+            EditorGUILayout.LabelField($"{images.Count} images, {Megabytes(imageBytes)} MB. Encoded video {videoName}, {Megabytes(videoBytes)} MB at {encodedAt}.");
+
+            if (isLinear)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    GUIContent label = new GUIContent("Exposure", "Stops of light added before the EXR images become 8-bit color. The images side shows it now, "
+                                                                  + "and the frame video once it is encoded again at it.");
+                    float exposure = EditorGUILayout.Slider(label, exposureDraftValue, -FrameVideoImageEncoder.MaxExposure, FrameVideoImageEncoder.MaxExposure);
+                    if (exposure != exposureDraftValue)
+                        exposureDraft = exposure;
+
+                    using (new EditorGUI.DisabledScope(exposureDraftValue == video.encodeExposure))
+                    {
+                        if (GUILayout.Button("Encode Again at This Exposure", GUILayout.Width(210)))
+                        {
+                            EncodeAgainAtDraftExposure();
+                            GUIUtility.ExitGUI();
+                        }
+                    }
+                }
+            }
 
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("Keep PNGs"))
+                if (GUILayout.Button("Keep Images"))
                     Close();
 
-                if (GUILayout.Button("Move PNGs to Trash"))
+                if (GUILayout.Button("Move Images to Trash"))
                 {
                     MoveImagesToTrash();
                     GUIUtility.ExitGUI();
@@ -398,15 +522,28 @@ namespace Brian.FrameVideo
             return count;
         }
 
-        /// <summary>Encodes the images again one CRF step better, re-bakes, and shows the new frames.</summary>
+        /// <summary>Encodes the images again one CRF step better, at the video's exposure, re-bakes, and shows the new frames.</summary>
         void EncodeAgain()
+        {
+            EncodeAgainAt(video.encodeQuality - 1, video.encodeExposure);
+        }
+
+        /// <summary>Encodes the images again at <see cref="exposureDraft"/> and the video's quality, re-bakes, and shows the new frames.</summary>
+        public void EncodeAgainAtDraftExposure()
+        {
+            EncodeAgainAt(video.encodeQuality, exposureDraftValue);
+        }
+
+        void EncodeAgainAt(int quality, float exposure)
         {
             StopPlaying();
 
-            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.encodeFrameRate, video.encodeQuality - 1, video);
+            FrameVideo encoded = FrameVideoImageEncoder.EncodeAndBake(folderPath, video.encodeFrameRate, quality, exposure, video);
             if (encoded != null)
                 video = encoded;
 
+            // A failed or canceled encode keeps the earlier exposure, which the draft follows.
+            exposureDraftValue = video.encodeExposure;
             Refresh();
         }
 

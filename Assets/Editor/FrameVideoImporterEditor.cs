@@ -307,6 +307,10 @@ namespace Brian.FrameVideo
                     EditorGUILayout.ObjectField("Encoded From", AssetDatabase.LoadMainAssetAtPath(imageFolder), typeof(Object), false);
                     EditorGUILayout.IntField("Encode Quality (CRF)", video.encodeQuality);
                     EditorGUILayout.FloatField("Images' Frame Rate", video.encodeFrameRate);
+
+                    // Only EXR images take an exposure, and it is 0 for every other encode.
+                    if (video.encodeExposure != 0)
+                        EditorGUILayout.FloatField("Encode Exposure", video.encodeExposure);
                 }
             }
         }

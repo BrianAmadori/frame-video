@@ -55,7 +55,7 @@ namespace Brian.FrameVideo.Tests
             List<string> images = WriteImages(folder, names, colors, 16, 8);
             string videoFile = Path.Combine(folder, "Images.mp4");
 
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
 
             List<byte[]> frames = Decode(videoFile, 16, 8, null);
             Assert.AreEqual(5, frames.Count);
@@ -84,12 +84,12 @@ namespace Brian.FrameVideo.Tests
                 images.Add(WriteImage(Path.Combine(folder, $"smoke_{i}.png"), 16, 8, TransparentLeftHalf));
             }
 
-            bool? hasAlpha = FrameVideoImageEncoder.FindAlpha(images);
+            bool? hasAlpha = FrameVideoImageEncoder.FindAlpha(ffmpegPath, ffprobePath, images);
             string videoFile = Path.Combine(folder, "Smoke" + FrameVideoImageEncoder.VideoExtension(hasAlpha == true));
 
             Assert.AreEqual(true, hasAlpha);
             StringAssert.EndsWith(".webm", videoFile);
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, true, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, true, 0, videoFile));
 
             FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoFile, FfmpegArguments.HostRules)));
             Assert.IsTrue(probe.hasAlpha);
@@ -112,7 +112,7 @@ namespace Brian.FrameVideo.Tests
             // and the baked frame video's picture is 16x10.
             List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
             string videoFile = Path.Combine(folder, "Odd.mp4");
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
 
             List<byte[]> frames = Decode(videoFile, 16, 10, null);
             for (int i = 0; i < frames.Count; i++)
@@ -146,7 +146,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
             Assert.AreEqual(AssetDatabase.AssetPathToGUID(imageFolder), video.encodedFromGuid);
@@ -173,7 +173,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
 
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
@@ -191,7 +191,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "r0", "r1", "r2", "r3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             string videoPath = AssetDatabase.GetAssetPath(video);
 
@@ -202,7 +202,7 @@ namespace Brian.FrameVideo.Tests
             importer.SaveAndReimport();
             video = AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
 
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, 0, video);
 
             Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
             Assert.AreEqual(30f, encodedAgain.encodeFrameRate);
@@ -223,7 +223,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(physicalFolder, names, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GetAssetPath(video));
             string guid = AssetDatabase.AssetPathToGUID(AssetFolder + "/Images.mp4");
@@ -231,7 +231,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(physicalFolder, names, new[] { new Color32(0, 0, 0, 0), new Color32(128, 128, 128, 128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, video);
 
             Assert.AreEqual(AssetFolder + "/Images.webm", AssetDatabase.GUIDToAssetPath(guid));
             Assert.IsFalse(File.Exists(FrameVideoSources.PhysicalPath(AssetFolder + "/Images.mp4")));
@@ -248,12 +248,12 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             string videoPath = AssetDatabase.GetAssetPath(video);
             byte[] firstEncode = File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath));
 
             FrameVideoBaker.CancelsForTests = () => true;
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, 0, video);
 
             CollectionAssert.AreEqual(firstEncode, File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath)));
             Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
@@ -269,7 +269,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f0", "f1", "f2", "f3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             string videoPath = AssetDatabase.GetAssetPath(video);
             FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
 
@@ -340,7 +340,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "h0", "h1", "h2", "h3" }, colors, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
 
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
@@ -359,12 +359,12 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        static Color32 Gray(byte value)
+        internal static Color32 Gray(byte value)
         {
             return new Color32(value, value, value, 255);
         }
 
-        static List<string> WriteImages(string directory, string[] names, Color32[] colors, int width, int height)
+        internal static List<string> WriteImages(string directory, string[] names, Color32[] colors, int width, int height)
         {
             List<string> paths = new List<string>();
 
@@ -378,7 +378,7 @@ namespace Brian.FrameVideo.Tests
             return paths;
         }
 
-        static string WriteImage(string path, int width, int height, Func<int, int, Color32> colorAt)
+        internal static string WriteImage(string path, int width, int height, Func<int, int, Color32> colorAt)
         {
             Color32[] pixels = new Color32[width * height];
             for (int y = 0; y < height; y++)
@@ -423,7 +423,7 @@ namespace Brian.FrameVideo.Tests
             return frames;
         }
 
-        static void AssertMeanColor(byte[] rgba, Color32 expected, int tolerance, string what)
+        internal static void AssertMeanColor(byte[] rgba, Color32 expected, int tolerance, string what)
         {
             long red = 0;
             long green = 0;

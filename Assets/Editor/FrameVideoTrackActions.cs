@@ -58,7 +58,7 @@ namespace Brian.FrameVideo
             string sourcePath = FrameVideoTrackClips.ProjectPathOf(fullPath);
             if (!FrameVideoSources.IsImageFolder(sourcePath))
             {
-                EditorUtility.DisplayDialog("Frame Video", $"{fullPath} isn't a folder of PNG or JPG images inside this project's Assets folder.", "OK");
+                EditorUtility.DisplayDialog("Frame Video", $"{fullPath} isn't a folder of PNG, JPG, TGA, TIFF or EXR images inside this project's Assets folder.", "OK");
                 return false;
             }
 

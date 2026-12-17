@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Asks for the frame rate and quality to encode an image folder at, then encodes it into a video beside the folder,
+    /// Asks for the frame rate and quality to encode an image folder at, and the exposure for EXR images, then encodes it into a video beside the folder,
     /// bakes a frame video from it, and opens <see cref="FrameVideoEncodeReviewWindow"/> to compare the result with the images.
     /// </summary>
     class FrameVideoEncodeWizard : ScriptableWizard
@@ -18,6 +19,15 @@ namespace Brian.FrameVideo
         [Range(0, FfmpegArguments.MaxQuality)]
         public int quality = FrameVideoImageEncoder.DefaultQuality;
 
+        [Tooltip("Stops of light added before the EXR images become 8-bit color: +1 doubles the light, -1 halves it. "
+                 + "Lower it until the brightest part keeps its detail. Light still above 1 clips to white.")]
+        [Range(-FrameVideoImageEncoder.MaxExposure, FrameVideoImageEncoder.MaxExposure)]
+        public float exposure;
+
+        /// <summary>True when the folder holds EXR images, the only ones the exposure applies to.</summary>
+        bool isLinear;
+
+        SerializedObject fields;
         string folderPath;
         Action<FrameVideo> onReady;
 
@@ -33,9 +43,32 @@ namespace Brian.FrameVideo
             wizard.onReady = onReady;
             wizard.quality = FrameVideoImageEncoder.preferredQuality;
 
-            int imageCount = FrameVideoSources.ListImages(folderPath).Count;
-            wizard.helpString = $"Frame videos bake from video files. This encodes the {imageCount} images of {folderPath} into one video beside the folder, "
+            List<string> images = FrameVideoSources.ListImages(folderPath);
+            wizard.isLinear = FrameVideoSources.ImageColorOf(images) == ImageColor.Linear;
+            wizard.helpString = $"Frame videos bake from video files. This encodes the {images.Count} images of {folderPath} into one video beside the folder, "
                                 + "then bakes it. The images stay until you move them to the trash after comparing.";
+
+            if (wizard.isLinear)
+                wizard.helpString += "\n\nEXR images hold light that can go past white. Exposure sets how much of it reaches 8-bit color, "
+                                     + "and the review afterwards shows what clips.";
+        }
+
+        protected override bool DrawWizardGUI()
+        {
+            if (fields == null)
+                fields = new SerializedObject(this);
+
+            fields.Update();
+            EditorGUI.BeginChangeCheck();
+            EditorGUILayout.PropertyField(fields.FindProperty(nameof(frameRate)));
+            EditorGUILayout.PropertyField(fields.FindProperty(nameof(quality)));
+
+            if (isLinear)
+                EditorGUILayout.PropertyField(fields.FindProperty(nameof(exposure)));
+
+            bool hasChanged = EditorGUI.EndChangeCheck();
+            fields.ApplyModifiedProperties();
+            return hasChanged;
         }
 
         void OnWizardCreate()
@@ -44,11 +77,12 @@ namespace Brian.FrameVideo
             string encodedFolder = folderPath;
             float encodedRate = frameRate;
             int encodedQuality = quality;
+            float encodedExposure = isLinear ? exposure : 0;
             Action<FrameVideo> ready = onReady;
 
             EditorApplication.delayCall += () =>
             {
-                FrameVideo result = FrameVideoImageEncoder.EncodeAndBake(encodedFolder, encodedRate, encodedQuality, null);
+                FrameVideo result = FrameVideoImageEncoder.EncodeAndBake(encodedFolder, encodedRate, encodedQuality, encodedExposure, null);
                 if (result == null)
                     return;
 
@@ -62,6 +96,11 @@ namespace Brian.FrameVideo
         void OnWizardOtherButton()
         {
             Close();
+        }
+
+        void OnDestroy()
+        {
+            fields?.Dispose();
         }
     }
 }
