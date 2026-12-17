@@ -59,6 +59,8 @@ namespace Brian.FrameVideo.Tests
         [TestCase(4f, -1f, 255, TestName = "Linear 4 at exposure -1 is 2, which clips to 255")]
         [TestCase(0.25f, 1f, 188, TestName = "Linear 0.25 at exposure +1 is 0.5, so 188")]
         [TestCase(4f, -3f, 188, TestName = "Linear 4 at exposure -3 is 0.5, so 188")]
+        [TestCase(4f, -5f, 99, TestName = "Linear 4 at exposure -5, past one ffmpeg filter's 3 stops, is 0.125, so 99")]
+        [TestCase(0.25f, 5f, 255, TestName = "Linear 0.25 at exposure +5 is 8, which clips to 255")]
         public void Encode_OpaqueFloatExr_ExposesThenTurnsLinearLightIntoSrgb(float linear, float exposure, int expected)
         {
             List<string> images = WriteExrs(folder, "e", 3, 16, 8, (x, y) => Rgba(linear, 1), false, false);
@@ -77,9 +79,10 @@ namespace Brian.FrameVideo.Tests
         [TestCase(false, -3f, 188, TestName = "Half 4 without alpha at exposure -3 keeps its light: 188")]
         [TestCase(true, -2f, 255, TestName = "Half 4 with an alpha channel at exposure -2 keeps its light: 255")]
         [TestCase(true, -3f, 188, TestName = "Half 4 with an alpha channel at exposure -3 keeps its light: 188")]
+        [TestCase(false, -5f, 99, TestName = "Half 4 at exposure -5 keeps its light through two exposure filters: 99")]
         public void Encode_HalfExrAbove1_KeepsTheLightUntilTheExposure(bool hasAlphaChannel, float exposure, int expected)
         {
-            // A scaler that clips to 1 before the exposure would give 4 -> 1 -> 0.25 or 0.125: 137 or 99.
+            // A scaler that clips to 1 before the exposure would give 4 -> 1 -> 0.25, 0.125 or 0.03125: 137, 99 or 50.
             List<string> images = WriteExrs(folder, "h", 2, 16, 8, (x, y) => Rgba(4, 1), hasAlphaChannel, true);
             string videoFile = Path.Combine(folder, "Half.mp4");
 

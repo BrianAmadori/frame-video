@@ -185,6 +185,20 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
+        public void LinearToSrgbFilters_ExposureBeyond3Stops_ChainsFiltersOfAtMost3()
+        {
+            // ffmpeg's exposure filter takes -3 to 3. -5.14 is -3 then -2.14, 8 is 3, 3 and 2, and exactly -3 or 3 stays one filter.
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-2.14:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -5.14f }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=3:black=0,exposure=exposure=3:black=0,exposure=exposure=2:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 8 }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-3:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -6 }));
+            Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,lut1d=file=srgb.cube:interp=linear",
+                            FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -3 }));
+        }
+
+        [Test]
         public void EncodeImages_WithAColorStep_PutsItBeforeTheScaleToYuv()
         {
             string arguments = FfmpegArguments.EncodeImages("T/%06d.exr", 1136, 768, "30", 12, false, NoDrops, new LinearToSrgb { exposure = -1 }, "Fire/Images.mp4", Windows);

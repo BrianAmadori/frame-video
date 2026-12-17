@@ -187,17 +187,33 @@ namespace Brian.FrameVideo
         /// </summary>
         public static string LinearToSrgbFilters(LinearToSrgb step)
         {
-            // Three decimals at most, with a dot whatever the machine's culture.
-            string exposure = step.exposure.ToString("0.###", CultureInfo.InvariantCulture);
             StringBuilder filters = new StringBuilder(LinearFloatFilters).Append(',');
 
             if (step.unpremultiplies)
                 filters.Append("unpremultiply=inplace=1,");
 
-            // black=0 keeps exposure a plain multiply of the color. It leaves alpha alone.
-            filters.Append("exposure=exposure=").Append(exposure).Append(":black=0,");
+            // ffmpeg's exposure takes at most 3 stops either way, so a larger exposure is several in a row, each of 3 stops but the last.
+            // black=0 keeps each a plain multiply of the color, on floats, so the steps multiply exactly. It leaves alpha alone.
+            float remaining = step.exposure;
+            while (Math.Abs(remaining) > MaxExposureStep)
+            {
+                float stepStops = Math.Sign(remaining) * MaxExposureStep;
+                AppendExposure(filters, stepStops);
+                remaining -= stepStops;
+            }
+
+            AppendExposure(filters, remaining);
             filters.Append("lut1d=file=").Append(SrgbCube.FileName).Append(":interp=linear");
             return filters.ToString();
+        }
+
+        /// <summary>The most stops one ffmpeg exposure filter takes, either way.</summary>
+        const float MaxExposureStep = 3;
+
+        static void AppendExposure(StringBuilder filters, float stops)
+        {
+            // Three decimals at most, with a dot whatever the machine's culture.
+            filters.Append("exposure=exposure=").Append(stops.ToString("0.###", CultureInfo.InvariantCulture)).Append(":black=0,");
         }
 
         /// <summary>
