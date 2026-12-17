@@ -165,13 +165,23 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        [SetCulture("de-DE")]
         public void LinearToSrgbFilters_WritesTheExposureWithADotAndAtMostThreeDecimals()
         {
             // 1.25 stays 1.25 under a culture that writes 1,25. 0.1234 rounds to 0.123. 0 is 0.
-            StringAssert.Contains("exposure=exposure=1.25:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 1.25f }));
-            StringAssert.Contains("exposure=exposure=0.123:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 0.1234f }));
-            StringAssert.Contains("exposure=exposure=0:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb()));
+            // The culture is set here rather than with [SetCulture], which Unity's test runner doesn't apply to the test's thread.
+            System.Globalization.CultureInfo culture = System.Globalization.CultureInfo.CurrentCulture;
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+
+            try
+            {
+                StringAssert.Contains("exposure=exposure=1.25:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 1.25f }));
+                StringAssert.Contains("exposure=exposure=0.123:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = 0.1234f }));
+                StringAssert.Contains("exposure=exposure=0:", FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb()));
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = culture;
+            }
         }
 
         [Test]

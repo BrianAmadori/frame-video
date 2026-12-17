@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Threading;
 using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
@@ -49,12 +48,22 @@ namespace Brian.FrameVideo.Tests
         }
 
         [Test]
-        [SetCulture("de-DE")]
         public void Text_WritesADotForDecimalsInAnyCulture()
         {
-            Assert.AreEqual("de-DE", Thread.CurrentThread.CurrentCulture.Name);
-            Assert.AreEqual("0.0252405 0.0252405 0.0252405", SrgbCube.Text().Split('\n')[9]);
-            StringAssert.DoesNotContain(",", SrgbCube.Text());
+            // Set here rather than with [SetCulture], which Unity's test runner doesn't apply to the thread the test runs on.
+            CultureInfo culture = CultureInfo.CurrentCulture;
+            CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+
+            try
+            {
+                Assert.AreEqual("0,5", 0.5.ToString(CultureInfo.CurrentCulture), "the culture writes a comma for decimals");
+                Assert.AreEqual("0.0252405 0.0252405 0.0252405", SrgbCube.Text().Split('\n')[9]);
+                StringAssert.DoesNotContain(",", SrgbCube.Text());
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = culture;
+            }
         }
     }
 }
