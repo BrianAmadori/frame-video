@@ -36,10 +36,10 @@ namespace Brian.FrameVideo.Tests
         [TestCase(4)]
         [TestCase(24)]
         [TestCase(46)] // ETC2_RGBA1
-        [TestCase(49)] // ASTC_5x5: the block map counts 4x4 blocks, so larger footprints wait for their own work.
+        [TestCase(49)] // ASTC_5x5, refused as the block map counts 4x4 blocks
         [TestCase(50)] // ASTC_6x6
         [TestCase(51)] // ASTC_8x8
-        [TestCase(54)] // ASTC_RGBA_4x4, an obsolete value Unity keeps
+        [TestCase(54)] // ASTC_RGBA_4x4, an obsolete value that Unity keeps
         [TestCase(66)] // ASTC_HDR_4x4
         public void TryOf_AFormatNoStreamHolds_IsFalse(int textureFormat)
         {
@@ -50,7 +50,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EmptyBlock_Bc1_IsEightZeroBytes_AndBc7_IsMode6TransparentBlack()
         {
-            // The constants every baked stream already stores, so they must never change.
+            // Baked streams already store these, so they must never change.
             CollectionAssert.AreEqual(new byte[8], FrameVideoBlockFormat.Bc1.EmptyBlock());
             CollectionAssert.AreEqual(new byte[] { 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, FrameVideoBlockFormat.Bc7.EmptyBlock());
         }
@@ -105,7 +105,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void TryOf_Astc4x4_IsTheEntryWithAlpha()
         {
-            // The texture format can't say whether the video has alpha, and a stream records its own empty block, so the alpha entry stands for both.
+            // The alpha entry stands for both, because the texture format doesn't say whether the video has alpha.
             Assert.IsTrue(FrameVideoBlockFormat.TryOf(48, out FrameVideoBlockFormat format));
 
             Assert.AreEqual(FrameVideoBlockFormat.Astc(4, true), format);
@@ -163,7 +163,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EmptyBlock_Etc2Rgba_IsZeroAlphaThenBlack()
         {
-            // EAC base 0, multiplier 1, table 0, index 0 in every pixel, which is -3, clamped to 0. Then the ETC2 RGB black block.
+            // EAC index 0 of table 0 is -3, clamped to 0, then ETC2 RGB black.
             byte[] expected = { 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
 
             CollectionAssert.AreEqual(expected, FrameVideoBlockFormat.Etc2Rgba.EmptyBlock());

@@ -5,8 +5,8 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Checks the ETC2 and ASTC descriptors against Unity: their texture format numbers, and the colors Unity's CPU decoder gives their
-    /// empty blocks and the GPU self-test's known blocks. The desktop GPU can't sample these formats, so the CPU decoder is the check here.
+    /// Checks the ETC2 and ASTC formats against Unity: their texture format numbers, and the colors that Unity's CPU decoder gives
+    /// their empty blocks and the GPU self-test's known blocks. The CPU decoder does the check, because the desktop GPU can't sample these formats.
     /// </summary>
     public class FrameVideoMobileFormatTests
     {

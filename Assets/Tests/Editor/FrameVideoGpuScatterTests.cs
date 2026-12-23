@@ -49,7 +49,7 @@ namespace Brian.FrameVideo.Tests
         {
             IgnoreUnlessSupported(format);
 
-            // 64x32 pixels: 16x8 blocks. A dense frame, then a sparse one and an empty one, so a block a frame stored must not survive the next.
+            // A dense, a sparse and an empty frame of 16x8 blocks, so a stored block must not survive into the next frame.
             const int BlocksWide = 16;
             const int BlocksHigh = 8;
             int blockSize = BlockFormatOf(format).blockBytes;
@@ -109,7 +109,7 @@ namespace Brian.FrameVideo.Tests
                     CollectionAssert.AreEqual(expanded, shown, $"frame {frame}");
                 }
 
-                // Showing frame 0 again after the last frame is a seek back: no block of the last frame may remain.
+                // Frame 0 after the last frame is a seek back, so every block of the last frame must go.
                 surface.Show(video, 0.5f / video.framesPerSecond);
                 int firstSize = TestFrameVideos.ReadUnpackedFrame(stream, header, 0, out byte[] firstData);
                 byte[] firstExpanded = new byte[header.expandedFrameSize];
@@ -219,7 +219,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(FrameVideoLosslessPass.None)]
         public void TakeStored_RunsPlacedOnTheCpu_MatchTake(FrameVideoLosslessPass pass)
         {
-            // Needs no GPU: it checks that the reader hands over the same frame in both layouts, after each lossless pass is undone.
+            // Needs no GPU, because it checks that both layouts give the same frame after each lossless pass is undone.
             FrameVideo video = Track(BakeSparse("Layouts", 5, pass));
 
             using (FrameVideoReader expandedReader = new FrameVideoReader())
@@ -292,7 +292,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(TextureFormat.BC7, TextureFormat.ASTC_4x4)]
         public void IsSupported_AfterAFormatOfTheSameBlockSizePasses_StillTestsItsOwnFormat(TextureFormat passing, TextureFormat unsampled)
         {
-            // Keyed by block size, the self-test's result for BC1 would answer for ETC2 RGB, which this GPU can't sample.
+            // A result kept per block size would let BC1's pass stand for ETC2 RGB, which this GPU can't sample.
             FrameVideoGpuScatter.ForgetSelfTests();
             IgnoreUnlessSupported(passing);
             if (SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(unsampled, true), FormatUsage.Sample))
@@ -320,8 +320,8 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Bakes opaque 64x32 frames, black but for a square that moves and grows, so each frame stores a different few blocks,
-        /// with <paramref name="pass"/> as the lossless pass. Checks the stream got that pass.
+        /// Bakes opaque 64x32 frames, black except for a square that moves and grows, so each frame stores a few different blocks.
+        /// Uses <paramref name="pass"/> as the lossless pass, and checks that the stream got it.
         /// </summary>
         FrameVideo BakeSparse(string name, int frameCount, FrameVideoLosslessPass pass = FrameVideoLosslessPass.Auto, bool withMotion = false)
         {
@@ -379,7 +379,9 @@ namespace Brian.FrameVideo.Tests
             return video;
         }
 
-        /// <summary>Frame <paramref name="frame"/> of the stream, rebuilt by <see cref="FrameVideoBlockMap.Expand"/>, as the CPU path uploads it.</summary>
+        /// <summary>
+        /// Returns frame <paramref name="frame"/> of the stream, rebuilt by <see cref="FrameVideoBlockMap.Expand"/>, as the CPU path uploads it.
+        /// </summary>
         static byte[] Expanded(FileStream stream, FrameVideoStreamHeader header, int frame)
         {
             int size = TestFrameVideos.ReadUnpackedFrame(stream, header, frame, out byte[] frameData);
