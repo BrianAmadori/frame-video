@@ -1,27 +1,21 @@
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Whether a frame video's stream file plays from disk or from memory, like an audio clip's Load Type.
-    /// A surface's Compressed In Memory overrides it.
-    /// </summary>
+    /// <summary>Whether a stream file plays from disk or from memory, like an audio clip's Load Type.</summary>
+    /// <remarks>The Compressed In Memory option of a surface overrides it.</remarks>
     public enum FrameVideoLoadType
     {
-        /// <summary>
-        /// The cache decides: a file at most the per-file limit in Project Settings > Frame Video loads once a second reader opens it,
-        /// if the budget has room. Both limits are hard.
-        /// </summary>
+        /// <summary>Loads the file into memory once a second reader opens it, if it fits both limits.</summary>
+        /// <remarks>
+        /// The limits are the per-file limit and the budget in Project Settings > Frame Video. A file past either one plays from disk.
+        /// </remarks>
         Auto,
 
-        /// <summary>
-        /// Plays from disk. A reader that opens the file after another reader's load started reads those bytes instead, because they
-        /// cost nothing more. A reader that opened it before keeps reading from disk.
-        /// </summary>
+        /// <summary>Plays from disk, or from memory when another reader already started to load the file.</summary>
+        /// <remarks>A reader that opened the file before the load keeps reading from disk.</remarks>
         Streaming,
 
-        /// <summary>
-        /// Keeps the packed stream file in system memory, loaded when the first reader opens it, whatever its size and the budget.
-        /// Taking the cache past its budget logs one warning.
-        /// </summary>
+        /// <summary>Plays from memory, where the frames stay packed. Loads the file even past the limits.</summary>
+        /// <remarks>The first reader loads the file. Logs one warning when the cache goes past its budget.</remarks>
         CompressedInMemory,
     }
 }

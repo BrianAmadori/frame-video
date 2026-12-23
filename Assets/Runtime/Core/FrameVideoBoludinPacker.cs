@@ -6,37 +6,34 @@ using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Packs a baked BC1 or BC7 stream file with <see cref="FrameVideoBoludin"/>: it reads the stream's frames, builds the video's word tables, packs each frame,
-    /// and writes a stream file of the same frames with Boludin compression. The bake runs it after the LZ4 pass, and keeps whichever stream is smaller.
-    /// </summary>
+    /// <summary>Packs the frames of a baked BC1 or BC7 stream file with <see cref="FrameVideoBoludin"/>, into a new stream file.</summary>
     /// <remarks>
-    /// <see cref="Pack"/> reads the source once per word kind to build the tables and once more to pack, a batch of frames at a time, so a long video never
-    /// sits in memory. Each batch unpacks, counts and packs on several threads, and the stream is the same byte for byte whatever the thread count.
-    /// The packed frames go to a scratch stream, and <see cref="Write"/> copies them after the header.
-    /// Frames that share their data in the source, as a held frame does, share it in the output too, and are packed once.
+    /// <see cref="Pack"/> reads the source once per word kind to build the tables, and once more to pack. It reads a batch of frames at a time,
+    /// so a long video is never in memory whole. Several threads unpack, count and pack each batch, and the stream is the same byte for byte
+    /// for any thread count. The packed frames go to a scratch stream, and <see cref="Write"/> copies them after the header.
+    /// Frames that share their data in the source, like held frames, are packed once and share it in the output too.
     /// </remarks>
     public sealed class FrameVideoBoludinPacker
     {
-        /// <summary>The header of the Boludin stream <see cref="Write"/> writes.</summary>
+        /// <summary>The header of the stream file that <see cref="Write"/> writes.</summary>
         public readonly FrameVideoStreamHeader header;
 
-        /// <summary>The source's frames as it stores them, each stored frame once.</summary>
+        /// <summary>The bytes of the source's frames in its file, with shared data counted once.</summary>
         public readonly long sourceBytes;
 
-        /// <summary>The Boludin stream's frames and tables, each stored frame once.</summary>
+        /// <summary>The bytes of the packed frames and the word tables, with shared data counted once.</summary>
         public readonly long packedBytes;
 
-        /// <summary>The frames unpacked, each stored frame once.</summary>
+        /// <summary>The bytes of the unpacked frames, with shared data counted once.</summary>
         public readonly long unpackedBytes;
 
-        /// <summary>The threads the packing ran on.</summary>
+        /// <summary>How many threads the packing ran on.</summary>
         public readonly int threadCount;
 
-        /// <summary>The time spent building the tables.</summary>
+        /// <summary>How long it took to build the tables.</summary>
         public readonly TimeSpan tableTime;
 
-        /// <summary>The time spent packing the frames with the tables.</summary>
+        /// <summary>How long it took to pack the frames with the tables.</summary>
         public readonly TimeSpan frameTime;
 
         readonly Stream scratch;
@@ -54,19 +51,21 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Packs every frame of the stream file in <paramref name="source"/> into <paramref name="scratch"/>, and returns the packer that writes them.
+        /// Packs every frame of <paramref name="source"/> into <paramref name="scratch"/>. Returns the packer that writes the new stream file.
         /// </summary>
-        /// <param name="source">A BC1 or BC7 stream file, in any compression, positioned anywhere.</param>
-        /// <param name="scratch">A writable, readable, seekable stream, empty and positioned at its start, which holds the packed frames.</param>
-        /// <param name="threadCount">The threads that unpack, count and pack, or 0 for one per core.</param>
-        /// <param name="kernels">The inner loops to run, such as their Burst entry points, or null for the managed ones. The stream doesn't depend on it.</param>
+        /// <param name="source">A BC1 or BC7 stream file, with any compression and at any position.</param>
+        /// <param name="scratch">
+        /// Receives the packed frames. Must be readable, writable, seekable and empty. Keep it open until <see cref="Write"/> has copied them.
+        /// </param>
+        /// <param name="threadCount">How many threads unpack, count and pack, or 0 for one per core.</param>
+        /// <param name="kernels">The loops to run, or null for the managed ones. The stream doesn't depend on them.</param>
         public static FrameVideoBoludinPacker Pack(Stream source, Stream scratch, int threadCount = 0, FrameVideoBoludinKernels kernels = null)
         {
             FrameVideoStreamHeader sourceHeader = FrameVideoStreamFormat.ReadHeader(source);
             if (!FrameVideoBoludin.PacksBlockSize(sourceHeader.blockSize))
                 throw new ArgumentException($"Boludin packs 8- or 16-byte blocks, but the stream holds {sourceHeader.blockSize}-byte blocks.", nameof(source));
 
-            // Each stored frame once, in file order of first use.
+            // Keep one frame per offset, because the others share its data.
             List<int> distinctFrames = new List<int>();
             Dictionary<long, int> distinctByOffset = new Dictionary<long, int>();
             for (int i = 0; i < sourceHeader.frameCount; i++)
@@ -84,7 +83,7 @@ namespace Brian.FrameVideo
             FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sourceHeader.blockCount, sourceHeader.blockSize, threadCount, kernels);
             TimeSpan tableTime = time.Elapsed;
 
-            // Every frame's encoder reads the tables' positions, so they are made once before the threads start.
+            // Create these now, or several threads could build them at once.
             FrameVideoBoludinTables.KernelPositions unused = tables.kernelPositions;
 
             long[] offsets = new long[distinctFrames.Count];
@@ -98,14 +97,13 @@ namespace Brian.FrameVideo
 
             frames.ForEachBatch(threadCount, (first, batch) =>
             {
-                // Each thread writes only its own frame's entries.
                 if (packed.Length < batch.Count)
                     Array.Resize(ref packed, batch.Count);
 
                 if (sizes.Length < batch.Count)
                     sizes = new int[batch.Count];
 
-                // Frames pack apart with the same tables, each into its own buffer.
+                // Pack each frame into its own buffer, because the threads only share the tables.
                 Parallel.For(0, batch.Count, options, i =>
                 {
                     byte[] destination = packed[i];
@@ -113,14 +111,14 @@ namespace Brian.FrameVideo
                     packed[i] = destination;
                 });
 
-                // The frames go into the scratch stream in order.
+                // Write the frames in order, so the stream is the same for any thread count.
                 for (int i = 0; i < batch.Count; i++)
                 {
                     int distinct = first + i;
                     int frame = distinctFrames[distinct];
                     int frameSize = frames.FrameSize(distinct);
 
-                    // A frame that doesn't get smaller is stored as it is, as the LZ4 pass does, and a reader copies it.
+                    // Store a frame as it is when it didn't shrink. The reader copies it.
                     offsets[distinct] = scratch.Position;
                     if (sizes[i] < frameSize)
                     {
@@ -141,7 +139,7 @@ namespace Brian.FrameVideo
 
             TimeSpan frameTime = time.Elapsed - tableTime;
 
-            // Every field of the source's layout carries over, motion included. The pass changes only the compression, the tables and the frame table.
+            // Keep the source's other fields, motion included. Boludin only changes the ones below.
             FrameVideoStreamHeader header = sourceHeader.Clone();
             header.version = Math.Max(sourceHeader.version, FrameVideoStreamFormat.VersionWithoutMotion);
             header.compression = FrameVideoStreamFormat.CompressionBoludin;
@@ -158,13 +156,13 @@ namespace Brian.FrameVideo
 
             header.frameDataStart = FrameVideoStreamFormat.HeaderSize(header);
 
-            // The motion fields move as they are, after the new frames. Their offsets count from the motion data's start, so they stay.
+            // Motion offsets stay, because they count from the start of the motion data.
             byte[] motionData = ReadMotionData(source, sourceHeader);
             header.motionDataStart = header.frameDataStart + scratch.Length;
             return new FrameVideoBoludinPacker(header, sourceBytes, packedBytes, unpackedBytes, scratch, threadCount, tableTime, frameTime) { motionData = motionData };
         }
 
-        /// <summary>The source stream's motion fields, back to back as the file stores them, or nothing without motion.</summary>
+        /// <summary>The source's motion fields as its file stores them. Empty for a video without motion.</summary>
         byte[] motionData = new byte[0];
 
         static byte[] ReadMotionData(Stream source, FrameVideoStreamHeader header)
@@ -190,7 +188,7 @@ namespace Brian.FrameVideo
             return data;
         }
 
-        /// <summary>Writes the Boludin stream file to <paramref name="output"/>: the header, then the packed frames. Leaves the stream open.</summary>
+        /// <summary>Writes the Boludin stream file to <paramref name="output"/>, and leaves the stream open.</summary>
         public void Write(Stream output)
         {
             using (BinaryWriter writer = new BinaryWriter(output, System.Text.Encoding.UTF8, true))

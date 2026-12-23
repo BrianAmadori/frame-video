@@ -3,28 +3,27 @@ using System;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The arithmetic of a surface's playback clock: a position in the video in seconds, from 0 to its length,
-    /// that playback moves by speed times time, and the frame each position shows.
+    /// Moves a playback clock and finds the frame that it shows.
     /// </summary>
     /// <remarks>
-    /// Forward, a position shows the frame it falls in, as <see cref="FrameVideoTiming.FrameAt"/> does.
-    /// Backward, a clock started at a negative speed shows frames as a reversed clip does: the start, the video's length,
-    /// shows the last frame, and each frame lasts one frame length on the way down.
+    /// The clock is a position in the video in seconds, from 0 to the video's length.
+    /// Forward, a position shows the frame that it falls in, as <see cref="FrameVideoTiming.FrameAt"/> does.
+    /// Backward, the clock starts at the video's length, which shows the last frame, and goes down to 0.
+    /// Each frame lasts as long as it does forward.
     /// </remarks>
     public static class FrameVideoPlaybackClock
     {
-        /// <summary>How far, in frames, a position may fall short of a frame boundary and still count as on it, so a seek to a frame's start shows that frame.</summary>
+        /// <summary>How far a position can be from a frame boundary and still count as on it, in frames.</summary>
         const double BoundaryTolerance = 1e-6;
 
-        /// <summary>The position playback starts from: 0, or the video's length for a clock that plays backward.</summary>
+        /// <summary>Returns where playback starts: 0, or the video's length for a clock that plays backward.</summary>
         public static double StartOf(double length, bool isBackward)
         {
             return isBackward ? length : 0;
         }
 
         /// <summary>
-        /// The position where <paramref name="frame"/> starts to show in the clock's direction:
-        /// its start time forward, and its end time backward, where playing down first reaches it.
+        /// Returns the position where <paramref name="frame"/> starts to show, which is its end time when playing backward.
         /// </summary>
         public static double FrameStart(int frame, double framesPerSecond, bool isBackward)
         {
@@ -32,9 +31,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the frame that <paramref name="position"/> shows. Forward, frame floor(position x fps). Backward, frame ceil(position x fps) - 1,
-        /// so frame f shows from (f + 1) / fps down to just above f / fps. Out-of-range frames follow <paramref name="wrap"/>.
+        /// Returns the frame that <paramref name="position"/> shows. Outside the video, it follows <paramref name="wrap"/>.
         /// </summary>
+        /// <remarks>
+        /// Forward, frame f shows from f / fps to just below (f + 1) / fps. Backward, it shows from (f + 1) / fps down to just above f / fps.
+        /// A position that misses a boundary by rounding counts as on it, so a seek to a frame's start shows that frame.
+        /// </remarks>
         public static int FrameAt(double position, double framesPerSecond, int frameCount, FrameVideoWrap wrap, bool isBackward)
         {
             if (framesPerSecond <= 0)
@@ -59,9 +61,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Brings a position a seek asks for into the video. Hold keeps it between 0 and <paramref name="length"/>.
-        /// Loop wraps it, into 0 up to just below the length forward, and just above 0 up to the length backward, as playback lands there.
+        /// Returns the position of a seek, brought inside the video.
         /// </summary>
+        /// <remarks>
+        /// Hold keeps it between 0 and <paramref name="length"/>.
+        /// Loop wraps it, and never returns the length forward or 0 backward, because playback wraps there too.
+        /// </remarks>
         public static double Normalize(double position, double length, FrameVideoWrap wrap, bool isBackward)
         {
             if (wrap == FrameVideoWrap.Hold)
@@ -79,11 +84,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Moves <paramref name="position"/> by <paramref name="step"/> seconds (speed times time) and returns the new position.
-        /// Hold stops at 0 or at <paramref name="length"/> and sets <paramref name="isFinished"/> when the step reaches the end it moves toward.
-        /// Loop wraps at both ends, counting each wrap in <paramref name="loops"/>: moving up, on reaching the length; moving down, on reaching 0.
-        /// A zero step never wraps, so a backward clock at its start, the length, stays there.
+        /// Moves <paramref name="position"/> by <paramref name="step"/> seconds, applies the wrap, and returns the new position.
         /// </summary>
+        /// <remarks>
+        /// The step is speed times time. Hold stops at 0 and at <paramref name="length"/>,
+        /// and sets <paramref name="isFinished"/> when the step reaches the end that it goes to.
+        /// Loop wraps when it reaches the length going up or 0 going down, and counts the wraps in <paramref name="loops"/>.
+        /// A step of 0 never wraps, so a backward clock can wait at its start, which is the length.
+        /// </remarks>
         public static double Advance(double position, double step, double length, FrameVideoWrap wrap, out int loops, out bool isFinished)
         {
             loops = 0;

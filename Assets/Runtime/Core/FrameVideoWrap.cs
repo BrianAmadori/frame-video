@@ -1,14 +1,14 @@
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// What a frame video shows once its playback time passes the last frame.
+    /// What a frame video does at its end.
     /// </summary>
     public enum FrameVideoWrap
     {
-        /// <summary>Keep showing the last frame.</summary>
+        /// <summary>Stays on the last frame, or on frame 0 when it plays backward.</summary>
         Hold,
 
-        /// <summary>Start again from the first frame.</summary>
+        /// <summary>Starts again from the first frame, or from the last one when it plays backward.</summary>
         Loop,
     }
 }

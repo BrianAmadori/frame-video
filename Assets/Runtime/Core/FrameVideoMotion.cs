@@ -3,73 +3,71 @@ using System;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The motion field's inner loops: block matching between two stored frames, the 3x3 median, the CPU rebuild of an in-between frame,
-    /// per-block errors and the field's packing. A video baked with motion stores, per pair of neighboring stored frames, one vector per block
-    /// and one bit that says whether the block warps with it (1) or crossfades (0). The shader rebuilds frames between them.
+    /// Finds, checks and packs the motion field of a motion pair, and rebuilds the frames in between on the CPU.
     /// </summary>
     /// <remarks>
-    /// Plain pointer code with no managed objects, so Burst compiles it, and integer math throughout, so Burst and managed code give the same bytes.
-    /// Frames are RGBA32 with rows bottom first, at the stream's padded size, and a field's blocks run in the same order.
-    /// A vector v is in whole pixels and points from frame A to frame B. Matching is symmetric about the middle of the pair:
-    /// it compares A at p - v / 2 with B at p + v / 2, so a vector sits where the rebuild samples it.
+    /// Use only pointers and integer math here. Burst can't compile managed objects, and integers give the same bytes with and without Burst.
+    /// A field has one vector per motion block, plus one bit that says whether the block warps (1) or crossfades (0).
+    /// Frames are RGBA32 at the padded size of the stream file, from the bottom row up. Motion blocks follow the same order.
+    /// A vector v is in whole pixels and points from frame A to frame B. The search is symmetric about the middle of the pair:
+    /// it compares A at p - v / 2 with B at p + v / 2, because the rebuild samples the vector there.
     /// </remarks>
     public static unsafe class FrameVideoMotion
     {
-        /// <summary>The fewest frames a stored frame stands for, decoded frames in between included.</summary>
+        /// <summary>The shortest stored frame interval, in decoded frames.</summary>
         public const int MinInterval = 2;
 
-        /// <summary>The most frames a stored frame stands for.</summary>
+        /// <summary>The longest stored frame interval, in decoded frames.</summary>
         public const int MaxInterval = 4;
 
-        /// <summary>The field block sizes a stream can hold, in pixels.</summary>
+        /// <summary>The motion block sizes that a stream file can have, in pixels.</summary>
         public const int SmallBlock = 8, LargeBlock = 16;
 
-        /// <summary>The search ranges a bake can use, in pixels of motion between two stored frames.</summary>
+        /// <summary>The search ranges that a bake can use, in pixels of motion between two stored frames.</summary>
         public const int ShortRange = 16, LongRange = 32;
 
-        /// <summary>
-        /// The fine search tries this many pixels each way around the coarse match. The coarse search steps 4 pixels, so 2 each way reaches every
-        /// vector between its steps.
-        /// </summary>
+        /// <summary>How many pixels the fine search tries each way, to reach every vector between the coarse steps of 4.</summary>
         const int FineRadius = 2;
 
-        /// <summary>The cost of one pixel of vector length, per 64 pixels of block, so a tie goes to the shorter vector.</summary>
+        /// <summary>The cost of each pixel of vector length, per 64 pixels of motion block. The shorter vector wins a tie.</summary>
         const int FineLambdaPer64 = 16;
 
-        /// <summary>The coarse search's cost of one quarter-resolution pixel of vector length, per 16 quarter pixels of support.</summary>
+        /// <summary>The same cost in the coarse search, per 16 pixels compared. Its pixels are quarter-resolution ones.</summary>
         const int CoarseLambdaPer16 = 8;
 
-        /// <summary>The gray alpha frames are scored over, as the measurement composited them.</summary>
+        /// <summary>The gray that goes behind a frame with alpha when <see cref="AddBlockErrors"/> measures its error.</summary>
         public const int ScoreGray = 128;
 
-        /// <summary>Returns the number of field blocks across <paramref name="pixels"/> pixels.</summary>
+        /// <summary>Returns how many motion blocks cover <paramref name="pixels"/> pixels, counting a partial one.</summary>
         public static int GridSize(int pixels, int blockSize)
         {
             return (pixels + blockSize - 1) / blockSize;
         }
 
-        /// <summary>Returns the unpacked size of a field of <paramref name="blockCount"/> blocks: the x plane, the y plane, then one bit per block.</summary>
+        /// <summary>Returns the unpacked size of a motion field in bytes.</summary>
         public static int FieldSize(int blockCount)
         {
             return blockCount * 2 + (blockCount + 7) / 8;
         }
 
-        /// <summary>True when <paramref name="value"/> is a block size a stream can hold.</summary>
+        /// <summary>Returns true when <paramref name="value"/> is a motion block size that a stream file can have.</summary>
         public static bool IsBlockSize(int value)
         {
             return value == SmallBlock || value == LargeBlock;
         }
 
-        /// <summary>True when <paramref name="value"/> is a search range a bake can use.</summary>
+        /// <summary>Returns true when <paramref name="value"/> is a search range that a bake can use.</summary>
         public static bool IsSearchRange(int value)
         {
             return value == ShortRange || value == LongRange;
         }
 
         /// <summary>
-        /// Copies <paramref name="pixelCount"/> RGBA32 pixels into the plane the search matches on. With <paramref name="hasAlpha"/>,
-        /// color is premultiplied by alpha, so invisible color never matches. Without it, alpha becomes 255.
+        /// Copies RGBA32 pixels into the plane that the search compares.
         /// </summary>
+        /// <remarks>
+        /// With <paramref name="hasAlpha"/>, multiplies the color by its alpha, so invisible colors don't count. Without it, sets the alpha to 255.
+        /// </remarks>
         public static void MatchPlane(byte* rgba, int pixelCount, bool hasAlpha, byte* plane)
         {
             for (int i = 0; i < pixelCount; i++)
@@ -95,8 +93,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Averages each 4x4 pixel square of a <paramref name="width"/> x <paramref name="height"/> plane, both multiples of 4, into one pixel
-        /// of the quarter-resolution plane <paramref name="quarter"/>.
+        /// Averages each square of 4x4 pixels of <paramref name="plane"/> into one pixel of <paramref name="quarter"/>.
+        /// Both sizes must be multiples of 4.
         /// </summary>
         public static void QuarterPlane(byte* plane, int width, int height, byte* quarter)
         {
@@ -123,13 +121,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the sum of absolute differences over RGBA between A sampled at p - v / 2 and B sampled at p + v / 2,
-        /// over the <paramref name="size"/> x <paramref name="size"/> square of pixels p whose first corner is (<paramref name="x0"/>, <paramref name="y0"/>).
-        /// An odd vector component samples halfway between pixels, as the rounded average of the two, and samples past an edge repeat the edge.
+        /// Returns the sum of absolute RGBA differences between a square of A at -v / 2 and a square of B at +v / 2.
         /// </summary>
+        /// <remarks>
+        /// The square is <paramref name="size"/> pixels wide, and its lowest corner is at (<paramref name="x0"/>, <paramref name="y0"/>).
+        /// An odd vector component samples halfway between two pixels, as their rounded average. A sample past an edge repeats the edge.
+        /// </remarks>
         public static int Sad(byte* a, byte* b, int width, int height, int x0, int y0, int size, int vx, int vy)
         {
-            // Each side's sample is the average of the pixels at offsets o0 and o1, which are equal for an even component.
+            // Average the pixels at both offsets, which are equal for an even component.
             int ax0 = (-vx) >> 1, ax1 = ax0 + (vx & 1);
             int ay0 = (-vy) >> 1, ay1 = ay0 + (vy & 1);
             int bx0 = vx >> 1, bx1 = bx0 + (vx & 1);
@@ -190,25 +190,25 @@ namespace Brian.FrameVideo
             return value >= size ? size - 1 : value;
         }
 
-        /// <summary>
-        /// The pixels of edge padding the search needs around a full-resolution plane, so it never samples outside: half the search range,
-        /// one for a half-pixel tap, and a block, since the last block column or row can reach past the frame.
-        /// </summary>
+        /// <summary>Returns how many pixels of edge padding a full-resolution plane needs, so the search never samples outside of it.</summary>
         public static int FullPadding(int blockSize, int searchRange)
         {
+            // Half the range, a half-pixel sample, and a motion block that reaches past the frame.
             return searchRange / 2 + 1 + blockSize;
         }
 
-        /// <summary>The pixels of edge padding the search needs around a quarter-resolution plane.</summary>
+        /// <summary>Returns how many pixels of edge padding a quarter-resolution plane needs.</summary>
         public static int QuarterPadding(int blockSize, int searchRange)
         {
             return searchRange / 8 + 2 + blockSize / 4 + 1;
         }
 
         /// <summary>
-        /// Copies a <paramref name="width"/> x <paramref name="height"/> RGBA plane into <paramref name="padded"/>, (width + 2 x padding) x (height + 2 x padding),
-        /// repeating its edges into the padding. A sample in the padding equals <see cref="Sad"/>'s clamped sample there.
+        /// Copies an RGBA32 plane into <paramref name="padded"/>, and repeats its edges <paramref name="padding"/> pixels out.
         /// </summary>
+        /// <remarks>
+        /// <paramref name="padded"/> must hold (width + 2 x padding) x (height + 2 x padding) pixels.
+        /// </remarks>
         public static void PadPlane(byte* plane, int width, int height, int padding, byte* padded)
         {
             int paddedWidth = width + 2 * padding;
@@ -232,9 +232,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// <see cref="Sad"/> on padded planes: the same sum, without the clamps. <paramref name="a"/> and <paramref name="b"/> point at pixel (0, 0)
-        /// inside their padding, rows <paramref name="stride"/> bytes apart. Every sample must fall inside the padding.
+        /// Returns the same sum as <see cref="Sad"/> without clamping, on planes that <see cref="PadPlane"/> padded.
         /// </summary>
+        /// <remarks>
+        /// Every sample must fall inside the padding. <paramref name="a"/> and <paramref name="b"/> point at pixel (0, 0) inside it,
+        /// and <paramref name="stride"/> is the bytes per row.
+        /// </remarks>
         public static int PaddedSad(byte* a, byte* b, int stride, int x0, int y0, int size, int vx, int vy)
         {
             byte* pa = a + (y0 + ((-vy) >> 1)) * stride + (x0 + ((-vx) >> 1)) * 4;
@@ -309,21 +312,22 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Finds the vector of every block in block row <paramref name="row"/>: a coarse search on the quarter-resolution planes,
-        /// in steps of 4 pixels out to <paramref name="searchRange"/>, then a full-resolution search of 2 pixels each way around it,
-        /// plus the zero vector and the vector of the block to the left. Rows are independent, so they may run on several threads.
+        /// Finds the vector of every motion block in one row.
         /// </summary>
-        /// <param name="a">Frame A's match plane, <paramref name="width"/> x <paramref name="height"/>, padded by <see cref="FullPadding"/> with <see cref="PadPlane"/>, pointing at pixel (0, 0).</param>
-        /// <param name="b">Frame B's match plane, padded the same way.</param>
-        /// <param name="quarterA">Frame A's quarter-resolution plane, from <see cref="QuarterPlane"/>, padded by <see cref="QuarterPadding"/>, pointing at pixel (0, 0).</param>
+        /// <remarks>
+        /// Several threads can search different rows at once. All four planes must be padded with <see cref="PadPlane"/>.
+        /// </remarks>
+        /// <param name="a">Frame A's <see cref="MatchPlane"/>, padded by <see cref="FullPadding"/>. Points at pixel (0, 0).</param>
+        /// <param name="b">Frame B's plane, padded the same way.</param>
+        /// <param name="quarterA">Frame A's <see cref="QuarterPlane"/>, padded by <see cref="QuarterPadding"/>. Points at pixel (0, 0).</param>
         /// <param name="quarterB">Frame B's quarter-resolution plane, padded the same way.</param>
-        /// <param name="width">The unpadded planes' width, a multiple of 4.</param>
-        /// <param name="height">The unpadded planes' height, a multiple of 4.</param>
-        /// <param name="blockSize">The field's block size, 8 or 16.</param>
-        /// <param name="searchRange">The longest vector component, 16 or 32.</param>
-        /// <param name="row">The block row to search.</param>
-        /// <param name="vectorsX">Receives the row's x components, at the row's place in a grid of <see cref="GridSize"/> blocks across.</param>
-        /// <param name="vectorsY">Receives the row's y components.</param>
+        /// <param name="width">The width of the planes without padding, a multiple of 4.</param>
+        /// <param name="height">The height of the planes without padding, a multiple of 4.</param>
+        /// <param name="blockSize">The motion block size, 8 or 16 pixels.</param>
+        /// <param name="searchRange">The longest vector component, 16 or 32 pixels.</param>
+        /// <param name="row">The row of motion blocks to search.</param>
+        /// <param name="vectorsX">Receives the x components of the row, at its place in a field <see cref="GridSize"/> motion blocks wide.</param>
+        /// <param name="vectorsY">Receives the y components of the row, at the same place.</param>
         public static void SearchRow(byte* a, byte* b, byte* quarterA, byte* quarterB, int width, int height, int blockSize, int searchRange, int row,
             sbyte* vectorsX, sbyte* vectorsY)
         {
@@ -340,6 +344,7 @@ namespace Brian.FrameVideo
                 int best = int.MaxValue;
                 int coarseX = 0, coarseY = 0;
 
+                // Coarse search at quarter resolution, every 4 pixels.
                 for (int vy = -coarseRange; vy <= coarseRange; vy++)
                 {
                     for (int vx = -coarseRange; vx <= coarseRange; vx++)
@@ -359,6 +364,7 @@ namespace Brian.FrameVideo
                 int bestX = 0, bestY = 0;
                 int x0 = column * blockSize, y0 = row * blockSize;
 
+                // Fine search at full resolution, around the coarse match.
                 for (int dy = -FineRadius; dy <= FineRadius; dy++)
                 {
                     for (int dx = -FineRadius; dx <= FineRadius; dx++)
@@ -367,6 +373,7 @@ namespace Brian.FrameVideo
                     }
                 }
 
+                // Also try the zero vector, and the left neighbor's vector.
                 TryFine(a, b, stride, x0, y0, blockSize, searchRange, fineLambda, 0, 0, ref best, ref bestX, ref bestY);
 
                 int index = row * gridWidth + column;
@@ -388,7 +395,7 @@ namespace Brian.FrameVideo
 
             int cost = PaddedSad(a, b, stride, x0, y0, blockSize, vx, vy) + lambda * (Abs(vx) + Abs(vy));
 
-            // Candidates come in a fixed order, and only a strictly lower cost wins, so every run picks the same vector.
+            // Keep the first of equal costs, so every run picks the same vector.
             if (cost < best)
             {
                 best = cost;
@@ -403,8 +410,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Writes the 3x3 median of each component of <paramref name="rawX"/> and <paramref name="rawY"/> into <paramref name="vectorsX"/> and <paramref name="vectorsY"/>.
-        /// A block on the grid's edge takes the median of the neighbors it has, the upper one of the middle two when they are even.
+        /// Writes the 3x3 median of each vector component into <paramref name="vectorsX"/> and <paramref name="vectorsY"/>.
         /// </summary>
         public static void Median(sbyte* rawX, sbyte* rawY, int gridWidth, int gridHeight, sbyte* vectorsX, sbyte* vectorsY)
         {
@@ -421,6 +427,7 @@ namespace Brian.FrameVideo
                         for (int i = -1; i <= 1; i++)
                         {
                             int x = column + i, y = row + j;
+                            // Use only the motion blocks inside the grid.
                             if (x < 0 || y < 0 || x >= gridWidth || y >= gridHeight)
                                 continue;
 
@@ -432,6 +439,7 @@ namespace Brian.FrameVideo
 
                     Sort(xs, count);
                     Sort(ys, count);
+                    // An even count takes the higher of the two middle values.
                     vectorsX[row * gridWidth + column] = (sbyte)xs[count / 2];
                     vectorsY[row * gridWidth + column] = (sbyte)ys[count / 2];
                 }
@@ -455,11 +463,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Rebuilds the frame at <paramref name="tNumerator"/> / <paramref name="tDenominator"/> of the way from A to B, as the motion shader does,
-        /// in fixed point: the vector and the per-block warp weight are each sampled bilinearly from the block grid, and multiplied,
-        /// A is sampled at p - motion * t, B at p + motion * (1 - t), and the two are blended by t. Rows bottom first, RGBA32, edges repeat.
+        /// Rebuilds some pixel rows of the frame at <paramref name="tNumerator"/> / <paramref name="tDenominator"/> of the way from A to B.
         /// </summary>
-        /// <param name="warps">One byte per block: 1 to warp, 0 to crossfade. Null warps every block.</param>
+        /// <remarks>
+        /// Uses the math of the motion shader in fixed point. Samples past an edge repeat it.
+        /// <paramref name="destination"/> points at the full frame.
+        /// </remarks>
+        /// <param name="warps">One byte per motion block: 1 to warp, 0 to crossfade. Null warps every block.</param>
         public static void Rebuild(byte* a, byte* b, int width, int height, sbyte* vectorsX, sbyte* vectorsY, byte* warps, int blockSize,
             int tNumerator, int tDenominator, int firstRow, int rowCount, byte* destination)
         {
@@ -468,7 +478,7 @@ namespace Brian.FrameVideo
 
             for (int y = firstRow; y < firstRow + rowCount; y++)
             {
-                // The pixel center in block units, in 1/256ths: (y + 0.5) / blockSize - 0.5, which puts a block's own center at its index.
+                // The pixel's center in motion blocks: (y + 0.5) / blockSize - 0.5, in 1/256.
                 int gridY = Math.Min(Math.Max(((2 * y + 1) * 128) / blockSize - 128, 0), (gridHeight - 1) * 256);
                 int rowY0 = gridY >> 8, rowY1 = Math.Min(rowY0 + 1, gridHeight - 1), weightY = gridY & 255;
 
@@ -488,6 +498,7 @@ namespace Brian.FrameVideo
                     motionY = Divide(motionY * warp, 256);
 
                     int centerX = x * 256 + 128, centerY = y * 256 + 128;
+                    // Sample A behind by motion * t, and B ahead by the rest.
                     int shiftAX = Divide(motionX * tNumerator, tDenominator), shiftAY = Divide(motionY * tNumerator, tDenominator);
                     int shiftBX = motionX - shiftAX, shiftBY = motionY - shiftAY;
 
@@ -502,7 +513,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Bilinear between four values, weights in 1/256, rounded to nearest. Exact for equal corners.</summary>
+        /// <summary>Interpolates between four values, with weights in 1/256, and rounds. Equal corners come back exact.</summary>
         static int Bilinear(int v00, int v01, int v10, int v11, int weightX, int weightY)
         {
             int top = v00 * (256 - weightX) + v01 * weightX;
@@ -510,13 +521,13 @@ namespace Brian.FrameVideo
             return Divide(top * (256 - weightY) + bottom * weightY, 65536);
         }
 
-        /// <summary>Divides and rounds to nearest, halves away from zero, the same for negative values.</summary>
+        /// <summary>Divides and rounds to the nearest. A half rounds away from zero.</summary>
         static int Divide(int value, int divisor)
         {
             return value >= 0 ? (value + divisor / 2) / divisor : -((-value + divisor / 2) / divisor);
         }
 
-        /// <summary>Samples one channel at a position in 1/256 pixel, pixel centers at n * 256 + 128, edges repeating, rounded to nearest.</summary>
+        /// <summary>Samples one channel at a position in 1/256 pixel, where pixel n has its center at n * 256 + 128.</summary>
         static int SampleBilinear(byte* plane, int width, int height, int x256, int y256, int channel)
         {
             int px = x256 - 128, py = y256 - 128;
@@ -531,10 +542,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Adds each block's squared RGB error between <paramref name="truth"/> and <paramref name="rebuilt"/> to <paramref name="errors"/>,
-        /// one sum per block of a grid <see cref="GridSize"/> blocks across. With <paramref name="hasAlpha"/>, both are composited over
-        /// <see cref="ScoreGray"/> first, as a viewer sees them.
+        /// Adds the squared RGB error of each motion block of <paramref name="rebuilt"/> to <paramref name="errors"/>.
         /// </summary>
+        /// <remarks>
+        /// <paramref name="errors"/> has one sum per motion block.
+        /// With <paramref name="hasAlpha"/>, puts both frames over <see cref="ScoreGray"/> first, so invisible colors don't count.
+        /// </remarks>
         public static void AddBlockErrors(byte* truth, byte* rebuilt, int width, int height, int blockSize, bool hasAlpha, long* errors)
         {
             int gridWidth = GridSize(width, blockSize);
@@ -566,8 +579,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// True when a block keeps its motion: its motion error is at most its crossfade error scaled by (100 - <paramref name="biasPercent"/>) / 100.
-        /// A positive bias favors crossfade, a negative one favors motion.
+        /// Returns true when a motion block should warp: its motion error is at most (100 - <paramref name="biasPercent"/>)% of its crossfade error.
         /// </summary>
         public static bool KeepsMotion(long motionError, long crossfadeError, int biasPercent)
         {
@@ -575,9 +587,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Packs a field into <paramref name="destination"/>, <see cref="FieldSize"/> bytes: the x plane, the y plane, then one bit per block,
-        /// least significant bit first, set for a block that warps.
+        /// Writes a motion field into <paramref name="destination"/>: the x plane, the y plane, then one bit per motion block.
         /// </summary>
+        /// <remarks>
+        /// <paramref name="destination"/> must hold <see cref="FieldSize"/> bytes. The bits go from the lowest one up, and a set bit means warp.
+        /// </remarks>
         public static void PackField(sbyte* vectorsX, sbyte* vectorsY, byte* warps, int blockCount, byte* destination)
         {
             for (int i = 0; i < blockCount; i++)
@@ -600,7 +614,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Unpacks a field <see cref="PackField"/> packed. Every warp byte becomes 1 or 0.</summary>
+        /// <summary>Reads back a motion field that <see cref="PackField"/> wrote. Every warp byte becomes 1 or 0.</summary>
         public static void UnpackField(byte* source, int blockCount, sbyte* vectorsX, sbyte* vectorsY, byte* warps)
         {
             byte* bits = source + blockCount * 2;

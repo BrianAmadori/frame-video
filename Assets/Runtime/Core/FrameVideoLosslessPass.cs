@@ -3,37 +3,35 @@ using System.Globalization;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>How the bake packs each frame without loss, an import option of a frame video.</summary>
+    /// <summary>How a bake packs each frame without loss, an import option of the video.</summary>
     public enum FrameVideoLosslessPass
     {
-        /// <summary>Packs with Boludin, tables included, and with LZ4, and keeps the smaller, for BC1 and BC7 alike.</summary>
+        /// <summary>Packs with both Boludin (tables included) and LZ4, and keeps the smaller one.</summary>
         Auto,
 
-        /// <summary><see cref="FrameVideoBoludin"/>.</summary>
+        /// <summary>Packs each frame with <see cref="FrameVideoBoludin"/>.</summary>
         Boludin,
 
-        /// <summary>One LZ4 block per frame.</summary>
+        /// <summary>Packs each frame as one LZ4 block.</summary>
         Lz4,
 
-        /// <summary>Every frame stored unpacked.</summary>
+        /// <summary>Stores every frame unpacked.</summary>
         None,
     }
 
-    /// <summary>Picks the pass a bake keeps, and describes the choice for the bake log and the inspector.</summary>
+    /// <summary>Picks the lossless pass that a bake keeps, and describes it in text.</summary>
     public static class FrameVideoLosslessChoice
     {
-        /// <summary>True when the bake packs with Boludin to compare or to keep it: an Auto or Boludin request.</summary>
+        /// <summary>Returns true when the bake has to pack with Boludin, to keep it or to compare it.</summary>
         public static bool TriesBoludin(FrameVideoLosslessPass requested)
         {
             return requested == FrameVideoLosslessPass.Auto || requested == FrameVideoLosslessPass.Boludin;
         }
 
-        /// <summary>
-        /// Returns the pass the bake keeps. Auto keeps Boludin only when it is smaller than LZ4, tables included. A forced pass stays.
-        /// </summary>
+        /// <summary>Returns the pass that the bake keeps: the requested one, or the smaller one for Auto.</summary>
         /// <param name="requested">The import option.</param>
-        /// <param name="boludinBytes">The Boludin stream's frames and tables, or any value when Boludin wasn't tried.</param>
-        /// <param name="lz4Bytes">The LZ4 stream's frames.</param>
+        /// <param name="boludinBytes">The bytes of the Boludin stream's frames and tables. Any value works when Boludin wasn't tried.</param>
+        /// <param name="lz4Bytes">The bytes of the LZ4 stream's frames.</param>
         public static FrameVideoLosslessPass Pick(FrameVideoLosslessPass requested, long boludinBytes, long lz4Bytes)
         {
             if (requested != FrameVideoLosslessPass.Auto)
@@ -42,12 +40,9 @@ namespace Brian.FrameVideo
             return boludinBytes < lz4Bytes ? FrameVideoLosslessPass.Boludin : FrameVideoLosslessPass.Lz4;
         }
 
-        /// <summary>
-        /// Describes the kept pass and its size as a share of the unpacked frames, with the pass it was compared against, if any:
-        /// for example "Boludin, 42.9% (LZ4: 58.4%)".
-        /// </summary>
-        /// <param name="kept">The pass the bake kept.</param>
-        /// <param name="keptShare">The kept stream's frames, and tables if any, as a fraction of the unpacked frames.</param>
+        /// <summary>Describes the pass that the bake kept and its size, for example "Boludin, 42.9% (LZ4: 58.4%)".</summary>
+        /// <param name="kept">The pass that the bake kept.</param>
+        /// <param name="keptShare">The size of the kept stream's frames (and tables, if any) as a fraction of the unpacked frames.</param>
         /// <param name="other">The pass it was compared against, or <see cref="FrameVideoLosslessPass.Auto"/> for none.</param>
         /// <param name="otherShare">The other pass's fraction.</param>
         public static string Describe(FrameVideoLosslessPass kept, double keptShare, FrameVideoLosslessPass other, double otherShare)
@@ -60,8 +55,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Adds up a stream's frames, each stored frame once, as the file stores them, tables included, and unpacked.
-        /// Frames that share an offset share their data, so they count once.
+        /// Adds up a stream's frames in bytes, as the file stores them (tables included) and unpacked. Shared data counts once.
         /// </summary>
         public static void MeasureFrames(FrameVideoStreamHeader header, out long storedBytes, out long unpackedBytes)
         {

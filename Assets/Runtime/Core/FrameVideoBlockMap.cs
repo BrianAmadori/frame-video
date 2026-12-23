@@ -21,12 +21,10 @@ namespace Brian.FrameVideo
         /// <summary>The bytes of one pixel row of a block: 4 RGBA32 pixels.</summary>
         const int BlockRowBytes = BlockPixels * 4;
 
-        /// <summary>The highest black threshold that the 8-byte scan supports. Above it, the scan reads one byte at a time.</summary>
+        /// <summary>The highest black threshold for the 8-byte scan. Above it, the scan reads one byte at a time.</summary>
         const int MaxEightByteThreshold = 127;
 
-        /// <summary>
-        /// Returns how many blocks a frame has. <paramref name="width"/> and <paramref name="height"/> are in pixels, and must be multiples of 4.
-        /// </summary>
+        /// <summary>Returns how many blocks a frame has. Its size in pixels must be a multiple of 4.</summary>
         public static int BlockCount(int width, int height)
         {
             CheckBlockAligned(width, height);
@@ -34,8 +32,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Marks the stored blocks in some block rows of an RGBA32 frame.
-        /// Several threads can mark different block rows at once, because each row has its own pixels and flags.
+        /// Marks the stored blocks in some block rows of an RGBA32 frame. Several threads can mark different rows at once.
         /// </summary>
         /// <param name="pixels">The frame's pixels, 4 bytes each (r, g, b, a), from the bottom row up.</param>
         /// <param name="width">The frame's width in pixels, a multiple of 4.</param>
@@ -78,7 +75,7 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            // Stop at the first pixel with content, because a stored block usually has one right away.
+            // Stop at the first pixel with content, as that's usually the block's first pixel.
             bool HasContent(int blockStart)
             {
                 for (int row = 0; row < BlockPixels; row++)
@@ -117,18 +114,18 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Marks one block row like <see cref="FindStoredBlocks"/>, but reads 8 bytes (two pixels) at a time.
+        /// <summary>Marks one block row like <see cref="FindStoredBlocks"/>, but reads 8 bytes (two pixels) at a time.</summary>
+        /// <remarks>
         /// Needs a little-endian machine. In an opaque video, the black threshold can't pass <see cref="MaxEightByteThreshold"/>.
-        /// </summary>
+        /// </remarks>
         static unsafe void MarkBlockRowEightBytes(byte[] pixels, int rowBytes, int rowStart, int blocksWide, bool hasAlpha, int blackThreshold, bool[] storedBlocks, int firstBlock)
         {
-            // Two pixels as one little-endian number: r g b a r g b a, from the low byte up.
+            // Two pixels as one number, r g b a r g b a, from the low byte up.
             const ulong AlphaBytes = 0xFF000000FF000000;
             const ulong ColorBytes = 0x00FFFFFF00FFFFFF;
             const ulong ColorHighBits = 0x0080808000808080;
 
-            // Adding this to a color byte up to 127 sets its high bit only when the byte is above the threshold.
+            // Adding this sets a color byte's high bit only when the byte is above the threshold.
             ulong addToEachByte = 0x0101010101010101UL * (ulong)(MaxEightByteThreshold - blackThreshold);
 
             fixed (byte* frame = pixels)
@@ -153,8 +150,9 @@ namespace Brian.FrameVideo
                             // Clear the alpha first, or its carry would reach the next color byte.
                             ulong firstColor = first & ColorBytes;
                             ulong secondColor = second & ColorBytes;
-                            // Or the colors back in to count the bytes of 128 and up. An empty block is never marked, because only those bytes carry.
+                            // Or the colors back in, because a byte of 128 or more can lose its high bit in the sum.
                             ulong highBits = ((firstColor + addToEachByte) | firstColor | (secondColor + addToEachByte) | secondColor) & ColorHighBits;
+                            // A carry never marks an empty block, because only bytes with content carry.
                             hasContent = highBits != 0;
                         }
 
@@ -167,9 +165,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Turns the flags of a frame's stored blocks into the run lengths of the block map, starting with an empty run.
-        /// </summary>
+        /// <summary>Turns the flags of a frame's stored blocks into run lengths, starting with an empty run.</summary>
         public static void GetRuns(bool[] storedBlocks, List<int> runs)
         {
             runs.Clear();
@@ -208,10 +204,7 @@ namespace Brian.FrameVideo
             return WriteRuns(runs, output);
         }
 
-        /// <summary>
-        /// Writes the block map of the <paramref name="runs"/> that <see cref="GetRuns"/> returns to <paramref name="output"/>.
-        /// Returns its size in bytes.
-        /// </summary>
+        /// <summary>Writes the block map of <paramref name="runs"/> to <paramref name="output"/>. Returns its size in bytes.</summary>
         public static int WriteRuns(List<int> runs, Stream output)
         {
             int byteCount = 0;
@@ -260,10 +253,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Rebuilds the full compressed frame that a texture needs. Puts each stored block back in its place,
-        /// and fills the rest with <paramref name="emptyBlock"/>.
-        /// Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't take up exactly the frame's data.
+        /// Rebuilds the full compressed frame that a texture needs, with <paramref name="emptyBlock"/> in every gap.
         /// </summary>
+        /// <remarks>
+        /// Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't take up exactly the frame's data.
+        /// </remarks>
         /// <param name="frameData">The frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameDataLength">How many bytes of <paramref name="frameData"/> belong to the frame.</param>
         /// <param name="blockCount">The frame's block count.</param>
@@ -312,13 +306,15 @@ namespace Brian.FrameVideo
                 throw new InvalidDataException($"The frame's block map and stored blocks take {blockCursor} bytes, but the frame holds {frameDataLength}.");
         }
 
-        /// <summary>How many ints <see cref="GetStoredRuns"/> writes per run: its first block, its block count, and its first stored block.</summary>
+        /// <summary>How many ints <see cref="GetStoredRuns"/> writes per run.</summary>
         public const int IntsPerRun = 3;
 
         /// <summary>
-        /// Lists the runs of a frame's stored blocks, so the caller can place them without rebuilding the full frame. Returns how many there are.
-        /// Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't take up exactly the frame's data.
+        /// Lists the runs of a frame's stored blocks, to place them without rebuilding the full frame. Returns how many there are.
         /// </summary>
+        /// <remarks>
+        /// Throws <see cref="InvalidDataException"/> when the block map and the stored blocks don't take up exactly the frame's data.
+        /// </remarks>
         /// <param name="frameData">The frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameDataLength">How many bytes of <paramref name="frameData"/> belong to the frame.</param>
         /// <param name="blockCount">The frame's block count.</param>

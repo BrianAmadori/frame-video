@@ -5,27 +5,28 @@ using System.Threading.Tasks;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The motion search's two heavy loops, as delegates. <see cref="FrameVideoMotionField.Build"/> calls them through an instance,
-    /// whose delegates default to the managed methods of <see cref="FrameVideoMotion"/>. The editor's bake passes Burst entry points,
-    /// so this Unity-free assembly needs no Burst reference. Both give the same bytes.
+    /// Holds the two slowest loops of a motion bake as delegates, so Burst can replace them.
     /// </summary>
+    /// <remarks>
+    /// The delegates keep this Unity-free assembly without a reference to Burst. Every version of a loop must give the same bytes.
+    /// </remarks>
     public sealed unsafe class FrameVideoMotionKernels
     {
-        /// <summary>See <see cref="FrameVideoMotion.SearchRow"/>.</summary>
+        /// <summary>The signature of <see cref="FrameVideoMotion.SearchRow"/>.</summary>
         public delegate void SearchRowKernel(byte* a, byte* b, byte* quarterA, byte* quarterB, int width, int height, int blockSize, int searchRange, int row,
             sbyte* vectorsX, sbyte* vectorsY);
 
-        /// <summary>See <see cref="FrameVideoMotion.Rebuild"/>.</summary>
+        /// <summary>The signature of <see cref="FrameVideoMotion.Rebuild"/>.</summary>
         public delegate void RebuildKernel(byte* a, byte* b, int width, int height, sbyte* vectorsX, sbyte* vectorsY, byte* warps, int blockSize,
             int tNumerator, int tDenominator, int firstRow, int rowCount, byte* destination);
 
-        /// <summary>The managed kernels, which every call without other kernels uses.</summary>
+        /// <summary>The default loops, which are the managed methods of <see cref="FrameVideoMotion"/>.</summary>
         public static readonly FrameVideoMotionKernels Managed = new FrameVideoMotionKernels(FrameVideoMotion.SearchRow, FrameVideoMotion.Rebuild);
 
         public readonly SearchRowKernel searchRow;
         public readonly RebuildKernel rebuild;
 
-        /// <summary>Kernels from other implementations of the same loops, such as their Burst entry points.</summary>
+        /// <summary>Creates kernels from another version of the loops, such as Burst entry points.</summary>
         public FrameVideoMotionKernels(SearchRowKernel searchRow, RebuildKernel rebuild)
         {
             this.searchRow = searchRow;
@@ -33,19 +34,19 @@ namespace Brian.FrameVideo
         }
     }
 
-    /// <summary>The motion settings a video bakes with, as the stream records them.</summary>
+    /// <summary>The settings of a motion bake. The stream file keeps all of them except the bias.</summary>
     public struct FrameVideoMotionSettings
     {
         /// <summary>How many decoded frames each stored frame stands for, 2 to 4.</summary>
         public int interval;
 
-        /// <summary>The field's block size in pixels, 8 or 16.</summary>
+        /// <summary>The motion block size, 8 or 16 pixels.</summary>
         public int blockSize;
 
-        /// <summary>The longest motion between two stored frames the search finds, 16 or 32 pixels.</summary>
+        /// <summary>The longest motion between two stored frames that the search finds, 16 or 32 pixels.</summary>
         public int searchRange;
 
-        /// <summary>How much better motion must score than a crossfade for a block to keep it, in percent, -50 to 50.</summary>
+        /// <summary>How much better than a crossfade a motion block must score to warp, from -50 to 50 percent.</summary>
         public int biasPercent;
 
         /// <summary>Throws <see cref="ArgumentException"/> when a setting is out of its range.</summary>
@@ -65,36 +66,36 @@ namespace Brian.FrameVideo
         }
     }
 
-    /// <summary>One pair's motion field as the stream stores it, with what the bake logs about it.</summary>
+    /// <summary>The motion field of one motion pair, as the stream file stores it.</summary>
     public sealed class FrameVideoMotionResult
     {
-        /// <summary>The bytes the stream stores: empty for a pair that crossfades everywhere, the LZ4 block, or the unpacked field when packing didn't make it smaller.</summary>
+        /// <summary>The field packed with LZ4, or unpacked when packing doesn't help. Empty when the whole pair crossfades.</summary>
         public byte[] stored = new byte[0];
 
-        /// <summary>The number of blocks that keep their motion.</summary>
+        /// <summary>How many motion blocks warp.</summary>
         public int warpedBlocks;
 
-        /// <summary>The number of blocks in the field.</summary>
+        /// <summary>How many motion blocks the field has.</summary>
         public int blockCount;
     }
 
     /// <summary>
-    /// Builds one pair's motion field: matches stored frame A against stored frame B, filters the vectors, then keeps motion only on the blocks where
-    /// warping rebuilds the real frames between them better than a crossfade does, as the bake can check, since it decoded those frames.
+    /// Builds motion fields, and keeps the motion only where it gets closer to the real frames than a crossfade.
     /// </summary>
     public static unsafe class FrameVideoMotionField
     {
-        /// <summary>The LZ4 level fields pack at, as frames do.</summary>
+        /// <summary>The LZ4 level of the fields, the same one that packs the frames.</summary>
         const int Lz4Level = 9;
 
         /// <summary>
-        /// Builds the field between stored frames <paramref name="a"/> and <paramref name="b"/>, padded RGBA32 frames of <paramref name="width"/> x <paramref name="height"/>,
-        /// rows bottom first. <paramref name="between"/> holds the decoded frames between them, in order: with n of them, the i-th sits at (i + 1) / (n + 1)
-        /// of the way, so the pair before a video's last frame, which can be shorter than the interval, scales by its own gap.
-        /// With no frame between, the field is empty and the pair crossfades.
+        /// Builds the motion field between two stored frames. It is empty when they are the same, or have no frames between them.
         /// </summary>
-        /// <param name="threads">The threads the search and the check run on, 1 for one.</param>
-        /// <param name="kernels">The loops to run, or null for the managed ones. The field doesn't depend on it.</param>
+        /// <remarks>
+        /// <paramref name="a"/> and <paramref name="b"/> are padded RGBA32 frames, from the bottom row up.
+        /// <paramref name="between"/> holds the decoded frames between them, in order and evenly spaced.
+        /// </remarks>
+        /// <param name="threads">How many threads to use. The field is the same with any count.</param>
+        /// <param name="kernels">The loops to run, or null for the managed ones. The field is the same with either.</param>
         public static FrameVideoMotionResult Build(byte[] a, byte[] b, IReadOnlyList<byte[]> between, int width, int height, bool hasAlpha,
             FrameVideoMotionSettings settings, int threads = 1, FrameVideoMotionKernels kernels = null)
         {
@@ -111,13 +112,13 @@ namespace Brian.FrameVideo
             if (a.Length < frameBytes || b.Length < frameBytes)
                 throw new ArgumentException($"Frames of {width}x{height} need {frameBytes} bytes.");
 
-            // Two identical frames, or no real frames to check against, give an empty field: the pair crossfades, which shows the same picture.
+            // Crossfade when the frames are the same, or have none between them.
             if (between.Count == 0 || BytesEqual(a, b, frameBytes))
                 return result;
 
             ParallelOptions options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, threads) };
 
-            // The search samples padded planes, whose repeated edges stand in for clamping every sample.
+            // Pad the planes, so the search doesn't have to clamp every sample.
             int padding = FrameVideoMotion.FullPadding(blockSize, settings.searchRange);
             int quarterPadding = FrameVideoMotion.QuarterPadding(blockSize, settings.searchRange);
             int quarterWidth = width / 4, quarterHeight = height / 4;
@@ -145,7 +146,7 @@ namespace Brian.FrameVideo
                 FrameVideoMotion.PadPlane(pq, quarterWidth, quarterHeight, quarterPadding, pqb);
             }
 
-            // Rows search apart: each writes only its own row, and reads only its own row's earlier vectors.
+            // Search the rows in parallel, because each one has its own vectors.
             Parallel.For(0, gridHeight, options, row =>
             {
                 fixed (byte* ppa = paddedA, ppb = paddedB, pqa = paddedQuarterA, pqb = paddedQuarterB)
@@ -182,8 +183,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Rebuilds every frame between A and B twice, warped on every block and crossfaded, sums each block's error against the real frames,
-        /// and returns 1 per block that keeps its motion under the settings' bias, 0 per block that crossfades.
+        /// Rebuilds the real frames both ways, and returns 1 for each motion block that warps and 0 for the others.
         /// </summary>
         static byte[] CheckWarps(byte[] a, byte[] b, IReadOnlyList<byte[]> between, int width, int height, bool hasAlpha, FrameVideoMotionSettings settings,
             sbyte[] vectorsX, sbyte[] vectorsY, ParallelOptions options, FrameVideoMotionKernels kernels)
@@ -201,10 +201,11 @@ namespace Brian.FrameVideo
             for (int i = 0; i < between.Count; i++)
             {
                 byte[] truth = between[i];
+                // Space the frames by count, because the last pair can be shorter.
                 int tNumerator = i + 1;
                 int tDenominator = between.Count + 1;
 
-                // Block rows rebuild apart, in slices of whole block rows, so each slice's errors land in its own blocks.
+                // Rebuild the rows in parallel, because each one has its own pixels.
                 Parallel.For(0, gridHeight, options, row =>
                 {
                     int firstRow = row * blockSize;
@@ -235,13 +236,13 @@ namespace Brian.FrameVideo
             return warps;
         }
 
-        /// <summary>Packs a field with LZ4, or keeps it unpacked when packing doesn't make it smaller.</summary>
+        /// <summary>Packs a motion field with LZ4. Returns it unpacked when packing doesn't help.</summary>
         static byte[] Pack(byte[] field)
         {
             byte[] packed = new byte[field.Length];
             byte[] state = new byte[FrameVideoLz4HcEncoder.StateSize];
 
-            // One byte less than the field, so a field that wouldn't get smaller fails to fit and is stored unpacked.
+            // One byte less, so a field that doesn't shrink won't fit.
             int size = FrameVideoLz4HcEncoder.Encode(field, field.Length, packed, field.Length - 1, Lz4Level, state);
             if (size <= 0 || size >= field.Length)
                 return field;

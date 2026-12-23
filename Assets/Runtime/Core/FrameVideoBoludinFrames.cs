@@ -5,35 +5,31 @@ using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// The distinct frames Boludin builds its tables from and packs, handed over in batches so several threads can work on a batch at once.
-    /// A frame in a batch stays valid until the next batch.
-    /// </summary>
+    /// <summary>Gives out the distinct frames that Boludin packs, in batches for several threads.</summary>
+    /// <remarks>A frame is only valid until the next batch.</remarks>
     internal abstract class FrameVideoBoludinFrames
     {
-        /// <summary>The most bytes of frames a stream's batch holds, unless the thread count needs more frames.</summary>
+        /// <summary>The most bytes of unpacked frames in a stream's batch, unless the threads need more frames.</summary>
         const long BatchBytes = 64L << 20;
 
         /// <summary>The number of frames.</summary>
         public abstract int Count { get; }
 
-        /// <summary>Frame <paramref name="index"/>'s size in bytes: its block map, then its stored blocks.</summary>
+        /// <summary>Returns the size of frame <paramref name="index"/> in bytes: its block map plus its stored blocks.</summary>
         public abstract int FrameSize(int index);
 
-        /// <summary>
-        /// Calls <paramref name="body"/> with every frame in order, a batch at a time, with the index of the batch's first frame.
-        /// The batch's arrays may be reused for the next batch.
-        /// </summary>
-        /// <param name="threadCount">The threads that may read a batch, and that each batch holds at least as many frames as, when there are enough.</param>
+        /// <summary>Calls <paramref name="body"/> once per batch, in order, with the index of the batch's first frame.</summary>
+        /// <remarks>Don't keep a batch's arrays, because the next batch may reuse them.</remarks>
+        /// <param name="threadCount">How many threads may read a batch. A batch has at least that many frames, when there are enough.</param>
         public abstract void ForEachBatch(int threadCount, Action<int, IReadOnlyList<byte[]>> body);
 
-        /// <summary>Returns <paramref name="threadCount"/>, or one thread per core for 0 or less.</summary>
+        /// <summary>Returns <paramref name="threadCount"/>, or one thread per core when it is 0 or less.</summary>
         public static int ThreadsFor(int threadCount)
         {
             return threadCount > 0 ? threadCount : Environment.ProcessorCount;
         }
 
-        /// <summary>Frames already in memory, all in one batch.</summary>
+        /// <summary>Gives out frames that are already in memory, all in one batch.</summary>
         public sealed class InMemory : FrameVideoBoludinFrames
         {
             readonly IReadOnlyList<byte[]> frames;
@@ -58,9 +54,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Some frames of a stream file, read one after another from the stream and unpacked on several threads, so a long video never sits in memory.
-        /// </summary>
+        /// <summary>Reads frames of a stream file one batch at a time, and unpacks them on several threads.</summary>
         public sealed class FromStream : FrameVideoBoludinFrames
         {
             readonly Stream stream;
@@ -69,9 +63,9 @@ namespace Brian.FrameVideo
             readonly List<byte[]> packed = new List<byte[]>();
             readonly List<byte[]> unpacked = new List<byte[]>();
 
-            /// <param name="stream">The stream file, which only this reads while it is used.</param>
+            /// <param name="stream">The stream file. Don't use it anywhere else while this object reads it.</param>
             /// <param name="header">The stream file's header.</param>
-            /// <param name="frames">The frames to hand over, by their index in the stream file.</param>
+            /// <param name="frames">The frames to give out, by their index in the stream file.</param>
             public FromStream(Stream stream, FrameVideoStreamHeader header, IReadOnlyList<int> frames)
             {
                 this.stream = stream;
@@ -103,13 +97,14 @@ namespace Brian.FrameVideo
                 {
                     int count = Math.Min(batchSize, frames.Count - first);
 
-                    // The stream reads one frame after another. Unpacking touches only each frame's own buffers, so it runs on several threads.
+                    // Read the frames one by one, because they share the stream.
                     for (int i = 0; i < count; i++)
                     {
                         packedSizes[i] = FrameVideoStreamFormat.ReadFrame(stream, header, frames[first + i], packed[i]);
                     }
 
                     int batchFirst = first;
+                    // Unpack them on several threads, because each frame has its own buffers.
                     Parallel.For(0, count, options, i =>
                     {
                         FrameVideoStreamFormat.UnpackFrame(header, frames[batchFirst + i], packed[i], packedSizes[i], unpacked[i]);

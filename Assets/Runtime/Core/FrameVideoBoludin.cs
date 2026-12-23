@@ -2,69 +2,69 @@ using System;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Boludin, the package's lossless compressor for BC1 and BC7 frames: per-video word tables with a 2-bit code per word. Packs a frame and unpacks it.
-    /// </summary>
+    /// <summary>Packs and unpacks frames with Boludin, the package's lossless compressor for BC1 and BC7 blocks.</summary>
     /// <remarks>
-    /// A block is split into 4-byte words: two in a BC1 block, an endpoint word then a selector word, and four in a BC7 block, one per 32-bit position.
-    /// Each word kind, a word's position in its block, has its own table for the whole video, held in <see cref="FrameVideoBoludinTables"/>.
-    /// Every word in a frame gets a 2-bit code:
+    /// A block splits into 4-byte words. A BC1 block has two, an endpoint word then a selector word. A BC7 block has four, one per 32-bit position.
+    /// The place of a word in its block is its word kind. Each kind has one table for the whole video, in <see cref="FrameVideoBoludinTables"/>.
+    /// Every word of a frame's stored blocks gets a 2-bit code:
     /// <list type="bullet">
-    /// <item>0: the previous block's word of the same kind, with no data bytes. Before the frame's first block, that word is 0.</item>
+    /// <item>0: the word of the same kind in the stored block before, with no data bytes. For the frame's first stored block, that word is 0.</item>
     /// <item>1: one data byte, a position in the table's 256 most used words.</item>
-    /// <item>2: two data bytes, a position in the table's 2-byte part.</item>
+    /// <item>2: two data bytes, a position in the rest of the table, counted from the first word after those 256.</item>
     /// <item>3: four data bytes, the word itself.</item>
     /// </list>
-    /// A packed frame holds the frame's block map as is, then the codes, then the data bytes. The codes run in word order, four to a byte, from the
-    /// byte's low bits up: one code byte covers two BC1 blocks or one BC7 block. Unused codes in the last byte are 0. The data bytes run in word order too.
-    /// The decoders use pointers and no managed objects, so Burst compiles them when a Burst-compiled method calls them, as
-    /// <c>FrameVideoFrameUnpacker</c> does. Their loops have no branch that depends on a code, so mixed codes cost the same as uniform ones.
+    /// A packed frame holds the frame's block map as it is, then the codes, then the data bytes.
+    /// The codes run in word order, four to a byte, from the byte's low bits up. One code byte covers two BC1 blocks or one BC7 block.
+    /// Unused codes in the last byte are 0. The data bytes run in word order too, and the low byte of each value goes first.
+    /// The decoders use pointers and don't touch managed objects, so Burst compiles them when a Burst-compiled method calls them.
+    /// Their loops don't branch on a code, so mixed codes cost the same as uniform ones.
     /// </remarks>
     public static unsafe class FrameVideoBoludin
     {
-        /// <summary>
-        /// The spare bytes past a packed frame a decoder needs. The scalar decoder reads 4 bytes for every word, whatever its code,
-        /// and the vector decoders read 16 bytes for every code byte.
-        /// </summary>
+        /// <summary>The spare bytes that a decoder needs after a packed frame.</summary>
+        /// <remarks>
+        /// The scalar decoder reads 4 bytes for every word, whatever its code. The vector decoders read 16 bytes for every code byte.
+        /// </remarks>
         public const int Slack = 16;
 
-        /// <summary>The words in one kind's decoder table: 256 1-byte positions, then 65,536 2-byte positions, so no position leaves it.</summary>
+        /// <summary>The words in a kind's decoder table, enough for every 1-byte and 2-byte position.</summary>
         public const int TableLength = HotWordCount + 65536;
 
-        /// <summary>The words a 1-byte position reaches.</summary>
+        /// <summary>How many words a 1-byte position can reach.</summary>
         public const int HotWordCount = 256;
 
-        /// <summary>The block size of BC1: two words.</summary>
+        /// <summary>The bytes of a BC1 block, which has two words.</summary>
         public const int Bc1BlockSize = 8;
 
-        /// <summary>The block size of BC7: four words.</summary>
+        /// <summary>The bytes of a BC7 block, which has four words.</summary>
         public const int Bc7BlockSize = 16;
 
-        /// <summary>True for a block size Boludin packs: BC1's 8 bytes or BC7's 16.</summary>
+        /// <summary>Returns true for a block size that Boludin packs.</summary>
         public static bool PacksBlockSize(int blockSize)
         {
             return blockSize == Bc1BlockSize || blockSize == Bc7BlockSize;
         }
 
-        /// <summary>The code bytes of a frame of <paramref name="storedCount"/> blocks: four codes to a byte, one per word.</summary>
+        /// <summary>Returns how many code bytes a frame's stored blocks take, at four codes to a byte.</summary>
         public static int CodeLength(int storedCount, int blockSize)
         {
             return (int)(((long)storedCount * (blockSize >> 2) + 3) >> 2);
         }
 
         /// <summary>
-        /// Unpacks one packed frame into <paramref name="destination"/>: the block map as is, then the stored blocks.
-        /// Returns the bytes written, which is <paramref name="frameSize"/>, or -1 when the packed frame is damaged or doesn't fit.
-        /// Never reads past <paramref name="sourceLength"/> plus <see cref="Slack"/> bytes, writes past <paramref name="frameSize"/>,
-        /// or reads outside the tables, whatever the bytes.
+        /// Unpacks one packed frame. Returns <paramref name="frameSize"/>, or -1 when the packed frame is damaged or doesn't fit.
         /// </summary>
+        /// <remarks>
+        /// Never reads past <paramref name="sourceLength"/> plus <see cref="Slack"/> bytes or outside the tables, and never writes past
+        /// <paramref name="frameSize"/>, even when the packed frame is damaged.
+        /// </remarks>
         /// <param name="source">The packed frame. The <see cref="Slack"/> bytes after it must be readable.</param>
-        /// <param name="sourceLength">The packed frame's size, without the slack.</param>
+        /// <param name="sourceLength">The packed frame's size in bytes, without the slack.</param>
         /// <param name="destination">Receives the frame. Must hold <paramref name="frameSize"/> bytes.</param>
         /// <param name="frameSize">The frame's unpacked size: its block map plus its stored blocks.</param>
-        /// <param name="blockCount">The frame's block count, which the block map's runs add up to.</param>
+        /// <param name="blockCount">The frame's block count. The block map's runs must add up to it.</param>
         /// <param name="blockSize"><see cref="Bc1BlockSize"/> or <see cref="Bc7BlockSize"/>.</param>
-        /// <param name="tables">The decoder tables, <see cref="TableLength"/> words per kind, kind 0 first, as <see cref="FrameVideoBoludinTables.table"/> holds them.</param>
+        /// <param name="tables">The decoder tables, laid out like <see cref="FrameVideoBoludinTables.table"/>.</param>
         public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables)
         {
             int mapLength = PrepareFrame(source, sourceLength, destination, frameSize, blockCount, blockSize, out int storedCount);
@@ -84,17 +84,19 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Checks a packed frame before any decoder reads its codes, copies its block map to <paramref name="destination"/>,
-        /// and returns the block map's length, or -1 when the packed frame is damaged or doesn't fit.
-        /// A frame that passes can be decoded with no further bounds checks: the data its codes ask for is exactly what follows them.
+        /// Checks a packed frame and copies its block map. Returns the map's length, or -1 when the frame is damaged or doesn't fit.
         /// </summary>
+        /// <remarks>
+        /// Call it before a decode loop, because the loops don't check any bounds.
+        /// The codes of a frame that passes take exactly the data bytes that follow them.
+        /// </remarks>
         /// <param name="source">The packed frame.</param>
-        /// <param name="sourceLength">The packed frame's size, without the slack.</param>
+        /// <param name="sourceLength">The packed frame's size in bytes, without the slack.</param>
         /// <param name="destination">Receives the block map.</param>
         /// <param name="frameSize">The frame's unpacked size.</param>
         /// <param name="blockCount">The frame's block count.</param>
         /// <param name="blockSize"><see cref="Bc1BlockSize"/> or <see cref="Bc7BlockSize"/>.</param>
-        /// <param name="storedCount">Returns the frame's stored block count.</param>
+        /// <param name="storedCount">Receives how many stored blocks the frame has.</param>
         public static int PrepareFrame(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, out int storedCount)
         {
             storedCount = 0;
@@ -113,11 +115,11 @@ namespace Brian.FrameVideo
 
             byte* codes = source + mapLength;
 
-            // The codes decide every word's data length, so checking their total once keeps every read of the loop inside the source.
+            // Check the data length once here, because the decode loops don't check any bounds.
             if (CountDataBytes(codes, codeLength) != dataLength)
                 return -1;
 
-            // A last code byte that covers fewer than four words must hold 0 in its unused codes.
+            // The codes that the last byte doesn't use must be 0.
             int usedCodes = (int)(((long)storedCount * (blockSize >> 2)) & 3);
             bool hasCleanLastByte = usedCodes == 0 || (codes[codeLength - 1] >> (2 * usedCodes)) == 0;
             if (!hasCleanLastByte)
@@ -131,19 +133,19 @@ namespace Brian.FrameVideo
             return mapLength;
         }
 
-        /// <summary>
-        /// Decodes BC1 blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/> of a frame, starting from the previous block's words.
-        /// A vector decoder calls it for the block it leaves.
-        /// </summary>
+        /// <summary>Unpacks a range of BC1 blocks, without checking any bounds.</summary>
         /// <param name="codes">The frame's first code byte.</param>
-        /// <param name="data">The data bytes of <paramref name="firstBlock"/>.</param>
-        /// <param name="words">The frame's first stored block, as 32-bit words.</param>
-        /// <param name="firstBlock">The first block to decode.</param>
-        /// <param name="endBlock">The block after the last one to decode.</param>
+        /// <param name="data">The first data byte of <paramref name="firstBlock"/>.</param>
+        /// <param name="words">The start of the frame's stored blocks as 32-bit words. Receives the unpacked blocks.</param>
+        /// <param name="firstBlock">The first stored block to unpack.</param>
+        /// <param name="endBlock">The stored block after the last one to unpack.</param>
         /// <param name="tables">The two decoder tables, endpoints first, <see cref="TableLength"/> words each.</param>
-        /// <param name="endpoints">The endpoint word of the block before <paramref name="firstBlock"/>, or 0.</param>
-        /// <param name="selectors">The selector word of the block before <paramref name="firstBlock"/>, or 0.</param>
-        /// <remarks>The per-word code is written out twice, not in a helper, because Mono's JIT doesn't inline helpers.</remarks>
+        /// <param name="endpoints">The endpoint word of the block before, or 0 for the frame's first block.</param>
+        /// <param name="selectors">The selector word of the block before, or 0 for the frame's first block.</param>
+        /// <remarks>
+        /// The frame must pass <see cref="PrepareFrame"/> first.
+        /// The steps are written out for each word, because Mono's JIT doesn't inline helpers.
+        /// </remarks>
         public static void DecodeBc1Blocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* tables, uint endpoints, uint selectors)
         {
             uint* endpointTable = tables;
@@ -153,13 +155,13 @@ namespace Brian.FrameVideo
             {
                 uint blockCodes = (uint)codes[block >> 1] >> ((block & 1) << 2);
 
-                // Data length 0, 1, 2 or 4 for codes 0 to 3. A position masks 0, 1 or 2 bytes of the 4 read, so it never leaves the table.
-                // C# masks a shift count to 5 bits, so code 3's 32-bit shift gives a mask of 0.
-                // Code 2 adds 256 to skip the 1-byte part, and code 3 adds 256 to a position of 0, which the select below replaces.
                 uint code = blockCodes & 3;
                 uint raw = *(uint*)data;
+                // Codes 0 to 3 take 0, 1, 2 and 4 data bytes.
                 uint length = code + (code & (code >> 1));
+                // Keep 2 bytes at most to stay in the table. Code 3 keeps none, because C# ignores a shift by 32.
                 uint position = (raw & ((1u << (int)(length << 3)) - 1)) + ((code & 2) << 7);
+                // Codes 2 and 3 skip the first 256 words. The raw word replaces code 3's below.
                 uint word = endpointTable[position];
                 uint isRaw = 0u - ((code + 1) >> 2);
                 uint isPrevious = 0u - ((code - 1) >> 31);
@@ -182,17 +184,15 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Decodes BC7 blocks <paramref name="firstBlock"/> to <paramref name="endBlock"/>: one code byte and four words per block, each word against its
-        /// position's table. The per-word code is written out four times, not in a helper, because Mono's JIT doesn't inline helpers.
-        /// </summary>
+        /// <summary>Unpacks a range of BC7 blocks, without checking any bounds.</summary>
+        /// <remarks>The frame must pass <see cref="PrepareFrame"/> first.</remarks>
         /// <param name="codes">The frame's first code byte.</param>
-        /// <param name="data">The data bytes of <paramref name="firstBlock"/>.</param>
-        /// <param name="words">The frame's first stored block, as 32-bit words.</param>
-        /// <param name="firstBlock">The first block to decode.</param>
-        /// <param name="endBlock">The block after the last one to decode.</param>
-        /// <param name="tables">The four decoder tables, position 0 first, <see cref="TableLength"/> words each.</param>
-        /// <param name="word0">Position 0's word in the block before <paramref name="firstBlock"/>, or 0. The same for the other positions.</param>
+        /// <param name="data">The first data byte of <paramref name="firstBlock"/>.</param>
+        /// <param name="words">The start of the frame's stored blocks as 32-bit words. Receives the unpacked blocks.</param>
+        /// <param name="firstBlock">The first stored block to unpack.</param>
+        /// <param name="endBlock">The stored block after the last one to unpack.</param>
+        /// <param name="tables">The four decoder tables, kind 0 first, <see cref="TableLength"/> words each.</param>
+        /// <param name="word0">The first word of the block before, or 0 for the frame's first block. The others are its next three words.</param>
         public static void DecodeBc7Blocks(byte* codes, byte* data, uint* words, int firstBlock, int endBlock, uint* tables, uint word0, uint word1, uint word2, uint word3)
         {
             uint* table1 = tables + TableLength;
@@ -203,7 +203,7 @@ namespace Brian.FrameVideo
             {
                 uint blockCodes = codes[block];
 
-                // As in the BC1 loop: data length 0, 1, 2 or 4 for codes 0 to 3, a position that never leaves the table, and selects with no branch.
+                // The same steps as in DecodeBc1Blocks, written out for each word.
                 uint code = blockCodes & 3;
                 uint raw = *(uint*)data;
                 uint length = code + (code & (code >> 1));
@@ -250,15 +250,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Returns the data bytes <paramref name="codeLength"/> code bytes ask for. Each 2-bit code c asks for c bytes, plus 1 when c is 3.
-        /// </summary>
+        /// <summary>Returns how many data bytes the codes take.</summary>
         static long CountDataBytes(byte* codes, int codeLength)
         {
             long total = 0;
             int i = 0;
 
-            // 16 codes at a time: the sum of the 2-bit values, plus one for every code whose two bits are both set.
+            // Add the values of 16 codes at a time, plus one for each code 3.
             for (; i + 4 <= codeLength; i += 4)
             {
                 uint value = *(uint*)(codes + i);
@@ -282,9 +280,7 @@ namespace Brian.FrameVideo
             return (int)((value * 0x01010101u) >> 24);
         }
 
-        /// <summary>
-        /// Reads the block map at the start of a frame and returns its length, or -1 when it is damaged. Also returns the stored block count.
-        /// </summary>
+        /// <summary>Returns the length of a frame's block map, or -1 when it is damaged. Also counts the stored blocks.</summary>
         static int ReadMapLength(byte* source, int sourceLength, int blockCount, out int storedCount)
         {
             storedCount = 0;
@@ -322,12 +318,9 @@ namespace Brian.FrameVideo
             return cursor;
         }
 
-        /// <summary>
-        /// Unpacks one packed frame, as the pointer overload does, from managed arrays.
-        /// Returns the bytes written, or -1 when the packed frame is damaged or doesn't fit.
-        /// </summary>
-        /// <param name="source">The packed frame, followed by at least <see cref="Slack"/> spare bytes.</param>
-        /// <param name="sourceLength">The packed frame's size.</param>
+        /// <summary>Unpacks one packed frame like the pointer overload, but from managed arrays.</summary>
+        /// <param name="source">The packed frame, with at least <see cref="Slack"/> spare bytes after it.</param>
+        /// <param name="sourceLength">The packed frame's size in bytes, without the slack.</param>
         /// <param name="destination">Receives the frame. Must hold <paramref name="frameSize"/> bytes.</param>
         /// <param name="frameSize">The frame's unpacked size.</param>
         /// <param name="blockCount">The frame's block count.</param>
@@ -346,24 +339,19 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Packs one frame, its block map then its stored blocks, with <paramref name="tables"/>, and returns the packed size.
-        /// </summary>
+        /// <summary>Packs one frame with <paramref name="tables"/>. Returns the packed size in bytes.</summary>
         /// <param name="frame">The frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameSize">The frame's size in bytes.</param>
         /// <param name="blockCount">The frame's block count.</param>
-        /// <param name="tables">The video's tables, from <see cref="FrameVideoBoludinTables.Build"/>. Their block size is the frame's.</param>
-        /// <param name="destination">Receives the packed frame. Grows when it is too small.</param>
+        /// <param name="tables">The video's tables, from <see cref="FrameVideoBoludinTables.Build"/>. Their block size must be the frame's.</param>
+        /// <param name="destination">Receives the packed frame. A larger array replaces it when the largest possible result doesn't fit.</param>
         public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination)
         {
             return Encode(frame, frameSize, blockCount, tables, ref destination, null);
         }
 
-        /// <summary>
-        /// Packs one frame as <see cref="Encode(byte[], int, int, FrameVideoBoludinTables, ref byte[])"/> does, the words through
-        /// <paramref name="kernels"/>' encoder, such as its Burst entry point. The bytes are the same either way.
-        /// </summary>
-        /// <param name="kernels">The inner loops to run, or null for the managed ones.</param>
+        /// <summary>Packs one frame with the loop of <paramref name="kernels"/>. The packed bytes don't depend on it.</summary>
+        /// <param name="kernels">The loops to run, or null for the managed ones.</param>
         public static int Encode(byte[] frame, int frameSize, int blockCount, FrameVideoBoludinTables tables, ref byte[] destination, FrameVideoBoludinKernels kernels)
         {
             int blockSize = tables.blockSize;

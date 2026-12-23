@@ -6,21 +6,23 @@ using System.IO;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// What ffprobe reports about a source video's first video stream: the size, frame rate and alpha the bake needs.
-    /// Read it from the JSON output of the <see cref="FfmpegArguments.Probe"/> command with <see cref="Parse"/>.
+    /// Holds what ffprobe reports about the first video stream of a source video.
     /// </summary>
+    /// <remarks>
+    /// Read it with <see cref="Parse"/>, from the JSON output of the <see cref="FfmpegArguments.Probe"/> command.
+    /// </remarks>
     public sealed class FfmpegProbe
     {
-        /// <summary>The width ffmpeg decodes frames at, after it turns a rotated video upright.</summary>
+        /// <summary>The width of the decoded frames, after ffmpeg turns a rotated video upright.</summary>
         public int width;
 
-        /// <summary>The height ffmpeg decodes frames at, after it turns a rotated video upright.</summary>
+        /// <summary>The height of the decoded frames, after ffmpeg turns a rotated video upright.</summary>
         public int height;
 
-        /// <summary>The frame rate as ffprobe prints it, such as 30/1 or 30000/1001, which ffmpeg's fps filter reads exactly.</summary>
+        /// <summary>The frame rate as ffprobe prints it, such as 30000/1001, which ffmpeg's fps filter reads exactly.</summary>
         public string frameRate;
 
-        /// <summary>The frame rate as a number of frames per second.</summary>
+        /// <summary>The same frame rate as a number, in frames per second.</summary>
         public float framesPerSecond;
 
         /// <summary>The ffmpeg pixel format of the stream, such as yuv420p or yuva420p.</summary>
@@ -29,18 +31,17 @@ namespace Brian.FrameVideo
         /// <summary>The ffmpeg codec name of the stream, such as h264 or vp9.</summary>
         public string codecName;
 
-        /// <summary>True when the stream carries alpha: an alpha pixel format, or a VP8 or VP9 stream that stores alpha beside its color.</summary>
+        /// <summary>True when the stream has alpha, in its pixel format or beside its color (VP8 and VP9).</summary>
         public bool hasAlpha;
 
-        /// <summary>The decoder that keeps the stream's alpha, such as libvpx-vp9, or null when ffmpeg's default decoder keeps it.</summary>
+        /// <summary>The decoder that keeps the alpha, such as libvpx-vp9. Null when ffmpeg's default one keeps it.</summary>
         public string decoder;
 
-        /// <summary>The stream's length in seconds, or 0 when ffprobe doesn't know it.</summary>
+        /// <summary>The length of the stream in seconds, or of the file when the stream has none. 0 when unknown.</summary>
         public double duration;
 
         /// <summary>
-        /// Reads ffprobe's JSON output. Throws <see cref="InvalidDataException"/> when the output names no video stream
-        /// with a size and a frame rate.
+        /// Reads the JSON output of ffprobe. Throws <see cref="InvalidDataException"/> when it has no video stream with a size and a frame rate.
         /// </summary>
         public static FfmpegProbe Parse(string json)
         {
@@ -84,8 +85,7 @@ namespace Brian.FrameVideo
 
             probe.hasAlpha = HasAlphaChannel(probe.pixelFormat);
 
-            // libvpx stores a VP8 or VP9 video's alpha beside its color, and only the libvpx decoders read it back.
-            // Matroska tags every stream with alpha this way, such as FFV1 in yuva420p, whose pixel format already says so.
+            // Only the libvpx decoders read the alpha of VP8 and VP9.
             bool hasVpxAlpha = Member(tags, "alpha_mode") as string == "1";
             if (hasVpxAlpha)
             {
@@ -94,6 +94,7 @@ namespace Brian.FrameVideo
                 else if (probe.codecName == "vp8")
                     probe.decoder = "libvpx";
 
+                // Matroska tags other codecs too (such as FFV1), but their pixel format already has the alpha.
                 if (probe.decoder != null)
                     probe.hasAlpha = true;
             }
@@ -106,8 +107,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads a frame rate as ffprobe prints it: a fraction such as 30000/1001 or a number such as 25.
-        /// Returns false for a missing rate, a rate of 0, and ffprobe's 0/0.
+        /// Reads a frame rate as ffprobe prints it, such as 30000/1001 or 25. Returns false when it is missing, invalid, 0 or 0/0.
         /// </summary>
         public static bool TryParseRate(string text, out float framesPerSecond)
         {
@@ -144,9 +144,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns true when the ffmpeg pixel format <paramref name="pixelFormat"/> has an alpha channel:
-        /// the rgba, argb, bgra and abgr layouts, and the yuva, gbrap, ya, ayuv and vuya families.
-        /// Formats with a padding byte, such as rgb0 or bgr0, have no alpha.
+        /// Returns true when an ffmpeg pixel format has an alpha channel. A padding byte, as in rgb0, doesn't count.
         /// </summary>
         public static bool HasAlphaChannel(string pixelFormat)
         {
@@ -172,7 +170,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the rotation in degrees ffmpeg applies to show the stream upright, from its display matrix or its rotate tag, or 0.
+        /// Returns the degrees that ffmpeg rotates the stream to show it upright, or 0.
         /// </summary>
         static int Rotation(Dictionary<string, object> stream, Dictionary<string, object> tags)
         {
@@ -210,7 +208,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the member <paramref name="name"/> of a JSON object, matching the name without case, or null when it's missing.
+        /// Returns a member of a JSON object by name, ignoring the case, or null when it's missing.
         /// </summary>
         static object Member(Dictionary<string, object> members, string name)
         {

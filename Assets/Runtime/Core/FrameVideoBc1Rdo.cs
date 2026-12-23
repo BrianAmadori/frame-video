@@ -2,77 +2,72 @@ using System;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// A rate-distortion pass over one frame's BC1 blocks, after the encoder and before the lossless pass. Each stored block may take the 8 bytes
-    /// of one of the <see cref="Window"/> stored blocks before it in the frame, in stream order, when that costs less in
-    /// <c>error + lambda * estimated packed bytes</c>. A block that repeats an earlier block's bytes packs to almost nothing, so a higher lambda
-    /// trades picture for size.
-    /// </summary>
+    /// <summary>Rewrites some of a frame's BC1 blocks with the bytes of an earlier block, so the frame packs smaller.</summary>
     /// <remarks>
     /// <para>
-    /// The error is the summed squared difference of the 16 pixels' red, green and blue between a block's decoded bytes and the pixels
-    /// the encoder was given, and of their alpha when the video has alpha. Then a block in BC1's 3-color mode whose pixels decode transparent
-    /// never stands in for an opaque one, nor the other way round. An opaque video's alpha doesn't count, so a block whose selector 3 decodes
-    /// transparent black is weighed as the black its texture shows, and alpha never makes the pass swap a block.
+    /// This is the RDO pass, which runs after the blocks are compressed and before they are packed. A block takes the 8 bytes of one of the
+    /// <see cref="Window"/> stored blocks before it when that costs less in <c>error + lambda * estimated packed bytes</c>.
+    /// A repeated block packs to almost nothing, so a higher lambda gives up picture quality for a smaller file.
     /// </para>
     /// <para>
-    /// The packed-bytes estimate follows LZ4: a block's own bytes are 8 literal bytes, a copy of an earlier block is one match, about 2 bytes,
-    /// and a copy of the block just before is about half a byte, since it usually extends a match already running.
-    /// The costs are counted in half bytes, so they stay whole numbers: 16, 4 and 1.
+    /// The error is the summed squared difference between a block's decoded pixels and the pixels it was compressed from.
+    /// Alpha counts only when the video has it. In an opaque video, the transparent black of BC1's 3-color mode counts as the black that shows.
     /// </para>
     /// <para>
-    /// Lambda 0 returns before touching anything. The cost alone wouldn't keep the bytes: the encoder's own block is not always the closest
-    /// in squared error, and an earlier block sometimes decodes closer, which the cost would pick even at lambda 0.
+    /// The packed bytes are estimated as LZ4 packs them, and counted in half bytes so the costs stay whole numbers.
     /// </para>
     /// <para>
-    /// The code is plain pointer code with no managed objects, so Burst compiles it. Each frame is its own pass, so frames run on any thread.
+    /// <see cref="Apply"/> returns early at a lambda of 0. The cost alone would still swap a block when an earlier one decodes closer to its pixels.
+    /// </para>
+    /// <para>
+    /// Burst can compile the code, because it has no managed objects. Each call touches only its own frame and scratch,
+    /// so several threads can run it at once.
     /// </para>
     /// </remarks>
     public static unsafe class FrameVideoBc1Rdo
     {
-        /// <summary>How many stored blocks before a block it may copy.</summary>
+        /// <summary>How many stored blocks back a block can copy from.</summary>
         public const int Window = 64;
 
-        /// <summary>The size of a BC1 block.</summary>
+        /// <summary>The size of a BC1 block, in bytes.</summary>
         public const int BlockBytes = 8;
 
-        /// <summary>The size of one block's pixels as <see cref="Apply"/> reads them: 16 RGBA32 pixels, 4 rows of 4.</summary>
+        /// <summary>The bytes of a block's 16 RGBA32 pixels, stored as 4 rows of 4.</summary>
         public const int BlockPixelBytes = FrameVideoBlockPacker.BlockPixelBytes;
 
-        /// <summary>
-        /// The scratch <see cref="Apply"/> needs: the decoded pixels of the blocks in the window and of the block being chosen,
-        /// and an opaque video's target pixels with their alpha set to 255.
-        /// </summary>
+        /// <summary>The scratch bytes that <see cref="Apply"/> needs: the ring of decoded blocks, and one opaque block's target pixels.</summary>
         public const int ScratchBytes = (Ring + 1) * BlockPixelBytes;
 
-        /// <summary>The block's own bytes, in half bytes: 8 literal bytes.</summary>
+        /// <summary>What a block's own bytes cost, in half bytes: 8 literal bytes.</summary>
         public const int OwnHalfBytes = 16;
 
-        /// <summary>A copy of a block further back than the one just before, in half bytes: one LZ4 match, about 2 bytes.</summary>
+        /// <summary>What a copy of an earlier block costs, in half bytes: one LZ4 match, about 2 bytes.</summary>
         public const int CopyHalfBytes = 4;
 
-        /// <summary>A copy of the block just before, in half bytes: about half a byte, as it usually extends the match before it.</summary>
+        /// <summary>What a copy of the block just before costs, in half bytes. It usually extends a match.</summary>
         public const int RunHalfBytes = 1;
 
-        /// <summary>The ring of decoded blocks: a power of two above <see cref="Window"/>, so the window and the current block never share a slot.</summary>
+        /// <summary>How many decoded blocks the ring holds. Must be a power of two above <see cref="Window"/>.</summary>
+        /// <remarks>In a smaller ring, the current block would share a slot with a block of the window.</remarks>
         const int Ring = 128;
 
-        /// <summary>
-        /// Rewrites <paramref name="blocks"/> in place: each block keeps its own bytes or takes those an earlier block holds by then, whichever costs least.
-        /// A tie keeps the block's own bytes. Returns how many blocks changed their bytes.
-        /// </summary>
-        /// <param name="blocks">The frame's stored BC1 blocks, back to back, in stream order.</param>
-        /// <param name="pixels">The pixels the encoder compressed each block from, <see cref="BlockPixelBytes"/> per block, in the same order.</param>
-        /// <param name="blockCount">The number of stored blocks.</param>
-        /// <param name="lambda">How many units of squared error one byte saved is worth. 0 or less leaves every block as it is.</param>
-        /// <param name="hasAlpha">1 when the video has alpha, so alpha counts in the error. 0 for an opaque video, where it doesn't.</param>
-        /// <param name="scratch"><see cref="ScratchBytes"/> bytes of scratch.</param>
+        /// <summary>Rewrites <paramref name="blocks"/> in place. Returns how many blocks changed their bytes.</summary>
+        /// <remarks>
+        /// Each block keeps its own bytes or takes those of an earlier block, whichever costs less. A tie keeps its own.
+        /// The earlier block may be rewritten already.
+        /// </remarks>
+        /// <param name="blocks">The frame's stored BC1 blocks, back to back, in the order of the stream file.</param>
+        /// <param name="pixels">The pixels that each block was compressed from, <see cref="BlockPixelBytes"/> per block, in the same order.</param>
+        /// <param name="blockCount">How many stored blocks the frame has.</param>
+        /// <param name="lambda">How much squared error one saved byte is worth. 0 or less leaves every block as it is.</param>
+        /// <param name="hasAlpha">1 when the video has alpha, which then counts in the error. 0 for an opaque video.</param>
+        /// <param name="scratch"><see cref="ScratchBytes"/> bytes that the pass overwrites.</param>
         public static int Apply(byte* blocks, byte* pixels, int blockCount, int lambda, int hasAlpha, byte* scratch)
         {
             if (lambda <= 0)
                 return 0;
 
-            // An opaque video compares every pixel at alpha 255, decoded and target alike, so alpha adds nothing to the error.
+            // For opaque videos, set alpha to 255 on both sides, so it doesn't count.
             byte* opaqueTarget = scratch + Ring * BlockPixelBytes;
 
             int changed = 0;
@@ -105,7 +100,7 @@ namespace Brian.FrameVideo
                     if (floor >= best)
                         continue;
 
-                    // The copy wins only when 2 x error + floor < best, so the error may stop counting once it reaches that bound.
+                    // Stop at this bound, because 2 x error + floor would reach best.
                     int bound = (int)Math.Min(int.MaxValue, (best - floor + 1) / 2);
                     int error = ErrorBelow(scratch + (from & (Ring - 1)) * BlockPixelBytes, target, bound);
                     long cost = 2L * error + floor;
@@ -134,11 +129,12 @@ namespace Brian.FrameVideo
             return changed;
         }
 
-        /// <summary>
-        /// Decodes one BC1 block into 16 RGBA32 pixels, 4 rows of 4. Colors 0 and 1 widen from 5:6:5 by repeating their top bits.
-        /// When color 0 is above color 1 as a 16-bit number, colors 2 and 3 lie a third and two thirds of the way to color 1, rounded, and every pixel is opaque.
-        /// Otherwise color 2 is halfway, rounded, and color 3 is transparent black.
-        /// </summary>
+        /// <summary>Decodes a BC1 block into 16 RGBA32 pixels, 4 rows of 4.</summary>
+        /// <remarks>
+        /// The block has colors 0 and 1 in 5:6:5, and mixes colors 2 and 3 from them, rounded. When color 0 is above color 1 as a 16-bit number,
+        /// colors 2 and 3 are a third and two thirds of the way to color 1, and every pixel is opaque.
+        /// Otherwise color 2 is halfway, and color 3 is transparent black.
+        /// </remarks>
         public static void Decode(byte* block, byte* rgba)
         {
             int color0 = block[0] | block[1] << 8;
@@ -170,7 +166,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The summed squared difference of 16 RGBA32 pixels' four channels.</summary>
+        /// <summary>Returns the summed squared difference of two blocks' pixels, in all four channels.</summary>
         public static int Error(byte* a, byte* b)
         {
             int sum = 0;
@@ -183,10 +179,7 @@ namespace Brian.FrameVideo
             return sum;
         }
 
-        /// <summary>
-        /// <see cref="Error"/>, which may stop after any row of 4 pixels once the sum reaches <paramref name="bound"/>, and then returns that partial sum,
-        /// at least <paramref name="bound"/>. Below the bound, it returns the whole error.
-        /// </summary>
+        /// <summary>Returns the <see cref="Error"/>, or a partial sum that is at least <paramref name="bound"/>.</summary>
         static int ErrorBelow(byte* a, byte* b, int bound)
         {
             int sum = 0;
@@ -205,7 +198,7 @@ namespace Brian.FrameVideo
             return sum;
         }
 
-        /// <summary>Widens a 5:6:5 color to RGBA32 as a little-endian uint, alpha 0.</summary>
+        /// <summary>Widens a 5:6:5 color to RGBA32 with an alpha of 0, as a little-endian uint.</summary>
         static uint Expand(int color)
         {
             uint red = (uint)(color >> 11 & 31);
@@ -217,7 +210,7 @@ namespace Brian.FrameVideo
             return red | green << 8 | blue << 16;
         }
 
-        /// <summary>Mixes two colors' red, green and blue as (a * weightA + b * weightB) / divisor, rounded to the nearest. Alpha comes out 0.</summary>
+        /// <summary>Mixes two colors by weight, rounded to the nearest, with an alpha of 0.</summary>
         static uint Mix(uint a, uint b, uint weightA, uint weightB, uint divisor)
         {
             uint result = 0;

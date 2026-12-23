@@ -5,27 +5,22 @@ using System.Text;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Packs <paramref name="sourceLength"/> bytes of one frame from <paramref name="source"/> into the first <paramref name="destinationLength"/>
-    /// bytes of <paramref name="destination"/> as one LZ4 block, and returns the packed size, or 0 or less when the block doesn't fit.
-    /// </summary>
+    /// <summary>Packs a frame into one LZ4 block. Returns the packed size, or 0 or less when the block doesn't fit.</summary>
+    /// <remarks>
+    /// The frame is the first <paramref name="sourceLength"/> bytes of <paramref name="source"/>.
+    /// Must write only the first <paramref name="destinationLength"/> bytes of <paramref name="destination"/>.
+    /// </remarks>
     public delegate int FrameVideoFramePacker(byte[] source, int sourceLength, byte[] destination, int destinationLength);
 
-    /// <summary>
-    /// Writes a frame video stream file, one frame at a time. <see cref="FrameVideoStreamFormat"/> describes the layout and reads it.
-    /// </summary>
+    /// <summary>Writes a stream file, one frame at a time, in the layout of <see cref="FrameVideoStreamFormat"/>.</summary>
     /// <remarks>
-    /// Create the writer, call <see cref="WriteFrame(bool[], byte[], int)"/> once per frame in order, then call <see cref="Finish"/>.
-    /// When the frame count is known up front, the frames go straight into the stream file, which must be seekable,
-    /// because <see cref="Finish"/> goes back to fill in the frame table.
-    /// When the frame count is known only at the end, as with a video ffmpeg decodes, the frames go into a separate frame data stream,
-    /// and <see cref="Finish"/> writes the header and then copies the frames after it.
-    /// Given a <see cref="FrameVideoFramePacker"/>, the writer packs each frame with it, and stores a frame unpacked when packing doesn't make it smaller.
-    /// To pack frames on several threads, split each write into <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/>:
-    /// prepare and commit the frames in order on one thread, and pack them anywhere in between. The file is the same byte for byte.
-    /// A frame that would store the same bytes as the frame just before it, as a held drawing does, stores nothing:
-    /// its frame table entry points at the earlier frame's bytes.
-    /// The writer leaves every stream open.
+    /// Call <see cref="WriteFrame(bool[], byte[], int)"/> once per frame in order, then <see cref="Finish"/>. The writer leaves every stream open.
+    /// When the frame count is known up front, the frames go straight into the stream file.
+    /// The file must be seekable, because <see cref="Finish"/> goes back to fill in the frame table.
+    /// When it's only known at the end (like when ffmpeg decodes a video), they wait in a separate frame data stream until <see cref="Finish"/>.
+    /// A frame is stored unpacked when packing doesn't make it smaller. A held frame shares the bytes of the frame before it.
+    /// To pack frames on several threads, split each write into <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/>.
+    /// Prepare and commit the frames in order on one thread, and pack them on any thread in between. The file is the same byte for byte.
     /// </remarks>
     public sealed class FrameVideoStreamWriter
     {
@@ -40,23 +35,19 @@ namespace Brian.FrameVideo
         readonly List<int> frameSizes = new List<int>();
         readonly List<int> runs = new List<int>();
 
-        /// <summary>Holds the frame <see cref="WriteFrame(List{int}, byte[], int)"/> writes, before and after it is packed.</summary>
+        /// <summary>Holds the frame that <see cref="WriteFrame(List{int}, byte[], int)"/> writes, before and after it is packed.</summary>
         readonly FrameVideoPendingFrame ownFrame = new FrameVideoPendingFrame();
 
-        /// <summary>Holds the bytes the last frame stored in the file, packed or not, to find a frame that repeats it.</summary>
+        /// <summary>The bytes of the last stored frame, packed or not, to find held frames.</summary>
         byte[] previousStored = new byte[0];
 
         int previousStoredSize = -1;
         int previousFrameSize = -1;
 
-        /// <summary>
-        /// Starts a stream file of <see cref="FrameVideoStreamHeader.frameCount"/> frames on <paramref name="stream"/>.
-        /// </summary>
+        /// <summary>Starts a stream file of <see cref="FrameVideoStreamHeader.frameCount"/> frames on <paramref name="stream"/>.</summary>
         /// <param name="stream">A writable, seekable stream, positioned at the file's start.</param>
         /// <param name="header">
-        /// Every header field but the compression and the frame table. The writer fills <see cref="FrameVideoStreamHeader.compression"/>,
-        /// <see cref="FrameVideoStreamHeader.frameOffsets"/>, <see cref="FrameVideoStreamHeader.packedFrameSizes"/>,
-        /// <see cref="FrameVideoStreamHeader.frameSizes"/> and <see cref="FrameVideoStreamHeader.frameDataStart"/>.
+        /// Every field except the version, the compression, the frame and motion tables, and the data offsets, which the writer sets.
         /// </param>
         /// <param name="packer">Packs each frame. Null stores every frame unpacked.</param>
         public FrameVideoStreamWriter(Stream stream, FrameVideoStreamHeader header, FrameVideoFramePacker packer = null)
@@ -85,15 +76,11 @@ namespace Brian.FrameVideo
             WriteHeader();
         }
 
-        /// <summary>
-        /// Starts a stream file on <paramref name="stream"/> whose frame count is known only once every frame is written.
-        /// </summary>
-        /// <param name="stream">A writable stream, positioned at the file's start. <see cref="Finish"/> writes all of the file.</param>
-        /// <param name="frameData">A writable, readable, seekable scratch stream, empty and positioned at its start, which holds the frames until <see cref="Finish"/>.</param>
+        /// <summary>Starts a stream file whose frame count is only known at the end.</summary>
+        /// <param name="stream">A writable stream, positioned at the file's start. <see cref="Finish"/> writes the whole file to it.</param>
+        /// <param name="frameData">An empty, writable, readable and seekable stream that holds the frames until <see cref="Finish"/>.</param>
         /// <param name="header">
-        /// Every header field but the compression, the frame count and the frame table. The writer fills <see cref="FrameVideoStreamHeader.compression"/>,
-        /// <see cref="FrameVideoStreamHeader.frameCount"/>, <see cref="FrameVideoStreamHeader.frameOffsets"/>, <see cref="FrameVideoStreamHeader.packedFrameSizes"/>,
-        /// <see cref="FrameVideoStreamHeader.frameSizes"/> and <see cref="FrameVideoStreamHeader.frameDataStart"/>.
+        /// Every field except the version, the compression, the frame count, the frame and motion tables, and the data offsets, which the writer sets.
         /// </param>
         /// <param name="packer">Packs each frame. Null stores every frame unpacked.</param>
         public FrameVideoStreamWriter(Stream stream, Stream frameData, FrameVideoStreamHeader header, FrameVideoFramePacker packer = null)
@@ -111,15 +98,15 @@ namespace Brian.FrameVideo
             header.compression = CompressionOf(packer);
         }
 
-        /// <summary>The motion fields <see cref="SetMotionFields"/> gave, in pair order, or null.</summary>
+        /// <summary>The motion fields in pair order, or null before <see cref="SetMotionFields"/>.</summary>
         IReadOnlyList<byte[]> motionFields;
 
-        /// <summary>
-        /// Gives the stream's motion fields, as <see cref="FrameVideoMotionField.Build"/> stores them, one per pair in order: frame k to frame k + 1
-        /// for every frame but the last. Call it before <see cref="Finish"/>, which writes them after the frames, when the header sets
-        /// <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/>, and set <see cref="FrameVideoStreamHeader.motionSourceFrameCount"/> by then too.
-        /// It touches nothing <see cref="CommitFrame"/> does, so frames may still be committing.
-        /// </summary>
+        /// <summary>Sets the motion fields, one per motion pair in order, as <see cref="FrameVideoMotionField.Build"/> stores them.</summary>
+        /// <remarks>
+        /// The header must have <see cref="FrameVideoStreamFormat.MotionFlagHasMotion"/>.
+        /// Call this and set <see cref="FrameVideoStreamHeader.motionSourceFrameCount"/> before <see cref="Finish"/>.
+        /// Frames can still be committing on another thread, because <see cref="CommitFrame"/> doesn't use the motion fields.
+        /// </remarks>
         public void SetMotionFields(IReadOnlyList<byte[]> fields)
         {
             if (!header.hasMotion)
@@ -131,14 +118,12 @@ namespace Brian.FrameVideo
         /// <summary>The number of frames written so far.</summary>
         public int framesWritten => frameOffsets.Count;
 
-        /// <summary>The number of frames written so far that repeated the frame before them, and share its bytes in the file.</summary>
+        /// <summary>The number of held frames written so far.</summary>
         public int heldFramesWritten { get; private set; }
 
-        /// <summary>
-        /// Writes the next frame: its block map, then its stored blocks.
-        /// </summary>
+        /// <summary>Writes the next frame: its block map, then its stored blocks.</summary>
         /// <param name="storedBlocks">One flag per block, true for a stored block.</param>
-        /// <param name="storedBlockData">Holds the compressed stored blocks, in block order and back to back, one per true flag.</param>
+        /// <param name="storedBlockData">The compressed stored blocks, back to back in block order.</param>
         /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
         public void WriteFrame(bool[] storedBlocks, byte[] storedBlockData, int offset)
         {
@@ -150,12 +135,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Writes the next frame: its block map, then its stored blocks, packed when the writer has a packer and packing makes the frame smaller.
-        /// A frame that would store the same bytes as the frame just before it shares that frame's bytes and writes none.
-        /// The same as <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/> in turn.
+        /// Writes the next frame, like <see cref="PrepareFrame"/>, <see cref="PackFrame"/> and <see cref="CommitFrame"/> in turn.
         /// </summary>
-        /// <param name="blockRuns">The frame's block map as run lengths, as <see cref="FrameVideoBlockMap.GetRuns"/> makes them: empty first.</param>
-        /// <param name="storedBlockData">Holds the compressed stored blocks, in block order and back to back, one per stored block.</param>
+        /// <param name="blockRuns">The run lengths from <see cref="FrameVideoBlockMap.GetRuns"/>, starting with an empty run.</param>
+        /// <param name="storedBlockData">The compressed stored blocks, back to back in block order.</param>
         /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
         public void WriteFrame(List<int> blockRuns, byte[] storedBlockData, int offset)
         {
@@ -164,15 +147,15 @@ namespace Brian.FrameVideo
             CommitFrame(ownFrame);
         }
 
-        /// <summary>
-        /// Copies a frame into <paramref name="frame"/> as the stream stores it unpacked: its block map, then its stored blocks.
-        /// <paramref name="blockRuns"/> and <paramref name="storedBlockData"/> are free again once this returns.
-        /// Prepare frames in order, and commit each with <see cref="CommitFrame"/> in the same order.
-        /// </summary>
-        /// <param name="blockRuns">The frame's block map as run lengths, as <see cref="FrameVideoBlockMap.GetRuns"/> makes them: empty first.</param>
-        /// <param name="storedBlockData">Holds the compressed stored blocks, in block order and back to back, one per stored block.</param>
+        /// <summary>Copies a frame into <paramref name="frame"/>, unpacked: its block map, then its stored blocks.</summary>
+        /// <remarks>
+        /// Commit the frames in the order they were prepared.
+        /// The caller can reuse <paramref name="blockRuns"/> and <paramref name="storedBlockData"/> once this returns.
+        /// </remarks>
+        /// <param name="blockRuns">The run lengths from <see cref="FrameVideoBlockMap.GetRuns"/>, starting with an empty run.</param>
+        /// <param name="storedBlockData">The compressed stored blocks, back to back in block order.</param>
         /// <param name="offset">Where the frame's first stored block starts in <paramref name="storedBlockData"/>.</param>
-        /// <param name="frame">Receives the frame, replacing what it held.</param>
+        /// <param name="frame">Receives the frame, which replaces its old content.</param>
         public void PrepareFrame(List<int> blockRuns, byte[] storedBlockData, int offset, FrameVideoPendingFrame frame)
         {
             int blockCount = header.blockCount;
@@ -204,10 +187,10 @@ namespace Brian.FrameVideo
             frame.storedBlockCount = storedCount;
         }
 
-        /// <summary>
-        /// Packs a prepared frame with the writer's packer, when it has one. Touches only <paramref name="frame"/> and the packer,
-        /// so frames may pack on several threads at once when the packer allows it, as the bake's LZ4 encoder does.
-        /// </summary>
+        /// <summary>Packs a prepared frame, when the writer has a packer.</summary>
+        /// <remarks>
+        /// Touches only <paramref name="frame"/> and the packer, so several threads can pack different frames at once if the packer allows it.
+        /// </remarks>
         public void PackFrame(FrameVideoPendingFrame frame)
         {
             frame.packedSize = 0;
@@ -218,14 +201,14 @@ namespace Brian.FrameVideo
             if (frame.packed.Length < size)
                 frame.packed = new byte[Math.Max(size, frame.packed.Length * 2)];
 
-            // The packer gets one byte less than the frame, so a frame that wouldn't get smaller fails to fit and is stored unpacked.
+            // One byte less, so a frame that doesn't shrink won't fit.
             frame.packedSize = packer(frame.bytes.GetBuffer(), size, frame.packed, size - 1);
         }
 
-        /// <summary>
-        /// Writes the next frame, prepared with <see cref="PrepareFrame"/> and, when the writer has a packer, packed with <see cref="PackFrame"/>:
-        /// packed when packing made it smaller, unpacked otherwise. <paramref name="frame"/> is free again once this returns.
-        /// </summary>
+        /// <summary>Writes a prepared frame as the next one, packed when that is smaller.</summary>
+        /// <remarks>
+        /// Call <see cref="PackFrame"/> first when the writer has a packer. The caller can reuse <paramref name="frame"/> once this returns.
+        /// </remarks>
         public void CommitFrame(FrameVideoPendingFrame frame)
         {
             bool isTooManyFrames = isFrameCountKnown && framesWritten >= header.frameCount;
@@ -238,7 +221,7 @@ namespace Brian.FrameVideo
             byte[] stored = isPacked ? frame.packed : frame.bytes.GetBuffer();
             int storedSize = isPacked ? packedSize : size;
 
-            // The frame sizes must match too, so a frame stored unpacked never shares the bytes of a packed frame that look the same.
+            // Compare the frame sizes too, because packed and unpacked bytes can look the same.
             bool isHeld = size == previousFrameSize && storedSize == previousStoredSize && BytesEqual(previousStored, stored, storedSize);
             if (isHeld)
             {
@@ -264,9 +247,7 @@ namespace Brian.FrameVideo
             previousFrameSize = size;
         }
 
-        /// <summary>
-        /// Fills in the frame table once every frame is written, and leaves the stream at its end.
-        /// </summary>
+        /// <summary>Completes the file after the last frame, and leaves the stream at its end.</summary>
         public void Finish()
         {
             if (isFrameCountKnown)
@@ -311,7 +292,7 @@ namespace Brian.FrameVideo
             stream.Flush();
         }
 
-        /// <summary>Fills the header's motion table from the fields, back to back from the motion data's start, with no bytes for an empty field.</summary>
+        /// <summary>Fills in the header's motion table. An empty field takes no bytes.</summary>
         void PlaceMotionFields()
         {
             int pairCount = header.motionPairCount;
@@ -383,36 +364,39 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// One frame on its way into a stream file, between <see cref="FrameVideoStreamWriter.PrepareFrame"/> and <see cref="FrameVideoStreamWriter.CommitFrame"/>:
-    /// its bytes as the stream stores them unpacked, and its packed bytes. Reuse one for frame after frame, so its buffers stop growing.
+    /// Holds one frame between <see cref="FrameVideoStreamWriter.PrepareFrame"/> and <see cref="FrameVideoStreamWriter.CommitFrame"/>.
+    /// Reuse it for many frames, so its buffers stop growing.
     /// </summary>
     public sealed class FrameVideoPendingFrame
     {
-        /// <summary>The frame unpacked: its block map, then its stored blocks.</summary>
+        /// <summary>The unpacked frame: its block map, then its stored blocks.</summary>
         internal readonly MemoryStream bytes = new MemoryStream();
 
         /// <summary>The frame's unpacked size.</summary>
         internal int size;
 
-        /// <summary>Holds the packed frame once packed.</summary>
+        /// <summary>The packed frame, up to <see cref="packedSize"/>.</summary>
         internal byte[] packed = new byte[0];
 
         /// <summary>The packed size, or 0 or less when the frame wasn't packed or didn't fit.</summary>
         internal int packedSize;
 
         /// <summary>
-        /// The frame unpacked, from index 0 to <see cref="unpackedSize"/>: its block map, then its stored blocks from <see cref="storedBlocksStart"/>.
-        /// A pass may change the stored blocks in place between <see cref="FrameVideoStreamWriter.PrepareFrame"/> and <see cref="FrameVideoStreamWriter.PackFrame"/>.
+        /// The unpacked frame, up to <see cref="unpackedSize"/>: its block map, then its stored blocks from <see cref="storedBlocksStart"/>.
         /// </summary>
+        /// <remarks>
+        /// A block pass can change the stored blocks in place, after <see cref="FrameVideoStreamWriter.PrepareFrame"/>
+        /// and before <see cref="FrameVideoStreamWriter.PackFrame"/>.
+        /// </remarks>
         public byte[] unpacked => bytes.GetBuffer();
 
-        /// <summary>The frame's unpacked size, its block map and stored blocks together.</summary>
+        /// <summary>The frame's unpacked size in bytes: its block map plus its stored blocks.</summary>
         public int unpackedSize => size;
 
         /// <summary>Where the frame's stored blocks start in <see cref="unpacked"/>.</summary>
         public int storedBlocksStart { get; internal set; }
 
-        /// <summary>The number of blocks the frame stores.</summary>
+        /// <summary>How many stored blocks the frame has.</summary>
         public int storedBlockCount { get; internal set; }
     }
 }

@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Plans which frames a reader keeps in its buffers, so frames shown while playing forward or backward are already read.
+    /// Plans which frames a reader keeps in its buffers, so the next ones are already read.
     /// </summary>
     public static class FrameVideoReadAhead
     {
@@ -15,17 +15,18 @@ namespace Brian.FrameVideo
         public const int Backward = -1;
 
         /// <summary>
-        /// Lists the frames that follow <paramref name="shownFrame"/> while playing in <paramref name="direction"/>, in the order they show.
-        /// Forward, a Hold video stops at its last frame and a Loop video continues from frame 0.
-        /// Backward, a Hold video stops at frame 0 and a Loop video continues from its last frame.
-        /// The list stops before it would reach the shown frame again.
+        /// Lists the frames that show after <paramref name="shownFrame"/>, in the order that they show.
         /// </summary>
+        /// <remarks>
+        /// A Hold video stops at the end that it plays toward, and a Loop video continues from the other end.
+        /// The list never gets back to the shown frame.
+        /// </remarks>
         /// <param name="shownFrame">The frame on screen.</param>
-        /// <param name="frameCount">The video's number of frames.</param>
+        /// <param name="frameCount">How many frames the video has.</param>
         /// <param name="wrap">What the video shows past its ends.</param>
-        /// <param name="readAheadCount">How many frames to list at most.</param>
+        /// <param name="readAheadCount">The most frames to list.</param>
         /// <param name="direction"><see cref="Forward"/> or <see cref="Backward"/>.</param>
-        /// <param name="framesAhead">Receives the frames.</param>
+        /// <param name="framesAhead">Receives the frames. Gets cleared first.</param>
         public static void GetFramesAhead(int shownFrame, int frameCount, FrameVideoWrap wrap, int readAheadCount, int direction, List<int> framesAhead)
         {
             framesAhead.Clear();
@@ -51,19 +52,18 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the direction a video plays in, from the frame shown before and the frame to show now:
-        /// <see cref="Forward"/> or <see cref="Backward"/>.
-        /// The step between the two frames decides it. On a Loop video, the step is the shorter way round,
-        /// so going from 58 to 0 on a 60-frame loop is 2 frames forward.
-        /// The same frame, and a seek (a step longer than <paramref name="readAheadCount"/>, such as restarting a Hold video),
-        /// keep <paramref name="previousDirection"/>. The first frame shown plays forward.
+        /// Returns the direction that a video plays in, from the step between two shown frames.
         /// </summary>
+        /// <remarks>
+        /// On a Loop video, the step goes the shorter way around, so from 58 to 0 on a 60-frame loop is 2 frames forward.
+        /// The same frame or a seek keeps <paramref name="previousDirection"/>. The first frame shown plays forward.
+        /// </remarks>
         /// <param name="previousFrame">The frame shown before, or -1 when none was.</param>
         /// <param name="frame">The frame to show now.</param>
-        /// <param name="frameCount">The video's number of frames.</param>
+        /// <param name="frameCount">How many frames the video has.</param>
         /// <param name="wrap">What the video shows past its ends.</param>
-        /// <param name="readAheadCount">How many frames the reader reads ahead. A longer step is a seek.</param>
-        /// <param name="previousDirection">The direction the video played in before.</param>
+        /// <param name="readAheadCount">How many frames the reader reads ahead. A longer step is a seek, such as restarting a Hold video.</param>
+        /// <param name="previousDirection">The direction that the video played in before.</param>
         public static int DirectionOf(int previousFrame, int frame, int frameCount, FrameVideoWrap wrap, int readAheadCount, int previousDirection)
         {
             if (previousFrame < 0)
@@ -89,16 +89,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Plans the reads that move a reader's buffers to <paramref name="shownFrame"/> and the frames after it in <paramref name="direction"/>.
-        /// Returns true when <paramref name="shownFrame"/> isn't held, so the reader must read it now and wait for it.
+        /// Plans which frames to read and which to drop. Returns true when the shown frame isn't buffered, so the reader must read it now.
         /// </summary>
         /// <param name="shownFrame">The frame to show now.</param>
-        /// <param name="frameCount">The video's number of frames.</param>
+        /// <param name="frameCount">How many frames the video has.</param>
         /// <param name="wrap">What the video shows past its ends.</param>
-        /// <param name="readAheadCount">How many frames after <paramref name="shownFrame"/> to keep read.</param>
+        /// <param name="readAheadCount">How many frames after <paramref name="shownFrame"/> to keep in the buffers.</param>
         /// <param name="direction"><see cref="Forward"/> or <see cref="Backward"/>.</param>
-        /// <param name="heldFrames">The frames the reader's buffers hold or are reading.</param>
-        /// <param name="framesToDrop">Receives the held frames the reader no longer needs. Their buffers become free.</param>
+        /// <param name="heldFrames">The buffered frames, and the ones that are still being read into a buffer.</param>
+        /// <param name="framesToDrop">Receives the buffered frames that the reader doesn't need anymore, so it can reuse their buffers.</param>
         /// <param name="framesToRequest">Receives the frames to read in the background, nearest first.</param>
         public static bool Plan(int shownFrame, int frameCount, FrameVideoWrap wrap, int readAheadCount, int direction, IReadOnlyList<int> heldFrames, List<int> framesToDrop, List<int> framesToRequest)
         {

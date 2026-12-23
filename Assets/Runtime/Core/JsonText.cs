@@ -6,13 +6,16 @@ using System.Text;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Reads JSON text into plain objects: a <see cref="Dictionary{TKey,TValue}"/> of string to object for each JSON object,
-    /// a <see cref="List{T}"/> of object for each array, and a string, a double, a bool or null for each value.
+    /// Reads JSON text into plain objects.
     /// </summary>
+    /// <remarks>
+    /// Each JSON object becomes a <see cref="Dictionary{TKey,TValue}"/> of string to object, and each array a <see cref="List{T}"/> of object.
+    /// The other values become a string, a double, a bool or null.
+    /// </remarks>
     static class JsonText
     {
         /// <summary>
-        /// Returns the value <paramref name="json"/> holds. Throws <see cref="InvalidDataException"/> when the text isn't valid JSON.
+        /// Returns the value that <paramref name="json"/> holds. Throws <see cref="InvalidDataException"/> when the text isn't valid JSON.
         /// </summary>
         public static object Parse(string json)
         {
