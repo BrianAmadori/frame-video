@@ -16,7 +16,7 @@ namespace Brian.FrameVideo.Tests
         string ffmpegPath;
         string ffprobePath;
 
-        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        /// <summary>Whether a cancel had paused baking in this editor session before the test. The teardown puts it back.</summary>
         bool wasBakingPaused;
 
         [SetUp]
@@ -49,13 +49,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_ImagesNamedOutOfOrder_PlayInNaturalOrder()
         {
-            // f1, f2, f10, f3 and f4 hold gray 0, 64, 255, 128 and pure red. Natural order is f1, f2, f3, f4, f10.
+            // f1, f2, f10, f3, f4 play as f1, f2, f3, f4, f10.
             Color32[] colors = { Gray(0), Gray(64), Gray(255), Gray(128), new Color32(255, 0, 0, 255) };
             string[] names = { "f1", "f2", "f10", "f3", "f4" };
             List<string> images = WriteImages(folder, names, colors, 16, 8);
             string videoFile = Path.Combine(folder, "Images.mp4");
 
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
 
             List<byte[]> frames = Decode(videoFile, 16, 8, null);
             Assert.AreEqual(5, frames.Count);
@@ -69,7 +69,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_ImagesWithAlpha_GiveAWebmThatKeepsTheAlpha()
         {
-            // 16x8 images, transparent on the left half and opaque white on the right, encode to VP9 with alpha.
+            // Transparent on the left half, opaque white on the right.
             Color32 TransparentLeftHalf(int x, int y)
             {
                 if (x < 8)
@@ -84,12 +84,12 @@ namespace Brian.FrameVideo.Tests
                 images.Add(WriteImage(Path.Combine(folder, $"smoke_{i}.png"), 16, 8, TransparentLeftHalf));
             }
 
-            bool? hasAlpha = FrameVideoImageEncoder.FindAlpha(images);
+            bool? hasAlpha = FrameVideoImageEncoder.FindAlpha(ffmpegPath, ffprobePath, images);
             string videoFile = Path.Combine(folder, "Smoke" + FrameVideoImageEncoder.VideoExtension(hasAlpha == true));
 
             Assert.AreEqual(true, hasAlpha);
             StringAssert.EndsWith(".webm", videoFile);
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, true, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, true, 0, videoFile));
 
             FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoFile, FfmpegArguments.HostRules)));
             Assert.IsTrue(probe.hasAlpha);
@@ -108,11 +108,10 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeThenBake_OddSize_PadsToEvenWithTheEdgeColorAndBakesTheEvenSize()
         {
-            // 15x9 gray images grow to 16x10 for 4:2:0. The added column and row repeat the gray edge, so no black line shows,
-            // and the baked frame video's picture is 16x10.
+            // 15x9 gray pads to 16x10 with its edge color, and bakes at 16x10.
             List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
             string videoFile = Path.Combine(folder, "Odd.mp4");
-            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, images, 30, 12, false, videoFile));
+            Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
 
             List<byte[]> frames = Decode(videoFile, 16, 10, null);
             for (int i = 0; i < frames.Count; i++)
@@ -140,13 +139,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_AfterEncodingAFolder_PairsEachImageWithItsBakedFrame()
         {
-            // The folder holds f1, f2, f10, f3 in gray 0, 64, 255, 128. Frame 2 is f3 on both sides: gray 128, within H.264 and BC1 rounding.
+            // Frame 2 is f3 on both sides, within H.264 and BC1 rounding.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
             Assert.AreEqual(AssetDatabase.AssetPathToGUID(imageFolder), video.encodedFromGuid);
@@ -166,14 +165,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
         {
-            // 16x8 images encode to a video under 48x48 pixels, which Unity's Windows video importer refuses.
-            // The encoded file imports as a frame video from its first import, so Unity's video importer never sees it, and ffmpeg bakes all 3 frames at 16x8.
+            // Unity's Windows importer refuses 16x8, but the file bakes anyway.
             string imageFolder = AssetFolder + "/Tiny";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
 
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
@@ -185,13 +183,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_AgainAfterTheBakeRateChanged_KeepsTheImagesRateAndTheBakeRate()
         {
-            // The images play at 30 fps. The author then bakes at 15 fps, and encodes again a quality step better.
+            // Images at 30 fps, baked at 15, encoded again at CRF 11.
             string imageFolder = AssetFolder + "/Rates";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "r0", "r1", "r2", "r3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             string videoPath = AssetDatabase.GetAssetPath(video);
 
@@ -202,7 +200,7 @@ namespace Brian.FrameVideo.Tests
             importer.SaveAndReimport();
             video = AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);
 
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, video.encodeFrameRate, 11, 0, video);
 
             Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
             Assert.AreEqual(30f, encodedAgain.encodeFrameRate);
@@ -214,8 +212,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_ImagesThatGainedAlpha_RenameTheVideoToWebmAndKeepItsGuid()
         {
-            // Opaque images encode to Images.mp4. Once they hold alpha, the next encode renames the file to Images.webm,
-            // so its GUID, and every reference to its frame video, stays. The bake then keeps alpha, in BC7.
+            // Gaining alpha renames to Images.webm, keeping the GUID, and bakes in BC7.
             string imageFolder = AssetFolder + "/Images";
             string physicalFolder = FrameVideoSources.PhysicalPath(imageFolder);
             Directory.CreateDirectory(physicalFolder);
@@ -223,7 +220,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(physicalFolder, names, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             Assert.IsNotNull(video);
             Assert.AreEqual(AssetFolder + "/Images.mp4", AssetDatabase.GetAssetPath(video));
             string guid = AssetDatabase.AssetPathToGUID(AssetFolder + "/Images.mp4");
@@ -231,7 +228,7 @@ namespace Brian.FrameVideo.Tests
             WriteImages(physicalFolder, names, new[] { new Color32(0, 0, 0, 0), new Color32(128, 128, 128, 128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, video);
 
             Assert.AreEqual(AssetFolder + "/Images.webm", AssetDatabase.GUIDToAssetPath(guid));
             Assert.IsFalse(File.Exists(FrameVideoSources.PhysicalPath(AssetFolder + "/Images.mp4")));
@@ -242,18 +239,18 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_AgainButTheBakeIsCanceled_KeepsTheEarlierEncodeAndItsSettings()
         {
-            // The first encode at CRF 12 bakes. Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
+            // A canceled bake puts back the CRF 12 bytes and settings.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             string videoPath = AssetDatabase.GetAssetPath(video);
             byte[] firstEncode = File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath));
 
             FrameVideoBaker.CancelsForTests = () => true;
-            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, video);
+            FrameVideo encodedAgain = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 11, 0, video);
 
             CollectionAssert.AreEqual(firstEncode, File.ReadAllBytes(FrameVideoSources.PhysicalPath(videoPath)));
             Assert.AreEqual(videoPath, AssetDatabase.GetAssetPath(encodedAgain));
@@ -263,13 +260,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_AfterTheVideoImportsAgain_ShowsTheNewImport()
         {
-            // Changing the bake rate imports the video again, which replaces its frame video. The open review follows it to the new one.
+            // A new bake rate reimports the video, and the review follows.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f0", "f1", "f2", "f3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
             string videoPath = AssetDatabase.GetAssetPath(video);
             FrameVideoEncodeReviewWindow review = FrameVideoEncodeReviewWindow.Open(video);
 
@@ -287,7 +284,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindRepeatedImages_RepeatsAndALastRepeat_ListsAllButTheLast()
         {
-            // a, a, b, b, b: images 1 and 3 repeat the image before. Image 4 repeats too, but the last image always stays.
+            // Images 1, 3 and 4 repeat, but the last image always stays.
             string a = WriteImage(Path.Combine(folder, "a.png"), 8, 8, (x, y) => Gray(64));
             string b = WriteImage(Path.Combine(folder, "b.png"), 8, 8, (x, y) => Gray(128));
             List<string> images = new List<string>();
@@ -306,8 +303,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindRepeatedImages_SameLengthOtherBytes_IsNoRepeat_AndARepeatAfterALengthChangeIsFound()
         {
-            // Image 1 has image 0's length but other bytes, so it is no repeat. Image 2 repeats image 1.
-            // Image 3's length differs, so neither it nor image 2 is compared; image 4 repeats image 3, which is read only then.
+            // Image 1 matches image 0 only in length.
             string[] contents = { "abc", "abd", "abd", "abcd", "abcd", "z" };
             List<string> images = new List<string>();
 
@@ -324,8 +320,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_RepeatedImages_BakesEveryFrameAndStoresTheRepeatOnce([Values(false, true)] bool hasAlpha)
         {
-            // Image 1 repeats image 0, so the encode leaves it out. The video then averages 3 frames over 4/30 s, 22.5 fps,
-            // so a bake at 30 fps shows the bake took the images' rate. The decode shows frame 0 again in frame 1's place, an exact copy.
+            // Image 1 repeats image 0, so the encode leaves it out.
             byte alpha = hasAlpha ? (byte)128 : (byte)255;
             Color32[] colors =
             {
@@ -340,12 +335,13 @@ namespace Brian.FrameVideo.Tests
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "h0", "h1", "h2", "h3" }, colors, 64, 48);
             AssetDatabase.Refresh();
 
-            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, null);
+            FrameVideo video = FrameVideoImageEncoder.EncodeAndBake(imageFolder, 30, 12, 0, null);
 
             Assert.IsNotNull(video);
             Assert.IsTrue(video.isBaked);
             Assert.AreEqual(hasAlpha ? TextureFormat.BC7 : TextureFormat.DXT1, video.textureFormat);
             Assert.AreEqual(4, video.frameCount);
+            // The video averages 22.5 fps, so 30 shows that the bake took the images' rate.
             Assert.AreEqual(30f, video.framesPerSecond);
 
             using (FileStream stream = new FileStream(video.streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -359,12 +355,12 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        static Color32 Gray(byte value)
+        internal static Color32 Gray(byte value)
         {
             return new Color32(value, value, value, 255);
         }
 
-        static List<string> WriteImages(string directory, string[] names, Color32[] colors, int width, int height)
+        internal static List<string> WriteImages(string directory, string[] names, Color32[] colors, int width, int height)
         {
             List<string> paths = new List<string>();
 
@@ -378,7 +374,7 @@ namespace Brian.FrameVideo.Tests
             return paths;
         }
 
-        static string WriteImage(string path, int width, int height, Func<int, int, Color32> colorAt)
+        internal static string WriteImage(string path, int width, int height, Func<int, int, Color32> colorAt)
         {
             Color32[] pixels = new Color32[width * height];
             for (int y = 0; y < height; y++)
@@ -423,7 +419,7 @@ namespace Brian.FrameVideo.Tests
             return frames;
         }
 
-        static void AssertMeanColor(byte[] rgba, Color32 expected, int tolerance, string what)
+        internal static void AssertMeanColor(byte[] rgba, Color32 expected, int tolerance, string what)
         {
             long red = 0;
             long green = 0;

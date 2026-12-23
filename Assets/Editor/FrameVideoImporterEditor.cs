@@ -7,10 +7,13 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The inspector of a video file that <see cref="FrameVideoImporter"/> imports: the bake and playback settings with Unity's Revert and Apply,
-    /// where Apply imports the video again and re-bakes it, then the read-only bake result, and why the video isn't baked when it isn't.
-    /// Load Type sits with the playback settings but lives in <see cref="FrameVideoSettings"/>: it saves at once, with no Apply, and never re-bakes.
+    /// The inspector of a video file that <see cref="FrameVideoImporter"/> imports.
     /// </summary>
+    /// <remarks>
+    /// It shows the bake and playback settings with Unity's Revert and Apply, then the read-only bake result, and why the video isn't baked when it isn't.
+    /// Apply imports the video again and re-bakes it.
+    /// Load Type sits with the playback settings but lives in <see cref="FrameVideoSettings"/>, so it saves at once, with no Apply, and never re-bakes.
+    /// </remarks>
     [CustomEditor(typeof(FrameVideoImporter))]
     class FrameVideoImporterEditor : ScriptedImporterEditor
     {
@@ -19,7 +22,7 @@ namespace Brian.FrameVideo
             nameof(FrameVideoImporter.maxSize), nameof(FrameVideoImporter.frameRate), nameof(FrameVideoImporter.format), nameof(FrameVideoImporter.blackThreshold),
         };
 
-        /// <summary>The label of <see cref="FrameVideoImporter.frameRate"/>, which names the source's own rate beside it.</summary>
+        /// <summary>The label of <see cref="FrameVideoImporter.frameRate"/>, which shows the source's own rate.</summary>
         static readonly GUIContent FrameRateLabel = new GUIContent();
 
         static readonly string[] PlaybackSettingNames = { nameof(FrameVideoImporter.filterMode), nameof(FrameVideoImporter.wrap) };
@@ -41,10 +44,10 @@ namespace Brian.FrameVideo
             nameof(FrameVideo.motionResult),
         };
 
-        /// <summary>The bake results drawn after the size on disk.</summary>
+        /// <summary>The bake results that come after Size on Disk.</summary>
         static readonly string[] LastResultNames = { nameof(FrameVideo.streamId) };
 
-        /// <summary>The imported frame video's serialized fields, for the read-only bake result. Rebuilt when an import replaces the frame video.</summary>
+        /// <summary>The imported frame video's serialized fields, for the read-only bake result.</summary>
         SerializedObject result;
 
         public override bool showImportedObject => false;
@@ -58,12 +61,12 @@ namespace Brian.FrameVideo
 
         protected override void Apply()
         {
-            // Apply is the user asking for a bake, so the videos bake on every import from now on, even over the bake-on-import limit.
+            // Approve the bake, so later imports bake even over the bake-on-import limit.
             serializedObject.FindProperty(nameof(FrameVideoImporter.bakeApproved)).boolValue = true;
             serializedObject.ApplyModifiedPropertiesWithoutUndo();
             base.Apply();
 
-            // Apply imports the videos again with the new settings, a bake the user asked for, so it bakes even after a cancel paused baking.
+            // Force the next bake, even after a cancel paused baking.
             for (int i = 0; i < targets.Length; i++)
             {
                 AssetImporter importer = (AssetImporter)targets[i];
@@ -123,10 +126,10 @@ namespace Brian.FrameVideo
             nameof(FrameVideoImporter.motionBias), nameof(FrameVideoImporter.motionSearchRange), nameof(FrameVideoImporter.motionBlockSize),
         };
 
-        /// <summary>The label of <see cref="FrameVideoImporter.storedFrameInterval"/>, which names the rate the file stores beside it.</summary>
+        /// <summary>The label of <see cref="FrameVideoImporter.storedFrameInterval"/>, which shows the frame rate that the file stores.</summary>
         static readonly GUIContent StoredFrameIntervalLabel = new GUIContent();
 
-        /// <summary>Draws Interpolate Motion, and while it is on, the motion settings and the stored-frame interval with the rate it stores.</summary>
+        /// <summary>Draws Interpolate Motion, and the settings under it while it is on or mixed.</summary>
         void DrawMotionSettings()
         {
             SerializedProperty interpolate = serializedObject.FindProperty(nameof(FrameVideoImporter.interpolateMotion));
@@ -146,9 +149,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the label of Stored-Frame Interval: "Stored-Frame Interval (stores 15 fps)" when the decode rate is known, from Frame Rate or the source's own rate,
-        /// or "Stored-Frame Interval" when it isn't.
+        /// Returns the label of Stored-Frame Interval, such as "Stored-Frame Interval (stores 15 fps)".
         /// </summary>
+        /// <remarks>
+        /// The decode rate comes from Frame Rate, or else from the source's own rate. Returns "Stored-Frame Interval" when that rate isn't known.
+        /// </remarks>
         internal static string StoredFrameIntervalText(FrameVideo video, SerializedObject settings, int interval)
         {
             SerializedProperty frameRate = settings.FindProperty(nameof(FrameVideoImporter.frameRate));
@@ -204,9 +209,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the label of Frame Rate: "Frame Rate (source 29.97)" with the source's own rate, which is the images' rate for a video encoded from images,
-        /// or "Frame Rate" when the rate isn't known, as for several videos at once or one imported before the rate was recorded.
+        /// Returns the label of Frame Rate with the source's own rate, such as "Frame Rate (source 29.97)".
         /// </summary>
+        /// <remarks>
+        /// For a video encoded from images, that is the images' rate.
+        /// Returns "Frame Rate" when the rate isn't known, as for several videos at once or for one imported before the rate was recorded.
+        /// </remarks>
         internal static string FrameRateText(FrameVideo video)
         {
             if (video == null)
@@ -223,8 +231,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the stream file's size on disk, such as "1.2 MB", or "Not baked". A video baked before the size was recorded shows its stream file's size.
+        /// Returns the stream file's size on disk, such as "1.2 MB", or "Not baked".
         /// </summary>
+        /// <remarks>Reads the stream file itself for a video baked before the size was recorded.</remarks>
         internal static string SizeOnDiskText(FrameVideo video)
         {
             if (!video.isBaked)
@@ -244,9 +253,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Draws the videos' Load Type from <see cref="FrameVideoSettings"/>, outside the importer's settings, so a change saves the settings asset
-        /// at once and leaves the importer as it is: no Apply, no import and no bake.
+        /// Draws the videos' Load Type from <see cref="FrameVideoSettings"/>.
         /// </summary>
+        /// <remarks>A change saves the settings asset at once and leaves the importer as it is, with no Apply, no import and no bake.</remarks>
         void DrawLoadType()
         {
             FrameVideoSettings settings = FrameVideoSettings.Current;
@@ -307,6 +316,10 @@ namespace Brian.FrameVideo
                     EditorGUILayout.ObjectField("Encoded From", AssetDatabase.LoadMainAssetAtPath(imageFolder), typeof(Object), false);
                     EditorGUILayout.IntField("Encode Quality (CRF)", video.encodeQuality);
                     EditorGUILayout.FloatField("Images' Frame Rate", video.encodeFrameRate);
+
+                    // Hide an exposure of 0, which every encode that isn't EXR has.
+                    if (video.encodeExposure != 0)
+                        EditorGUILayout.FloatField("Encode Exposure", video.encodeExposure);
                 }
             }
         }
@@ -345,7 +358,7 @@ namespace Brian.FrameVideo
                                         + "Click Bake.", MessageType.Warning);
             }
 
-            // Bake imports the video with the applied settings, so it waits until the edits are applied or reverted.
+            // Disable Bake while edits are pending, because it imports the video with the applied settings.
             using (new EditorGUI.DisabledScope(HasModified()))
             {
                 if (GUILayout.Button("Bake"))
