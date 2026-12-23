@@ -167,9 +167,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LinearToSrgbFilters_WritesTheExposureWithADotAndAtMostThreeDecimals()
         {
-            // 1.25 stays 1.25 under a culture that writes 1,25. 0.1234 rounds to 0.123. 0 is 0.
-            // The culture is set here rather than with [SetCulture], which Unity's test runner doesn't apply to the test's thread.
+            // Under de-DE, 1.25 stays 1.25, 0.1234 rounds to 0.123, and 0 is 0.
             System.Globalization.CultureInfo culture = System.Globalization.CultureInfo.CurrentCulture;
+            // Set here because Unity's test runner doesn't apply [SetCulture] to the test's thread.
             System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
 
             try
@@ -187,7 +187,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LinearToSrgbFilters_ExposureBeyond3Stops_ChainsFiltersOfAtMost3()
         {
-            // ffmpeg's exposure filter takes -3 to 3. -5.14 is -3 then -2.14, 8 is 3, 3 and 2, and exactly -3 or 3 stays one filter.
+            // One filter takes -3 to 3. So -5.14 is -3 then -2.14, 8 is 3, 3, 2, and -3 stays one.
             Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-2.14:black=0,lut1d=file=srgb.cube:interp=linear",
                             FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -5.14f }));
             Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=3:black=0,exposure=exposure=3:black=0,exposure=exposure=2:black=0,lut1d=file=srgb.cube:interp=linear",

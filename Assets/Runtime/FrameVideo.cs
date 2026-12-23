@@ -6,10 +6,10 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
-    /// It is the main object of a video file whose importer is set to Frame Video. The video's import bakes the frames into a stream file
+    /// It is the main object of a video file that the Frame Video importer imports. The import bakes the frames into a stream file
     /// among Unity's import results, so only the video file and its .meta go into version control.
-    /// Set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field.
-    /// A folder of images is first encoded into a video file beside it.
+    /// For a format that Unity imports, set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field.
+    /// An image folder is first encoded into a video file beside it.
     /// </summary>
     public class FrameVideo : ScriptableObject
     {
@@ -116,7 +116,7 @@ namespace Brian.FrameVideo
         [Tooltip("The name of the stream file in a build: the GUID of the video file.")]
         public string streamId;
 
-        /// <summary>Sets every bake setting from <paramref name="settings"/>, as the importer does when it makes the frame video.</summary>
+        /// <summary>Copies every bake setting from <paramref name="settings"/>.</summary>
         internal void ApplySettings(in FrameVideoBakeSettings settings)
         {
             maxSize = settings.maxSize;
@@ -138,7 +138,7 @@ namespace Brian.FrameVideo
             encodeExposure = settings.encodeExposure;
         }
 
-        /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, the source's length.</summary>
+        /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, which is the source's length.</summary>
         public float length
         {
             get
@@ -156,7 +156,7 @@ namespace Brian.FrameVideo
         /// <summary>True when the video baked with motion, so its stored frames follow <see cref="FrameVideoTiming.MotionPositionAt"/>.</summary>
         internal bool hasMotionTiming => motionInterval > 0 && motionSourceFrames > 0;
 
-        /// <summary>A stream file path that replaces <see cref="streamPath"/>, so tests can read a stream baked outside the project.</summary>
+        /// <summary>A stream file path that replaces <see cref="streamPath"/>, so a test can read a stream file baked outside the project.</summary>
         [NonSerialized]
         internal string streamPathOverride;
 
@@ -177,7 +177,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// The full path of the stream file that holds the frames, or null when there is none.
-        /// In the editor, it is the stream file the video file's latest import wrote among Unity's import results, or null when that import didn't bake.
+        /// In the editor, it is the stream file that the latest import of the video file wrote among Unity's import results, or null when that import didn't bake.
         /// An import that writes different frames writes them to a new file, so the path changes with them.
         /// In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream, which the build step copies there.
         /// </summary>
@@ -191,7 +191,7 @@ namespace Brian.FrameVideo
 #if UNITY_EDITOR
                 return FrameVideoArtifacts.StreamPathOf(streamId);
 #else
-                // Surfaces read the path every frame, so it is built once per stream ID.
+                // Build the path once per stream ID, because surfaces read it every frame.
                 bool isBuilt = buildStreamPathValue != null && buildStreamPathId == streamId;
                 if (isBuilt)
                     return buildStreamPathValue;
@@ -212,7 +212,7 @@ namespace Brian.FrameVideo
         [NonSerialized]
         string buildStreamPathValue;
 
-        /// <summary>The stream ID <see cref="buildStreamPathValue"/> was built from.</summary>
+        /// <summary>The stream ID that <see cref="buildStreamPathValue"/> was built from.</summary>
         [NonSerialized]
         string buildStreamPathId;
 #endif

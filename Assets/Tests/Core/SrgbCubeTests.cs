@@ -18,8 +18,8 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_FollowsThePowerCurveAbove()
         {
-            // 0.5^(1/2.4) = 0.749154, x 1.055 = 0.790357, - 0.055 = 0.735357, which is 187.5 of 255, so 188.
-            // 0.25^(1/2.4) = 0.561231, x 1.055 = 0.592099, - 0.055 = 0.537099, which is 136.96 of 255, so 137.
+            // 0.5 encodes to 0.735357, which is 187.5 of 255, so 188.
+            // 0.25 encodes to 0.537099, which is 136.96 of 255, so 137.
             Assert.AreEqual(0.735357, SrgbCube.Encode(0.5), 1e-5);
             Assert.AreEqual(0.537099, SrgbCube.Encode(0.25), 1e-5);
             Assert.AreEqual(1, SrgbCube.Encode(1), 1e-12);
@@ -43,14 +43,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Text_Entry8_IsOnTheStraightSegment()
         {
-            // Entry 8 is input 8 / 4095 = 0.0019536, below 0.0031308: 12.92 x 8 / 4095 = 0.0252405.
+            // Entry 8 is input 8 / 4095 = 0.0019536, below 0.0031308, so it encodes to 12.92 x 8 / 4095 = 0.0252405.
             Assert.AreEqual("0.0252405 0.0252405 0.0252405", SrgbCube.Text().Split('\n')[9]);
         }
 
         [Test]
         public void Text_WritesADotForDecimalsInAnyCulture()
         {
-            // Set here rather than with [SetCulture], which Unity's test runner doesn't apply to the thread the test runs on.
+            // Set here because Unity's test runner doesn't apply [SetCulture] to the test's thread.
             CultureInfo culture = CultureInfo.CurrentCulture;
             CultureInfo.CurrentCulture = new CultureInfo("de-DE");
 

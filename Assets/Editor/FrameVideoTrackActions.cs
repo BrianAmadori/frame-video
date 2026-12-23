@@ -8,9 +8,9 @@ using UnityEngine.Timeline;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Adds a clip to the selected Frame Video tracks from a video file, at the playhead.
-    /// The clip plays the file's own frame video. A file that doesn't import as a frame video yet is set to, which bakes it.
-    /// Timeline accepts a dropped frame video by itself, but not a dropped video file or folder, so the track's menu offers these.
+    /// Adds a clip from a video file to the selected Frame Video tracks, at the playhead.
+    /// The clip plays the file's own frame video. A file that doesn't import as a frame video yet is set to import as one, which bakes it.
+    /// The track's menu offers this because Timeline takes a dropped frame video by itself, but not a dropped video file or folder.
     /// </summary>
     [MenuEntry("Add Frame Video From Video File...")]
     class AddFrameVideoFromVideoFile : TrackAction
@@ -38,8 +38,8 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// Adds a clip to the selected Frame Video tracks from a folder of images, at the playhead.
-    /// It reuses the frame video encoded from that folder, or opens the encode wizard, which encodes the images into a video and bakes it.
+    /// Adds a clip from an image folder to the selected Frame Video tracks, at the playhead.
+    /// It reuses the frame video encoded from that folder, or opens the encode wizard, which encodes the images into a video file and bakes it.
     /// </summary>
     [MenuEntry("Add Frame Video From Image Folder...")]
     class AddFrameVideoFromImageFolder : TrackAction
@@ -72,8 +72,8 @@ namespace Brian.FrameVideo
     public static class FrameVideoTrackClips
     {
         /// <summary>
-        /// Adds a clip that shows <paramref name="video"/> to <paramref name="track"/>, starting at <paramref name="start"/> seconds,
-        /// named after the video and as long as it. A clip whose video isn't baked keeps Timeline's default length.
+        /// Adds a clip that shows <paramref name="video"/> to <paramref name="track"/>, starting at <paramref name="start"/> seconds.
+        /// The clip takes the video's name and length, but a clip whose video isn't baked keeps Timeline's default length.
         /// The creation is one undo step.
         /// </summary>
         public static TimelineClip AddClip(FrameVideoTrack track, FrameVideo video, double start)
@@ -103,19 +103,21 @@ namespace Brian.FrameVideo
             return ActionValidity.Valid;
         }
 
-        /// <summary>Returns the project path, such as Assets/Videos/Embers.mp4, of a full file system path, or an empty string outside the project.</summary>
+        /// <summary>
+        /// Returns the project path of a full file system path, such as Assets/Videos/Embers.mp4, or an empty string outside the project.
+        /// </summary>
         internal static string ProjectPathOf(string fullPath)
         {
             return FileUtil.GetProjectRelativePath(fullPath.Replace('\\', '/'));
         }
 
         /// <summary>
-        /// Adds a clip of the frame video that comes from <paramref name="sourcePath"/> to each Frame Video track at the playhead,
-        /// through <see cref="FrameVideoSources.FindOrCreate"/>.
+        /// Adds a clip of the frame video that comes from <paramref name="sourcePath"/> to each Frame Video track, at the playhead.
+        /// Finds or makes the frame video through <see cref="FrameVideoSources.FindOrCreate"/>.
         /// </summary>
         internal static bool AddFromSource(IEnumerable<TrackAsset> tracks, string sourcePath)
         {
-            // The start is read now: an image folder's encode wizard finishes later, after the playhead may have moved.
+            // Read the start now, because an image folder's encode wizard finishes later and the playhead may move.
             List<TrackAsset> trackList = tracks.ToList();
             double start = PlayheadTime(trackList);
 
@@ -133,7 +135,7 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        /// <summary>The time of the Timeline window's playhead, or the end of the tracks' clips when no director plays the timeline.</summary>
+        /// <summary>Returns the time of the Timeline window's playhead, or the end of the tracks' last clip when the window has no director.</summary>
         static double PlayheadTime(IEnumerable<TrackAsset> tracks)
         {
             if (TimelineEditor.inspectedDirector != null)

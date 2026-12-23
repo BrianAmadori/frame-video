@@ -7,12 +7,12 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Plays the images an encoded frame video came from beside the baked frame video, which is what the game shows,
+    /// Plays the images of an image folder beside the frame video that was encoded from them, as the game shows it,
     /// so the author can check the encode before moving the images to the trash.
     /// One scrub bar, Play button and frame steps drive both sides. The A/B toggle shows one side at a time, larger, to flick between them.
-    /// PNG and JPG images decode in Unity, and TGA, TIFF and EXR in ffmpeg. EXR images show at the draft exposure, through the same color step
-    /// the encode takes, so the author sees what clips and can encode again at another exposure.
-    /// Open it from the frame video's inspector with Review Against Source Images, or after an image folder's encode.
+    /// Unity decodes PNG and JPG images, and ffmpeg decodes TGA, TIFF and EXR. EXR images go through the encode's color step at the draft exposure,
+    /// so the author sees what clips and can encode again at another exposure.
+    /// Opens from the frame video's inspector with Review Against Source Images, or after an image folder's encode.
     /// </summary>
     public class FrameVideoEncodeReviewWindow : EditorWindow
     {
@@ -20,22 +20,22 @@ namespace Brian.FrameVideo
         const float LabelHeight = 18;
         const float FooterHeight = 56;
 
-        /// <summary>The footer's height with the exposure row an EXR video adds.</summary>
+        /// <summary>The footer's height with the exposure row of EXR images.</summary>
         const float LinearFooterHeight = 78;
 
-        /// <summary>The folder the window decodes TGA, TIFF and EXR images in, which holds the sRGB table for EXR.</summary>
+        /// <summary>The folder where ffmpeg decodes TGA, TIFF and EXR images. It also holds the sRGB table for EXR.</summary>
         const string DecodeFolder = "Library/FrameVideoEncode/Review";
 
         [SerializeField] FrameVideo videoValue;
 
-        /// <summary>The GUID of the video file under review, which loads its frame video again after an import replaced it.</summary>
+        /// <summary>The GUID of the video file under review, which finds its frame video again after an import replaces it.</summary>
         [SerializeField] string videoGuid;
 
         [SerializeField] int frame;
         [SerializeField] bool showsOneSide;
         [SerializeField] bool showsImages = true;
 
-        /// <summary>The exposure EXR images show at, which an encode at this exposure would give. It starts at the video's own.</summary>
+        /// <summary>The exposure that EXR images show at, to preview an encode at it. It starts at the video's own exposure.</summary>
         [SerializeField] float exposureDraftValue;
 
         List<string> images = new List<string>();
@@ -57,7 +57,7 @@ namespace Brian.FrameVideo
         /// <summary>The frame video under review.</summary>
         public FrameVideo reviewedVideo => video;
 
-        /// <summary>The exposure EXR images show at, in stops. Setting it shows the images again at the new exposure. Other images ignore it.</summary>
+        /// <summary>The exposure that EXR images show at, in stops. Setting it shows the images again at the new exposure. Other images ignore it.</summary>
         public float exposureDraft
         {
             get => exposureDraftValue;
@@ -68,7 +68,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The frame video under review, loaded again from its video file when an import of that file replaced it.</summary>
+        /// <summary>The frame video under review, loaded again from its video file after an import of that file replaced it.</summary>
         FrameVideo video
         {
             get
@@ -86,7 +86,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The asset path of the image folder the frame video was encoded from, or null when that folder is gone.</summary>
+        /// <summary>The asset path of the image folder that the frame video was encoded from, or null when that folder is gone.</summary>
         public string folderPath
         {
             get
@@ -102,7 +102,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The number of frames both sides have: the baked frames, or the images when there are fewer.</summary>
+        /// <summary>How many frames both sides have, which is the baked frames or the images, whichever are fewer.</summary>
         public int frameCount
         {
             get
@@ -133,7 +133,7 @@ namespace Brian.FrameVideo
             return window;
         }
 
-        /// <summary>The full path of the image at <paramref name="index"/>, in the order the encode used, or null past the last one.</summary>
+        /// <summary>Returns the full path of the image at <paramref name="index"/>, in the encode's order, or null when the index is out of range.</summary>
         public string ImagePathAt(int index)
         {
             bool isInRange = index >= 0 && index < images.Count;
@@ -144,7 +144,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the image of frame <paramref name="index"/>, decoded, or null when it can't be read. The window owns the texture.
+        /// Returns the decoded image of frame <paramref name="index"/>, or null when it can't be read. The window owns the texture.
         /// An EXR image shows at <see cref="exposureDraft"/>.
         /// </summary>
         public Texture2D ImageAt(int index)
@@ -177,8 +177,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Decodes the TGA, TIFF or EXR image at <paramref name="path"/> into the image texture with one ffmpeg run, an EXR through the encode's color step
-        /// at <see cref="exposureDraft"/>. Returns false, and logs why, when it can't.
+        /// Decodes the TGA, TIFF or EXR image at <paramref name="path"/> into the image texture with one ffmpeg run. Returns false when it can't.
+        /// An EXR goes through the encode's color step at <see cref="exposureDraft"/>. A failed probe, file write or decode logs why.
         /// </summary>
         bool DecodeWithFfmpeg(string path)
         {
@@ -203,7 +203,7 @@ namespace Brian.FrameVideo
                     if (!File.Exists(table))
                         File.WriteAllText(table, SrgbCube.Text());
 
-                    // EXR stores color premultiplied by alpha, so an image with an alpha channel divides by it, as its encode does.
+                    // Divide the color by alpha in an image with alpha, as the encode does, because EXR stores color premultiplied.
                     color = new LinearToSrgb { exposure = exposureDraftValue, unpremultiplies = probe.hasAlpha };
                 }
 
@@ -235,12 +235,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns frame <paramref name="index"/> of the frame video, read from its stream as a surface reads it, or null when it can't be read.
+        /// Returns frame <paramref name="index"/> of the frame video, read from its stream file as a surface reads it, or null when it can't be read.
         /// The texture holds the whole padded frame. The window owns it.
         /// </summary>
         public Texture2D VideoFrameAt(int index)
         {
-            // A new encode writes the new frames to a new stream file, so the path tells when the cached frame is out of date.
+            // Compare the stream path too, because a new encode writes its frames to a new stream file.
             string streamPath = video.streamPath;
             bool isCurrent = videoTextureFrame == index && videoTextureStreamPath == streamPath && videoTexture != null;
             if (isCurrent)
@@ -396,7 +396,7 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            // The padded frame shows only its content, as a surface crops it.
+            // Show only the content of the padded frame, as a surface crops it.
             Rect content = new Rect(0, 0, (float)video.contentWidth / video.width, (float)video.contentHeight / video.height);
             GUI.DrawTextureWithTexCoords(FitRect(picture, video.contentWidth, video.contentHeight), videoFrame, content);
         }
@@ -458,8 +458,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Moves the reviewed images to the trash, after the user confirms: the whole folder when it holds nothing else,
-        /// otherwise only the images, so the folder's other assets stay.
+        /// Moves the reviewed images to the trash once the user confirms, then closes the window.
+        /// Moves the whole folder when it holds nothing else, or else only the images, so the folder's other assets stay.
         /// </summary>
         void MoveImagesToTrash()
         {
@@ -499,8 +499,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Counts the assets in the folder at <paramref name="folder"/> that aren't its images: files and folders Unity imports,
-        /// so hidden files, names that start with a dot or end with ~, and .meta files don't count.
+        /// Counts the files and folders in <paramref name="folder"/> that Unity imports and that aren't images.
+        /// Hidden files, names that start with a dot or end with ~, and .meta files don't count.
         /// </summary>
         static int CountOtherEntries(string folder)
         {
@@ -522,13 +522,13 @@ namespace Brian.FrameVideo
             return count;
         }
 
-        /// <summary>Encodes the images again one CRF step better, at the video's exposure, re-bakes, and shows the new frames.</summary>
+        /// <summary>Encodes the images again one CRF step better at the video's exposure, bakes again, and shows the new frames.</summary>
         void EncodeAgain()
         {
             EncodeAgainAt(video.encodeQuality - 1, video.encodeExposure);
         }
 
-        /// <summary>Encodes the images again at <see cref="exposureDraft"/> and the video's quality, re-bakes, and shows the new frames.</summary>
+        /// <summary>Encodes the images again at <see cref="exposureDraft"/> and the video's quality, bakes again, and shows the new frames.</summary>
         public void EncodeAgainAtDraftExposure()
         {
             EncodeAgainAt(video.encodeQuality, exposureDraftValue);
@@ -542,7 +542,7 @@ namespace Brian.FrameVideo
             if (encoded != null)
                 video = encoded;
 
-            // A failed or canceled encode keeps the earlier exposure, which the draft follows.
+            // Set the draft to the video's exposure, which is still the earlier one when the encode failed or was canceled.
             exposureDraftValue = video.encodeExposure;
             Refresh();
         }

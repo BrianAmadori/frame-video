@@ -1,7 +1,7 @@
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The color step an encode of linear float images takes before the frames become 8-bit video: an exposure, then the sRGB curve.
+    /// The color step that turns linear float images into display color before they become 8-bit frames: an exposure, then the sRGB curve.
     /// <see cref="FfmpegArguments.LinearToSrgbFilters"/> turns it into ffmpeg filters.
     /// </summary>
     public sealed class LinearToSrgb
@@ -9,7 +9,7 @@ namespace Brian.FrameVideo
         /// <summary>Stops of light added before the curve: +1 doubles the light, -1 halves it. Light still above 1 after it clips to white.</summary>
         public float exposure;
 
-        /// <summary>True when the images have alpha. EXR stores color premultiplied by alpha, so the color is divided by alpha first.</summary>
+        /// <summary>True when the images have alpha. The color is then divided by alpha first, because EXR stores it premultiplied.</summary>
         public bool unpremultiplies;
     }
 }

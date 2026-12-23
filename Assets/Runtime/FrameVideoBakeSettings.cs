@@ -3,9 +3,9 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Every bake setting of a frame video, in one place: what <see cref="FrameVideo"/> keeps from its importer's settings.
-    /// It isn't serialized. The importer's fields and the frame video's fields keep their own names in the .meta file and the asset,
-    /// and this carries them from one to the other, so a new setting is one field here, one on each side, and a test that fails until all three agree.
+    /// Holds every bake setting of a frame video, to carry them from its importer's settings to the <see cref="FrameVideo"/>.
+    /// It isn't serialized. The importer and the frame video keep fields with the same names, which the .meta file and the asset store.
+    /// A new setting needs one field here and one on each side, and the tests fail until all three agree.
     /// </summary>
     internal struct FrameVideoBakeSettings
     {

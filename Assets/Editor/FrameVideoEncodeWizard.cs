@@ -6,8 +6,8 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Asks for the frame rate and quality to encode an image folder at, and the exposure for EXR images, then encodes it into a video beside the folder,
-    /// bakes a frame video from it, and opens <see cref="FrameVideoEncodeReviewWindow"/> to compare the result with the images.
+    /// Asks for the frame rate, the quality and (for EXR images) the exposure of an image folder's encode. Then encodes the folder into a video beside it,
+    /// bakes it, and opens <see cref="FrameVideoEncodeReviewWindow"/> to compare the frame video with the images when it is baked.
     /// </summary>
     class FrameVideoEncodeWizard : ScriptableWizard
     {
@@ -24,18 +24,16 @@ namespace Brian.FrameVideo
         [Range(-FrameVideoImageEncoder.MaxExposure, FrameVideoImageEncoder.MaxExposure)]
         public float exposure;
 
-        /// <summary>True when the folder holds EXR images, the only ones the exposure applies to.</summary>
+        /// <summary>True when the folder holds EXR images, which are the only ones that the exposure applies to.</summary>
         bool isLinear;
 
         SerializedObject fields;
         string folderPath;
         Action<FrameVideo> onReady;
 
-        /// <summary>
-        /// Opens the wizard for the image folder at <paramref name="folderPath"/>.
-        /// </summary>
+        /// <summary>Opens the wizard for the image folder at <paramref name="folderPath"/>.</summary>
         /// <param name="folderPath">The image folder's asset path.</param>
-        /// <param name="onReady">Called with the frame video once the encode is done and the bake has run. Not called when the user cancels.</param>
+        /// <param name="onReady">Called with the frame video, baked or not, once the encode is done. Not called when the encode fails or the user cancels.</param>
         public static void Open(string folderPath, Action<FrameVideo> onReady)
         {
             FrameVideoEncodeWizard wizard = DisplayWizard<FrameVideoEncodeWizard>("Encode Images to Video", "Encode and Bake", "Cancel");
@@ -73,7 +71,7 @@ namespace Brian.FrameVideo
 
         void OnWizardCreate()
         {
-            // The encode and the bake show progress bars, which can't run inside the wizard's GUI pass.
+            // Encode and bake on the next editor update, because their progress bars can't run inside the wizard's GUI pass.
             string encodedFolder = folderPath;
             float encodedRate = frameRate;
             int encodedQuality = quality;

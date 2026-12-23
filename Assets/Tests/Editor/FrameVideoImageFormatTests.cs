@@ -11,9 +11,9 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Image folders of EXR, TGA and TIFF. The tests write their images at run time: EXR from raw planar floats through ffmpeg, which fixes
-    /// whether the file has an alpha channel and its float size, TGA with Unity's encoder, and TIFF through ffmpeg from a PNG.
-    /// Expected EXR colors come from the sRGB curve: linear 0.5 is 0.735357 of 255, so 188, and linear 0.25 is 0.537099, so 137.
+    /// Image folders of EXR, TGA and TIFF. The tests write their images at run time: EXR through ffmpeg from raw planar floats,
+    /// TGA with Unity's encoder, and TIFF through ffmpeg from a PNG.
+    /// Expected EXR colors follow the sRGB curve: linear 0.5 is 0.735357, so 188 of 255, and linear 0.25 is 0.537099, so 137.
     /// </summary>
     public class FrameVideoImageFormatTests
     {
@@ -305,8 +305,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_ExrFolder_ShowsTheImagesAtTheDraftExposure_AndEncodesAgainAtIt()
         {
-            // Linear 0.5 shows as 188 at exposure 0. At -1 it is 0.25, which shows as 137, on the images side at once,
-            // and in the frame video once it is encoded again at -1.
+            // At exposure -1, linear 0.5 shows as 137 in the images at once, and in the frame video after the new encode.
             string imageFolder = AssetFolder + "/Fire";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteExrs(FrameVideoSources.PhysicalPath(imageFolder), "fire_", 3, 64, 48, (x, y) => Rgba(0.5f, 1), false, false);
@@ -457,7 +456,7 @@ namespace Brian.FrameVideo.Tests
 
         /// <summary>
         /// Writes <paramref name="count"/> EXR images through ffmpeg from raw planar floats: gbrpf32le without an alpha channel, gbrapf32le with one,
-        /// stored as half floats when <paramref name="isHalf"/>. Never converts the floats with a format filter, which would clip them to 1.
+        /// stored as half floats when <paramref name="isHalf"/>. It doesn't convert the floats with a format filter, because that would clip them to 1.
         /// </summary>
         List<string> WriteExrs(string directory, string prefix, int count, int width, int height, Func<int, int, float[]> rgbaAt, bool hasAlphaChannel, bool isHalf)
         {

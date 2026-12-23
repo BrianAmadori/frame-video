@@ -11,8 +11,8 @@ using System.Threading.Tasks;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Runs ffmpeg or ffprobe as a child process. The caller reads its standard output, and another thread drains its standard error,
-    /// so the process never blocks on a full error pipe. Disposing kills a process that is still running.
+    /// Runs ffmpeg or ffprobe as a child process, and kills it on dispose when it's still running.
+    /// The caller reads its standard output. Another thread reads its standard error, because a full error pipe would stop the process.
     /// </summary>
     sealed class FfmpegProcess : IDisposable
     {
@@ -22,10 +22,10 @@ namespace Brian.FrameVideo
         /// <summary>How long the process may go without writing output, or without exiting once its output ended, before it counts as stuck.</summary>
         static readonly TimeSpan QuietTimeout = TimeSpan.FromSeconds(30);
 
-        /// <summary>The frames <see cref="ReadFrame"/> reads ahead of its caller.</summary>
+        /// <summary>How many frames <see cref="ReadFrame"/> reads ahead of its caller.</summary>
         const int FramesReadAhead = 3;
 
-        /// <summary>The buffer of the named pipe frames go through on Windows. Larger buffers read no faster.</summary>
+        /// <summary>The buffer size, in bytes, of the named pipe that the frames go through on Windows. A larger buffer reads no faster.</summary>
         const int FramePipeBufferSize = 4 << 20;
 
         readonly Process process;
@@ -40,7 +40,7 @@ namespace Brian.FrameVideo
         int frameBytes;
         bool hasOutputEnded;
 
-        /// <summary>One frame of standard output, or why reading it failed.</summary>
+        /// <summary>One frame of the frame output, or the exception that reading it threw.</summary>
         sealed class OutputFrame
         {
             public byte[] pixels;
@@ -49,8 +49,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Starts <paramref name="executablePath"/> with <paramref name="arguments"/>, in <paramref name="workingDirectory"/> when given,
-        /// so a file the arguments name without a folder, such as lut1d's table, is found there. Throws <see cref="IOException"/> when it can't start.
+        /// Starts <paramref name="executablePath"/> with <paramref name="arguments"/>. Throws <see cref="IOException"/> when it can't start.
+        /// It runs in <paramref name="workingDirectory"/> when given, so ffmpeg finds a file that the arguments name without a folder (such as the sRGB table).
         /// </summary>
         public FfmpegProcess(string executablePath, string arguments, string workingDirectory = null)
         {
@@ -84,11 +84,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Starts <paramref name="executablePath"/> decoding frames, with the arguments <paramref name="decodeArguments"/> gives for an output path,
-        /// as <see cref="FfmpegArguments.Decode"/> does: null for standard output. Read the frames with <see cref="ReadFrame"/>.
-        /// On Windows the frames go through a named pipe with a large buffer, which delivered a video's frames in about two thirds
-        /// of the time standard output took. Elsewhere they go through standard output.
-        /// It runs in <paramref name="workingDirectory"/> when given. Throws <see cref="IOException"/> when the process can't start.
+        /// Starts <paramref name="executablePath"/> decoding frames, which <see cref="ReadFrame"/> then reads. Throws <see cref="IOException"/> when it can't start.
+        /// <paramref name="decodeArguments"/> returns the arguments for an output path, or for standard output when the path is null,
+        /// like <see cref="FfmpegArguments.Decode"/>. The process runs in <paramref name="workingDirectory"/> when given.
+        /// On Windows the frames go through a named pipe with a large buffer, because it delivered a video's frames
+        /// in about two thirds of the time of standard output. Elsewhere they go through standard output.
         /// </summary>
         public static FfmpegProcess StartDecoding(string executablePath, Func<string, string> decodeArguments, string workingDirectory = null)
         {
@@ -99,14 +99,13 @@ namespace Brian.FrameVideo
             string pipeName = "FrameVideo-" + Guid.NewGuid().ToString("N");
             NamedPipeServerStream pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, FramePipeBufferSize, FramePipeBufferSize);
 
-            // The wait starts before the process does, so a process that opens the pipe, writes and closes it at once still counts.
-            // It takes no cancellation token: a token disposed while the wait is pending makes its completion throw on an I/O thread,
-            // which ends the editor. Disposing the pipe ends the wait instead.
+            // Pass no token, because a token disposed during the wait throws on an I/O thread and ends the editor.
             Task connecting = pipe.WaitForConnectionAsync();
             connecting.ContinueWith(ended => ended.Exception, TaskContinuationOptions.OnlyOnFaulted);
 
             try
             {
+                // Start the process once the wait runs, as the process may open, write and close the pipe at once.
                 FfmpegProcess decoding = new FfmpegProcess(executablePath, decodeArguments(@"\\.\pipe\" + pipeName), workingDirectory);
                 decoding.framePipe = pipe;
                 decoding.framePipeConnecting = connecting;
@@ -122,7 +121,7 @@ namespace Brian.FrameVideo
         /// <summary>The process's standard output, as raw bytes.</summary>
         public Stream output => process.StandardOutput.BaseStream;
 
-        /// <summary>The last lines the process wrote to standard error, or an empty string.</summary>
+        /// <summary>The last lines that the process wrote to standard error, or an empty string.</summary>
         public string errors
         {
             get
@@ -135,10 +134,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Fills <paramref name="buffer"/> with the next frame of standard output. Returns the number of bytes read,
-        /// which is less than the buffer's length only when the output ended, or -1 when <paramref name="isCanceled"/> returned true.
+        /// Fills <paramref name="buffer"/> with the next frame that the process wrote. Returns how many bytes it read,
+        /// or -1 when <paramref name="isCanceled"/> returned true. It reads fewer bytes than the buffer holds only when the output ended.
         /// The first call starts a thread that reads frames of the buffer's length ahead, so every call must pass a buffer of that length.
-        /// While it waits for a frame, it calls <paramref name="isCanceled"/> about every 100 ms.
+        /// Calls <paramref name="isCanceled"/> about every 100 ms while it waits for a frame.
         /// Throws <see cref="IOException"/> when no frame arrives for <see cref="QuietTimeout"/>, or when reading the output failed.
         /// </summary>
         public int ReadFrame(byte[] buffer, Func<bool> isCanceled)
@@ -195,8 +194,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads the frame output into free frame buffers until it ends. It runs on a thread of its own, so the process keeps
-        /// writing while the caller works on earlier frames: a frame is far larger than the pipe, which would otherwise fill and stop the process.
+        /// Reads the frame output into free frame buffers until it ends. Runs on its own thread, because a frame is far larger than the pipe.
+        /// The pipe would fill and stop the process while the caller works on earlier frames.
         /// </summary>
         void ReadFrames()
         {
@@ -206,8 +205,7 @@ namespace Brian.FrameVideo
             {
                 if (framePipe != null)
                 {
-                    // A process that exits without opening the pipe, as when it can't read the source, ends the frames at once.
-                    // The caller then learns why from its exit code.
+                    // End the frames at once when the process exits without opening the pipe, and let the exit code tell the caller why.
                     if (!WaitForFramePipe())
                     {
                         readyFrames.Add(new OutputFrame { pixels = freeFrames.Take(stopReadingFrames.Token), length = 0 });
@@ -241,9 +239,10 @@ namespace Brian.FrameVideo
             {
                 // Dispose stopped the reading.
             }
+            // The pipe throws UnauthorizedAccessException for an access denied error on Windows.
             catch (Exception exception) when (exception is IOException || exception is ObjectDisposedException || exception is UnauthorizedAccessException)
             {
-                // The pipe throws UnauthorizedAccessException for a Windows access-denied error. Any exception left uncaught on this thread ends the editor.
+                // Hand the error to the caller, because an exception left uncaught on this thread ends the editor.
                 readyFrames.Add(new OutputFrame { exception = exception });
             }
         }
@@ -263,7 +262,7 @@ namespace Brian.FrameVideo
                 if (!process.HasExited)
                     continue;
 
-                // A process that opened the pipe just before exiting may not have completed the wait yet, so it gets a moment.
+                // Wait a moment more, because a process that opened the pipe just before it exited may not have completed the wait yet.
                 if (Task.WaitAny(connecting, CancelCheckInterval) < 0)
                     return false;
             }
@@ -273,10 +272,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads the progress lines an ffmpeg run started with -progress pipe:1 writes, until the run ends,
-        /// then throws <see cref="InvalidDataException"/> when it failed. Returns false when <paramref name="isCanceled"/> returned true.
-        /// It calls <paramref name="isCanceled"/> with the number of frames ffmpeg reported done, after each line and about every 100 ms.
-        /// Throws <see cref="IOException"/> when no line arrives for <see cref="QuietTimeout"/>.
+        /// Reads the progress lines that ffmpeg writes with -progress pipe:1, until the run ends.
+        /// Returns false when <paramref name="isCanceled"/> returned true.
+        /// Calls <paramref name="isCanceled"/> with the frames that ffmpeg reported done, after each frame line and about every 100 ms while it waits.
+        /// Throws <see cref="InvalidDataException"/> when the run failed, and <see cref="IOException"/> when no line arrives for <see cref="QuietTimeout"/>.
         /// </summary>
         public bool ReadProgressToEnd(Func<int, bool> isCanceled)
         {
@@ -313,22 +312,23 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Waits for the process to exit, once its output is read to the end, and returns its exit code.
-        /// Every line of standard error is in <see cref="errors"/> afterwards.
-        /// Throws <see cref="IOException"/> when it doesn't exit within <see cref="QuietTimeout"/>.
+        /// Waits for the process to exit and returns its exit code. Call it once the output is read to the end.
+        /// Afterwards <see cref="errors"/> holds the last lines of standard error.
+        /// Throws <see cref="IOException"/> when the process doesn't exit within <see cref="QuietTimeout"/>.
         /// </summary>
         public int WaitForExit()
         {
             if (!process.WaitForExit((int)QuietTimeout.TotalMilliseconds))
                 throw new IOException($"{executableName} didn't exit within {QuietTimeout.TotalSeconds:0} seconds, so it was stopped. {errors}");
 
-            // The wait without a timeout also waits for the last lines of standard error.
+            // Wait again without a timeout, because only that wait also waits for the last lines of standard error.
             process.WaitForExit();
             return process.ExitCode;
         }
 
         /// <summary>
-        /// Throws <see cref="InvalidDataException"/> with the process's errors when it exited with a failure code.
+        /// Waits for the process to exit, and throws <see cref="InvalidDataException"/> with its errors when its exit code isn't 0.
+        /// Throws <see cref="IOException"/> like <see cref="WaitForExit"/>.
         /// </summary>
         public void CheckExitCode()
         {
@@ -356,7 +356,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Kills the process when it's still running, as after a canceled or failed bake, and frees it.</summary>
+        /// <summary>Kills the process when it's still running (as after a cancel or a failure), stops the frame thread, and frees them.</summary>
         public void Dispose()
         {
             try

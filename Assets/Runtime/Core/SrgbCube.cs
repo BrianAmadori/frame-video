@@ -5,15 +5,15 @@ using System.Text;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The 1D table, in the .cube format ffmpeg's lut1d filter reads, that turns linear light from 0 to 1 into sRGB.
-    /// An encode writes it beside its ffmpeg run, so the sRGB step needs no filter ffmpeg builds may lack.
+    /// The 1D table, in the .cube format that ffmpeg's lut1d filter reads, that turns linear light from 0 to 1 into sRGB.
+    /// We write it to the folder that ffmpeg runs in, so the sRGB step doesn't need a filter that some ffmpeg builds lack.
     /// </summary>
     public static class SrgbCube
     {
-        /// <summary>The number of entries. With linear interpolation between them, a ramp lands within one 8-bit step of the exact curve.</summary>
+        /// <summary>How many entries the table has. With linear interpolation between them, a ramp lands within one 8-bit step of the exact curve.</summary>
         public const int Size = 4096;
 
-        /// <summary>The table's file name, which lut1d finds in the folder ffmpeg runs in.</summary>
+        /// <summary>The table's file name. lut1d finds it in the folder that ffmpeg runs in.</summary>
         public const string FileName = "srgb.cube";
 
         /// <summary>Returns the sRGB encoding of <paramref name="linear"/> light from 0 to 1, as IEC 61966-2-1 defines it.</summary>

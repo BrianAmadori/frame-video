@@ -16,7 +16,7 @@ namespace Brian.FrameVideo.Tests
         string ffmpegPath;
         string ffprobePath;
 
-        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        /// <summary>Whether a cancel had paused baking in this editor session before the test. The teardown puts it back.</summary>
         bool wasBakingPaused;
 
         [SetUp]
@@ -108,8 +108,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeThenBake_OddSize_PadsToEvenWithTheEdgeColorAndBakesTheEvenSize()
         {
-            // 15x9 gray images grow to 16x10 for 4:2:0. The added column and row repeat the gray edge, so no black line shows,
-            // and the baked frame video's picture is 16x10.
+            // 15x9 gray images pad to 16x10 by repeating the gray edge, and bake at 16x10.
             List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
             string videoFile = Path.Combine(folder, "Odd.mp4");
             Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
@@ -140,7 +139,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_AfterEncodingAFolder_PairsEachImageWithItsBakedFrame()
         {
-            // The folder holds f1, f2, f10, f3 in gray 0, 64, 255, 128. Frame 2 is f3 on both sides: gray 128, within H.264 and BC1 rounding.
+            // f1, f2, f10, f3 hold gray 0, 64, 255, 128. Frame 2 is f3 on both sides, within H.264 and BC1 rounding.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
@@ -166,8 +165,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
         {
-            // 16x8 images encode to a video under 48x48 pixels, which Unity's Windows video importer refuses.
-            // The encoded file imports as a frame video from its first import, so Unity's video importer never sees it, and ffmpeg bakes all 3 frames at 16x8.
+            // Unity's Windows video importer refuses 16x8, but the encoded file imports as a frame video from its first import.
             string imageFolder = AssetFolder + "/Tiny";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
@@ -214,8 +212,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_ImagesThatGainedAlpha_RenameTheVideoToWebmAndKeepItsGuid()
         {
-            // Opaque images encode to Images.mp4. Once they hold alpha, the next encode renames the file to Images.webm,
-            // so its GUID, and every reference to its frame video, stays. The bake then keeps alpha, in BC7.
+            // Images that gain alpha rename Images.mp4 to Images.webm, which keeps its GUID and every reference, then bake in BC7.
             string imageFolder = AssetFolder + "/Images";
             string physicalFolder = FrameVideoSources.PhysicalPath(imageFolder);
             Directory.CreateDirectory(physicalFolder);
@@ -242,7 +239,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_AgainButTheBakeIsCanceled_KeepsTheEarlierEncodeAndItsSettings()
         {
-            // The first encode at CRF 12 bakes. Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
+            // Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
@@ -306,8 +303,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindRepeatedImages_SameLengthOtherBytes_IsNoRepeat_AndARepeatAfterALengthChangeIsFound()
         {
-            // Image 1 has image 0's length but other bytes, so it is no repeat. Image 2 repeats image 1.
-            // Image 3's length differs, so neither it nor image 2 is compared; image 4 repeats image 3, which is read only then.
+            // abc, abd, abd, abcd, abcd, z: images 2 and 4 repeat. Image 1 matches only image 0's length.
             string[] contents = { "abc", "abd", "abd", "abcd", "abcd", "z" };
             List<string> images = new List<string>();
 
@@ -324,8 +320,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_RepeatedImages_BakesEveryFrameAndStoresTheRepeatOnce([Values(false, true)] bool hasAlpha)
         {
-            // Image 1 repeats image 0, so the encode leaves it out. The video then averages 3 frames over 4/30 s, 22.5 fps,
-            // so a bake at 30 fps shows the bake took the images' rate. The decode shows frame 0 again in frame 1's place, an exact copy.
+            // Image 1 repeats image 0, so the encode leaves it out and the bake stores it once.
             byte alpha = hasAlpha ? (byte)128 : (byte)255;
             Color32[] colors =
             {
@@ -346,6 +341,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(video.isBaked);
             Assert.AreEqual(hasAlpha ? TextureFormat.BC7 : TextureFormat.DXT1, video.textureFormat);
             Assert.AreEqual(4, video.frameCount);
+            // The video averages 22.5 fps, so 30 shows that the bake took the images' rate.
             Assert.AreEqual(30f, video.framesPerSecond);
 
             using (FileStream stream = new FileStream(video.streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))

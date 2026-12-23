@@ -71,7 +71,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Parse_Vp9WithAlphaMode_HasAlphaAndNeedsTheLibvpxDecoder()
         {
-            // libvpx stores VP9 alpha beside the color: ffprobe reports yuv420p and the alpha_mode tag.
+            // ffprobe reports yuv420p and the alpha_mode tag, because libvpx stores VP9 alpha beside the color.
             FfmpegProbe probe = FfmpegProbe.Parse(StreamJson("\"codec_name\": \"vp9\", \"width\": 64, \"height\": 64, \"pix_fmt\": \"yuv420p\", \"avg_frame_rate\": \"30/1\", \"tags\": { \"ALPHA_MODE\": \"1\" }"));
 
             Assert.IsTrue(probe.hasAlpha);
