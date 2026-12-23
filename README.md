@@ -132,20 +132,21 @@ Each step (an update, a playback call or a seek) updates the surface's state and
 1. `OnLooped`
 2. `OnStateChanged`, then the new state's event
 3. `OnSeeked`
-4. `OnFrameChanged`, then `OnFrameReadLate`
+4. `OnError`
+5. `OnFrameChanged`, then `OnFrameReadLate`
 
 A handler can call `Play()` or `Stop()`. These rules keep the events in order:
 
 - The handler's own events follow the ones already under way.
 - Frame events wait until every state change is reported.
 - Every state change is raised, in the order it happened. So each `previous` is the last `current` reported.
-- Two kinds of event are dropped when a handler moves on: an `OnLooped` after playback changed, and an `OnFrameChanged` for a frame that another frame has replaced.
+- Two kinds of event are dropped when a handler moves on: an `OnLooped` after playback changed, and an `OnFrameChanged` for a frame that no longer shows.
 
 Each handler runs on its own. When one throws, the exception is logged and the handlers after it still run.
 
 Disabling the object, unloading its scene and leaving play mode all stop playback, so they raise `OnStateChanged` and `OnStopped`. The object that holds the handler may already be destroyed by then. Check for that in the handler (`if (this == null) return;`), or unsubscribe in its own `OnDisable`.
 
-A Timeline track, an Animator that keys *Time*, and `Show()` drive the surface from outside. They don't change `state`, but `OnFrameChanged`, `OnFrameReadLate` and `OnError` still fire for them. While a track drives the surface, `Play()` and the other calls change only the state, and the track keeps control of the frame.
+A Timeline track, an Animator that keys *Time*, and `Show()` drive the surface from outside. They don't change `state`, but `OnFrameChanged`, `OnFrameReadLate` and `OnError` still fire for them. While a track drives the surface, `Play()` and the other calls change the state and the clock, but the track keeps control of the frame.
 
 Once code calls the playback API, the playback clock picks the surface's own frame until the object is disabled. So an Animator's keyed *Time* no longer shows. (*Play On Enable* counts as such a call.)
 
