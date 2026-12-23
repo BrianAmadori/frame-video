@@ -5,15 +5,16 @@ using System.Threading;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// One stream file that several readers share. A thread-pool thread loads it whole once enough readers acquire it.
-    /// <see cref="FrameVideoStreamCache.Open"/> acquires one per stream it opens, and the stream's Dispose gives it back.
-    /// The loaded bytes live in unmanaged memory, so loading and dropping files never grows the managed heap.
-    /// The cache frees them when the last reader releases the handle. If nothing frees them, the memory's finalizer does.
-    /// </summary>
+    /// <summary>One stream file in memory, which several readers share.</summary>
+    /// <remarks>
+    /// A thread-pool thread loads the whole file once enough readers acquire it.
+    /// A stream from <see cref="FrameVideoStreamCache.Open"/> that shares the file holds one count, and gives it back on Dispose.
+    /// The cache frees the bytes when the last reader releases the handle. If that never happens, the finalizer of the memory frees them.
+    /// The bytes are in unmanaged memory, so loading files never grows the managed heap.
+    /// </remarks>
     internal sealed class FrameVideoSharedStream
     {
-        /// <summary>The managed buffer a load copies the file through, kept under the large object heap's 85,000 bytes.</summary>
+        /// <summary>The size of the copy buffer in bytes, below the 85,000 of the large object heap.</summary>
         const int LoadChunkSize = 80 * 1024;
 
         readonly ManualResetEventSlim loadEnded = new ManualResetEventSlim(false);
@@ -29,13 +30,13 @@ namespace Brian.FrameVideo
             this.name = name;
         }
 
-        /// <summary>The stream file's full path.</summary>
+        /// <summary>The path that the stream file was opened with.</summary>
         public string path { get; }
 
-        /// <summary>The name of the video whose reader first opened the file, which the cache's warnings show.</summary>
+        /// <summary>The name for the cache's warnings: the first video that shared the file, or the file name.</summary>
         public string name { get; }
 
-        /// <summary>The file's size in bytes when the handle was made.</summary>
+        /// <summary>The file's size in bytes when the handle was created.</summary>
         public long length { get; }
 
         internal DateTime writeTime { get; }
@@ -46,17 +47,19 @@ namespace Brian.FrameVideo
         internal bool isLoadStarted;
         internal bool isCounted;
 
-        /// <summary>Which load this was since the domain loaded, counting from 1, so a warning lists the loads in order. 0 before the load starts.</summary>
+        /// <summary>The number of this load since the domain loaded, or 0 before it starts.</summary>
+        /// <remarks>Counts from 1, and the warnings list the loads in this order. Guarded by the cache's lock.</remarks>
         internal int loadOrder;
 
-        /// <summary>True once the whole file is in memory.</summary>
+        /// <summary>True while the whole file is in memory.</summary>
         public bool isLoaded => Volatile.Read(ref bytesValue) != null;
 
-        /// <summary>
-        /// A new read-only stream over the loaded file, with its own position, or null while the file isn't loaded:
-        /// before the load starts, while it runs, after it failed, or after <see cref="Free"/>. Call it from any thread.
-        /// Call it only while holding a count from <see cref="FrameVideoStreamCache.Acquire"/>, so the bytes can't be freed under the stream.
-        /// </summary>
+        /// <summary>Returns a new read-only stream over the loaded bytes, or null while the file isn't loaded.</summary>
+        /// <remarks>
+        /// Call it from any thread, but only while you hold a count from <see cref="FrameVideoStreamCache.Acquire"/>.
+        /// Without a count, the bytes could be freed under the stream. Each stream has its own position.
+        /// Returns null before the load ends, after it failed, and after <see cref="Free"/>.
+        /// </remarks>
         public Stream OpenStream()
         {
             NativeBytes bytes = Volatile.Read(ref bytesValue);
@@ -66,11 +69,12 @@ namespace Brian.FrameVideo
             return new UnmanagedMemoryStream(bytes, 0, (long)bytes.ByteLength, FileAccess.Read);
         }
 
-        /// <summary>
-        /// Frees the loaded bytes. The cache calls it when the last reader releases the handle, and for every live handle when
-        /// the domain unloads. A second call does nothing. A load still running then frees its bytes itself when it ends.
-        /// A read still in flight on another thread holds the memory until it returns.
-        /// </summary>
+        /// <summary>Frees the loaded bytes. Safe to call twice.</summary>
+        /// <remarks>
+        /// Call it when the last reader releases the handle, or when the domain unloads.
+        /// A load that is still running frees its own bytes when it ends.
+        /// A read that is still running on another thread keeps the memory until it returns.
+        /// </remarks>
         internal void Free()
         {
             NativeBytes bytes;
@@ -84,28 +88,30 @@ namespace Brian.FrameVideo
             bytes?.Dispose();
         }
 
-        /// <summary>Readies the handle for a new load. The cache calls it under its lock when it starts one.</summary>
+        /// <summary>Resets the handle for a new load. Call it under the cache's lock.</summary>
         internal void BeginLoad()
         {
             loadEnded.Reset();
         }
 
-        /// <summary>Ends a load that failed. The cache calls it under its lock, after giving the load's bytes back.</summary>
+        /// <summary>Ends the wait for a failed load.</summary>
+        /// <remarks>Call it under the cache's lock, after giving back the load's bytes.</remarks>
         internal void EndFailedLoad()
         {
             loadEnded.Set();
         }
 
-        /// <summary>Waits until a started load ends, loaded or failed. For tests and the bench.</summary>
+        /// <summary>Waits until a started load ends, for tests and the bench. Returns false on a timeout.</summary>
         public bool WaitForLoad(int millisecondsTimeout)
         {
             return loadEnded.Wait(millisecondsTimeout);
         }
 
-        /// <summary>
-        /// Reads the whole file. Runs on a thread-pool thread. A load that fails, or finds the file written again, gives its bytes
-        /// back to the cache's budget, so other files can load and a later Acquire of this one can try again.
-        /// </summary>
+        /// <summary>Loads the whole file into memory, on a thread-pool thread.</summary>
+        /// <remarks>
+        /// When the load fails, or the file was written again, its bytes go back to the cache's budget.
+        /// Then other files can load, and a later Acquire can try again.
+        /// </remarks>
         internal void Load()
         {
             bool isFailed = true;
@@ -115,7 +121,7 @@ namespace Brian.FrameVideo
                 {
                     if (isFreed)
                     {
-                        // Every reader released the handle before the load began, which already gave its bytes back.
+                        // Not a failed load, because the last release already gave its bytes back.
                         isFailed = false;
                         return;
                     }
@@ -123,7 +129,7 @@ namespace Brian.FrameVideo
 
                 using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    // A file written again since Acquire stays unshared. Its readers keep reading their own file.
+                    // Don't load a newer file, because the handle is for the older one.
                     bool isSameFile = file.Length == length && File.GetLastWriteTimeUtc(path) == writeTime;
                     if (!isSameFile)
                         return;
@@ -137,10 +143,11 @@ namespace Brian.FrameVideo
                             Volatile.Write(ref bytesValue, bytes);
                     }
 
-                    // Every reader released the handle while the load ran, which already gave its bytes back. Nothing will read these bytes.
+                    // Not a failed load even without readers, because the last release gave its bytes back.
                     isFailed = false;
                     if (!isPublished)
                     {
+                        // Free the bytes here, because every reader left while the load ran.
                         bytes.Dispose();
                         return;
                     }
@@ -150,11 +157,11 @@ namespace Brian.FrameVideo
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is OutOfMemoryException)
             {
-                // A failed load leaves the handle unloaded. Its readers keep reading their own file.
+                // Leave the handle unloaded, because its readers keep reading their own file.
             }
             finally
             {
-                // A failed load ends under the cache's lock, so a retry that starts at once can't have its own wait ended by this one.
+                // End a failed load under the cache's lock, or it could end a retry's wait.
                 if (isFailed)
                     FrameVideoStreamCache.CountFailed(this);
                 else
@@ -162,7 +169,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Copies the whole file into new unmanaged memory. Frees it again if the read fails.</summary>
+        /// <summary>Copies the whole file into new unmanaged memory, and frees it if the read fails.</summary>
         static NativeBytes ReadAll(FileStream file)
         {
             long length = file.Length;
@@ -195,11 +202,11 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// A block of unmanaged memory. Its handle frees the block exactly once: on Dispose, or on finalization if nothing disposed it.
-        /// A read through an <see cref="UnmanagedMemoryStream"/> holds the handle open until the read returns, and a read after the
-        /// free throws <see cref="ObjectDisposedException"/> instead of touching freed memory.
-        /// </summary>
+        /// <summary>A buffer of unmanaged memory, freed exactly once, on Dispose or by its finalizer.</summary>
+        /// <remarks>
+        /// A read through an <see cref="UnmanagedMemoryStream"/> keeps the memory until it returns.
+        /// A read after the free throws <see cref="ObjectDisposedException"/>.
+        /// </remarks>
         sealed class NativeBytes : SafeBuffer
         {
             NativeBytes()

@@ -7,11 +7,8 @@ using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// The load type's engine side: the Project Settings asset's defaults, each video's Load Type in it, a video set to Compressed In Memory,
-    /// and a surface's Compressed In Memory, which loads its video when the surface is enabled.
-    /// Each test sets load types on its own settings instance, made current for the test, so the project's asset stays as it is.
-    /// </summary>
+    /// <summary>Checks the Load Type of each video, the default project settings, and a surface's Compressed In Memory.</summary>
+    /// <remarks>Each test sets load types on its own settings instance, so the project's asset stays as it is.</remarks>
     public class FrameVideoLoadTypeTests
     {
         const int LoadTimeout = 5000;
@@ -127,9 +124,9 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <remarks>
-        /// Runs once with the GPU path allowed and once with it off, since the two read frames in different layouts:
-        /// the reader the surface opens on enable must be the one its first frame reads with, or the file loads twice.
-        /// Where the device can't take the GPU path, both runs take the CPU path.
+        /// Runs with the GPU scatter allowed and with it off, because the two read frames in different layouts.
+        /// The reader that the surface opens on enable must also read its first frame, or the file would load twice.
+        /// On a device that doesn't support the GPU scatter, both runs take the CPU path.
         /// </remarks>
         [Test]
         public void Enable_SurfaceWithCompressedInMemory_LoadsBeforeItsFirstPlay([Values] bool allowsGpuPath)
@@ -146,7 +143,7 @@ namespace Brian.FrameVideo.Tests
 
             holder.SetActive(true);
 
-            // The surface beats the clip's Streaming, and one surface is enough.
+            // The surface's setting wins over the video's Streaming, even for one surface.
             Assert.AreEqual(1, FrameVideoStreamCache.loadCount - loadCountAtStart);
             Assert.AreEqual(StreamFileLength(video), FrameVideoStreamCache.heldBytes - heldBytesAtStart);
 
@@ -154,7 +151,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, FrameVideoStreamCache.heldBytes - heldBytesAtStart);
         }
 
-        /// <summary>The size of the video's baked stream file, which the cache counts. Only the importer sets <see cref="FrameVideo.streamBytes"/>.</summary>
+        /// <summary>Returns the size of the stream file. Only the importer sets <see cref="FrameVideo.streamBytes"/>.</summary>
         static long StreamFileLength(FrameVideo video)
         {
             return new FileInfo(video.streamPath).Length;

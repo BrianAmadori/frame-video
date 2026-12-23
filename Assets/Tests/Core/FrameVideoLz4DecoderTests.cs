@@ -6,16 +6,16 @@ namespace Brian.FrameVideo.Tests
 {
     public class FrameVideoLz4DecoderTests
     {
-        // Token AF: 10 literals and a match nibble of 15. Offset 8, extra length byte 00, so the match is 15 + 0 + 4 = 19 bytes,
-        // repeating 01 to 08 from 8 bytes back. Token 50: 5 literals, and the block ends. That's 10 + 19 + 5 = 34 bytes out:
-        // a block map of 1111 and four identical 8-byte blocks.
+        // A block map of 1111 and four identical blocks: 10 + 19 + 5 = 34 bytes.
         static readonly byte[] FourRepeatedBlocks =
         {
+            // Token AF: 10 literals, then 15 + 0 + 4 = 19 bytes at offset 8.
             0xAF, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x08, 0x00, 0x00,
+            // Token 50: 5 literals, and the block ends.
             0x50, 0x04, 0x05, 0x06, 0x07, 0x08,
         };
 
-        // One literal AA, a match at offset 1 of 15 + 0 + 4 = 19 bytes, then 5 literals: 25 bytes of AA.
+        // One literal AA, 15 + 0 + 4 = 19 bytes at offset 1, then 5 literals.
         static readonly byte[] RunOfAa = { 0x1F, 0xAA, 0x01, 0x00, 0x00, 0x50, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
 
         [Test]
@@ -41,7 +41,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_LiteralLengthOfExactly15_TakesOneExtraZeroByte()
         {
-            // F0 is 15 literals and no match. The extra length byte 00 ends the length at 15.
+            // Token F0 starts the length at 15, and the extra byte 00 ends it.
             byte[] literals = Counting(15);
 
             AssertDecodes(Concat(new byte[] { 0xF0, 0x00 }, literals), literals);
@@ -50,7 +50,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_LiteralLengthOf270_ContinuesPast255()
         {
-            // 15 from the nibble, plus 255, which continues, plus 0, which ends: 270.
+            // 15 from the nibble, 255 that continues, and 0 that ends it.
             byte[] literals = Counting(270);
 
             AssertDecodes(Concat(new byte[] { 0xF0, 0xFF, 0x00 }, literals), literals);
@@ -59,15 +59,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_ShortSequenceWithAFarMatch_RepeatsTheBytesFromThatFar()
         {
-            // Token F0, extra 05: 20 literals, then a match of 0 + 4 bytes at offset 20, which repeats bytes 0 to 3.
-            // Token 62: 6 literals and a match of 2 + 4 = 6 bytes at offset 20. Token F0, extra 05: 20 final literals.
-            // The second sequence is short: under 15 literals, a match under 19 bytes, and at least 18 bytes after its token.
+            // The short sequence: under 15 literals, a match under 19 bytes, 18 bytes or more left.
             byte[] first = Counting(20);
             byte[] middle = { 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5 };
             byte[] last = Counting(20, 0x60);
+            // F0 05: 20 literals, then 4 bytes at offset 20. 62: 6 literals, then 6 bytes at offset 20.
             byte[] block = Concat(new byte[] { 0xF0, 0x05 }, first, new byte[] { 0x14, 0x00, 0x62 }, middle, new byte[] { 0x14, 0x00, 0xF0, 0x05 }, last);
 
-            // The second match starts at position 30, so it copies from position 10: 0A to 0F.
+            // The second match starts at position 30, so it copies from position 10.
             byte[] expected = Concat(first, new byte[] { 0x00, 0x01, 0x02, 0x03 }, middle, new byte[] { 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F }, last);
 
             AssertDecodes(block, expected);
@@ -76,12 +75,12 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_ShortSequenceWithAMatchAtOffset10_CopiesTheBytesFromThatFar()
         {
-            // As the far-match test, but the short sequence's 6-byte match is at offset 10, under 16, so the short path copies it in 8-byte moves.
-            // Its match starts at position 30 and copies from position 20: 00 01 02 03 from the first match, then B0 B1 from the middle literals.
+            // At offset 10, under 16, the short path copies in 8-byte moves.
             byte[] first = Counting(20);
             byte[] middle = { 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5 };
             byte[] last = Counting(20, 0x60);
             byte[] block = Concat(new byte[] { 0xF0, 0x05 }, first, new byte[] { 0x14, 0x00, 0x62 }, middle, new byte[] { 0x0A, 0x00, 0xF0, 0x05 }, last);
+            // The match copies from position 20: the first match, then B0 and B1.
             byte[] expected = Concat(first, new byte[] { 0x00, 0x01, 0x02, 0x03 }, middle, new byte[] { 0x00, 0x01, 0x02, 0x03, 0xB0, 0xB1 }, last);
 
             AssertDecodes(block, expected);
@@ -133,10 +132,10 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_RandomBlocks_GiveTheSameBytesWithAndWithoutSlack([Values(1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 40, 300)] int maxOffset)
         {
-            // Valid blocks of random sequences: literal runs of 0 to 300 bytes and matches of 4 to 300 bytes at offsets up to maxOffset.
-            // That reaches every path: short sequences, 16- and 32-byte literal moves, 8- and 16-byte match moves, and offsets of 1 to 7.
+            // Literal runs of 0 to 300 bytes, and matches of 4 to 300.
             Random random = new Random(1000 + maxOffset);
 
+            // They reach every path: short sequences, every size of move, and offsets of 1 to 7.
             for (int run = 0; run < 300; run++)
             {
                 byte[] expected;
@@ -194,7 +193,9 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Decodes <paramref name="block"/> copying exactly and with slack, and asserts both give <paramref name="expected"/> and leave the guard bytes alone.</summary>
+        /// <summary>
+        /// Asserts that <paramref name="block"/> decodes to <paramref name="expected"/>, with and without slack, and leaves the guard bytes alone.
+        /// </summary>
         static void AssertDecodes(byte[] block, byte[] expected)
         {
             byte[] exact = Guarded(expected.Length + 8);
@@ -215,10 +216,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(-1, FrameVideoLz4Decoder.Decode(block, block.Length, new byte[64 + FrameVideoLz4Decoder.Slack], 64, 64 + FrameVideoLz4Decoder.Slack), "with slack");
         }
 
-        /// <summary>
-        /// Writes random sequences in the LZ4 block format and returns the block, with the bytes it decodes to in <paramref name="expected"/>.
-        /// The last sequence holds literals only.
-        /// </summary>
+        /// <summary>Returns a block of random LZ4 sequences, and the bytes that it decodes to in <paramref name="expected"/>.</summary>
         static byte[] RandomBlock(Random random, int maxOffset, out byte[] expected)
         {
             List<byte> block = new List<byte>();
@@ -239,7 +237,7 @@ namespace Brian.FrameVideo.Tests
 
                 for (int i = 0; i < literalLength; i++)
                 {
-                    // Small values repeat often, as BC1 endpoints and indices do.
+                    // Small values repeat often, like in BC1 blocks.
                     byte literal = (byte)(random.Next(3) == 0 ? random.Next(256) : random.Next(4));
                     block.Add(literal);
                     output.Add(literal);
@@ -264,7 +262,7 @@ namespace Brian.FrameVideo.Tests
             return block.ToArray();
         }
 
-        /// <summary>Writes the extra length bytes for a nibble of 15, when <paramref name="rest"/> is 0 or more: each 255 continues, any other byte ends.</summary>
+        /// <summary>Writes the extra length bytes of a nibble of 15. Writes none when <paramref name="rest"/> is below 0.</summary>
         static void WriteExtraLength(List<byte> block, int rest)
         {
             if (rest < 0)

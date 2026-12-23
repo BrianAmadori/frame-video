@@ -7,7 +7,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void PadToBlock_RoundsAnUnalignedSourceUpAndCropsThePaddingWithUv()
         {
-            // A 1138x770 source pads to 1140x772, and the UV rectangle that crops it is (0, 0, 1138/1140, 770/772).
+            // 1138x770 pads to 1140x772, so the UV size is 1138/1140 by 770/772.
             int paddedWidth = FrameVideoPadding.PadToBlock(1138);
             int paddedHeight = FrameVideoPadding.PadToBlock(770);
 

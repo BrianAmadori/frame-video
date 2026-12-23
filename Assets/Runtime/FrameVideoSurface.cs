@@ -12,17 +12,27 @@ using UnityEngine.UI;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Shows a <see cref="FrameVideo"/> on its GameObject's <see cref="FrameVideoImage"/>, or on its renderer through a material property block.
-    /// Asking it to show a time shows the frame at that time at once, in edit mode too.
-    /// While the time moves forward, it reads the next frames from disk ahead of need.
+    /// Shows a <see cref="FrameVideo"/> on its GameObject's <see cref="FrameVideoImage"/> or renderer. Any frame shows at once, in edit mode too.
     /// </summary>
     /// <remarks>
-    /// With <see cref="playOnEnable"/> on, the surface calls <see cref="Play"/> each time it is enabled in play mode, so its video plays from the start.
-    /// Code controls playback in play mode with <see cref="Play"/>, <see cref="Pause"/>, <see cref="Stop"/>, <see cref="playbackTime"/> and <see cref="frame"/>,
-    /// and hears about it through the events, which fire in play mode only. In edit mode the playback calls do nothing.
-    /// With Play On Enable off and no playback call made, an Animator or the Animation window keys <see cref="time"/>.
-    /// A Timeline track, an Animator keying <see cref="time"/>, and <see cref="Show"/> drive the surface from outside: they don't change <see cref="state"/>.
-    /// While a <see cref="FrameVideoTrack"/> drives the surface, the surface neither plays nor shows its own video, and the playback calls change only the state.
+    /// A renderer gets the frames through a material property block. The next frames are read ahead, in the direction that the video plays.
+    /// <see cref="Play"/>, <see cref="Pause"/>, <see cref="Stop"/>, and setting <see cref="playbackTime"/> or <see cref="frame"/> control playback.
+    /// They work in play mode only, on an enabled surface.
+    /// With <see cref="playOnEnable"/> on, the surface calls <see cref="Play"/> each time it is enabled in play mode.
+    /// The surface shows <see cref="time"/> in edit mode, and in play mode until the first Play, Stop or seek after it is enabled.
+    /// An Animator or the Animation window can key it.
+    /// A Timeline track, an Animator that keys <see cref="time"/>, and <see cref="Show"/> change the frame, but not the <see cref="state"/>.
+    /// While a <see cref="FrameVideoTrack"/> drives the surface, the surface doesn't play or show its own video,
+    /// and the playback calls change the state and the clock, but not the frame.
+    /// The events fire in play mode only. Each step (an update, a playback call, a Show call or a keyed time)
+    /// updates the state and the frame, and then raises its events. <see cref="OnLooped"/> comes first,
+    /// then <see cref="OnStateChanged"/> and the event for the new state, then <see cref="OnSeeked"/>, <see cref="OnError"/>,
+    /// <see cref="OnFrameChanged"/> and <see cref="OnFrameReadLate"/>.
+    /// When a handler changes playback, its events come after the ones already queued. Frame events wait until every other event is raised.
+    /// Every state change is raised, in the order it happened.
+    /// An <see cref="OnLooped"/> is dropped when playback has changed since.
+    /// An <see cref="OnFrameChanged"/> is dropped when the surface has shown another frame, or nothing, since.
+    /// When a handler throws, the exception is logged and the handlers after it still run.
     /// </remarks>
     [ExecuteAlways]
     [DisallowMultipleComponent]
@@ -56,19 +66,21 @@ namespace Brian.FrameVideo
 
         FrameVideoReader reader;
 
-        /// <summary>The frame textures and, for a video baked with motion, the next frame's and the field's. Every upload goes through it.</summary>
+        /// <summary>Holds the textures that the surface shows, and uploads every frame to them.</summary>
         readonly FrameVideoFrameTextures frameTextures = new FrameVideoFrameTextures();
 
         /// <summary>The current frame's texture, or null before the first frame.</summary>
         Texture2D texture => frameTextures.current;
 
-        /// <summary>The textures the surface shows, for tests.</summary>
+        /// <summary>The textures that the surface shows, for tests.</summary>
         internal FrameVideoFrameTextures textures => frameTextures;
 
-        /// <summary>How far playback is from the shown frame toward the next, 0 to below 1, for a video baked with motion. Set with the frame.</summary>
+        /// <summary>
+        /// How far playback is toward the next frame, 0 to below 1. A frame lookup sets it, even when that frame doesn't show.
+        /// </summary>
         double shownFraction;
 
-        /// <summary>True once the surface set motion properties on its renderer slot, so a later video without motion sets t back to 0.</summary>
+        /// <summary>True while the renderer slot has motion properties, which a later video without motion must reset.</summary>
         bool hasSetMotion;
 
         FrameVideo shownVideo;
@@ -76,29 +88,32 @@ namespace Brian.FrameVideo
         int shownFrame = -1;
         Rect shownContentUv;
 
-        /// <summary>The playback clock: the position in the video in seconds, from 0 to its length. See <see cref="playbackTime"/>.</summary>
+        /// <summary>The position of the playback clock in the video, in seconds. See <see cref="playbackTime"/>.</summary>
         double clock;
 
         /// <summary>
-        /// True when the clock started at a negative speed. It then shows frames as a reversed clip does, so the last frame lasts
-        /// one full frame and a Loop video never starts on frame 0. A speed whose sign changes later keeps this mapping.
+        /// True when the clock started at a negative speed, so it shows frames like a reversed clip. Changing the speed later doesn't change it.
         /// </summary>
         bool playsBackward;
 
-        /// <summary>True while the clock, rather than <see cref="time"/>, picks the surface's own frame: from a playback call until the surface is disabled.</summary>
+        /// <summary>
+        /// True from the first Play, Stop or seek until the surface is disabled. The clock then picks the frame, not <see cref="time"/>.
+        /// </summary>
         bool usesClock;
 
         FrameVideoPlaybackState playbackState;
 
-        /// <summary>Goes up on every state change and seek, so code that raises several events can tell that a handler changed playback, and stop.</summary>
+        /// <summary>Goes up on each state change, seek and Stop, to tell which <see cref="OnLooped"/> events are outdated.</summary>
         int playbackVersion;
 
-        /// <summary>True once <see cref="OnError"/> reported a failure to read <see cref="errorVideo"/>'s stream file, until a frame shows again.</summary>
+        /// <summary>
+        /// True once <see cref="OnError"/> has reported <see cref="errorVideo"/>, until a frame shows again or the surface is disabled.
+        /// </summary>
         bool isErrorReported;
         FrameVideo errorVideo;
         string errorStreamPath;
 
-        /// <summary>The video the clock started for. Another video restarts the clock from its own start.</summary>
+        /// <summary>The video that the clock started for.</summary>
         FrameVideo clockVideo;
 
         /// <summary>Lets EditMode tests act as play mode: the playback calls work and the events fire.</summary>
@@ -106,7 +121,7 @@ namespace Brian.FrameVideo
 
         enum PendingEventKind { Looped, StateChange, Seeked, Frame, Error }
 
-        /// <summary>An event a step queued, raised once the step has updated the state and the frame.</summary>
+        /// <summary>An event that waits until its step has updated the state and the frame.</summary>
         struct PendingEvent
         {
             public PendingEventKind kind;
@@ -125,29 +140,29 @@ namespace Brian.FrameVideo
         /// <summary>Queued frame events, raised once no other event waits.</summary>
         readonly List<PendingEvent> pendingFrames = new List<PendingEvent>();
 
-        /// <summary>Goes up each time a new frame shows or the surface shows nothing, so a frame event can tell its frame still shows.</summary>
+        /// <summary>Goes up each time the shown frame changes, to tell which <see cref="OnFrameChanged"/> events are outdated.</summary>
         int shownFrameSequence;
         bool isRaisingEvents;
 
-        /// <summary>A frame the last show put on screen, waiting for its step to queue its events after the state events.</summary>
+        /// <summary>True while a new frame waits for its step to queue its events.</summary>
         bool hasUnreportedFrame;
         int unreportedSequence;
         int unreportedFrame;
         bool isUnreportedFrameLate;
         string unreportedError;
 
-        /// <summary>True once the clock has its start for the video it plays, which waits until the surface has a baked video.</summary>
+        /// <summary>True once the clock has started, which waits for a baked video.</summary>
         bool hasPlayStart;
 
         static readonly List<Material> SharedMaterials = new List<Material>();
 
-        // Time the read and the upload of a newly shown frame. They record only where the profiler runs: the editor and Development builds.
+        // Time the read and upload of each new frame, in the editor and Development builds.
         static readonly ProfilerMarker TakeMarker = new ProfilerMarker(ProfilerCategory.Scripts, "FrameVideo.Take");
         static readonly ProfilerMarker UploadMarker = new ProfilerMarker(ProfilerCategory.Scripts, "FrameVideo.Upload");
 
         MaterialPropertyBlock propertyBlock;
 
-        /// <summary>The renderer the surface last set a frame on, so showing nothing can take the override off again.</summary>
+        /// <summary>The renderer that the surface last set a frame on.</summary>
         Renderer shownRenderer;
 
         string propertyIdsName;
@@ -159,8 +174,7 @@ namespace Brian.FrameVideo
         int shownScaleOffsetId;
 
         /// <summary>
-        /// What the renderer's material slot held before the surface's first write: whether it had a property block at all,
-        /// and that block's texture and scale and offset, so showing nothing can put them back.
+        /// True when the material slot already had a property block. The slot fields below keep its values, to put them back later.
         /// </summary>
         bool slotHadBlock;
         bool slotHadTexture;
@@ -168,27 +182,23 @@ namespace Brian.FrameVideo
         bool slotHadScaleOffset;
         Vector4 slotScaleOffset;
 
-        /// <summary>The <see cref="video"/> the surface last showed by itself.</summary>
+        /// <summary>The value of <see cref="video"/> when the surface last showed its own frame.</summary>
         FrameVideo appliedVideo;
 
-        /// <summary>The <see cref="time"/> the surface last showed by itself.</summary>
+        /// <summary>The value of <see cref="time"/> when the surface last showed its own frame.</summary>
         float appliedTime;
 
-        /// <summary>True while a frame from a <see cref="Show"/> call stands, until <see cref="video"/> or <see cref="time"/> change.</summary>
+        /// <summary>True from a <see cref="Show"/> call until the surface goes back to its own frame.</summary>
         bool isShowingExternalFrame;
 
-        /// <summary>
-        /// The playable graphs of the Timeline tracks that drive the surface, once per track: two tracks of one timeline bound to the
-        /// surface add the same graph twice. A destroyed graph drops out on the next check.
-        /// </summary>
+        /// <summary>The graphs of the Timeline tracks that drive the surface, one entry per track. Two tracks can add the same graph.</summary>
         readonly List<PlayableGraph> drivingGraphs = new List<PlayableGraph>(1);
 
-        /// <summary>True between a track's first drive and the moment no track drives the surface any more.</summary>
+        /// <summary>True from the first driving track until <see cref="isDriven"/> finds none left.</summary>
         bool wasDriven;
 
         /// <summary>
-        /// True while a live Timeline graph drives the surface. Then only its <see cref="Show"/> calls show frames.
-        /// When the last one lets go or is destroyed, the track's frame stops standing, so the surface's own video takes over again.
+        /// Returns true while a Timeline graph drives the surface. Once the last graph is gone, reading it also ends the track's frame.
         /// </summary>
         bool isDriven
         {
@@ -214,108 +224,118 @@ namespace Brian.FrameVideo
 
         bool isInPlayMode => Application.isPlaying || playModeForTests;
 
-        /// <summary>True when the playback calls act: in play mode, on an active and enabled surface.</summary>
+        /// <summary>True when the playback calls work: in play mode, on an active and enabled surface.</summary>
         bool canControlPlayback => isInPlayMode && isActiveAndEnabled;
 
         bool isExternalFrameStanding => isShowingExternalFrame && video == appliedVideo && time == appliedTime;
 
-        /// <summary>The video whose frame the surface shows, or null when it shows nothing.</summary>
+        /// <summary>The video that the surface shows, or null when it shows nothing.</summary>
         internal FrameVideo showingVideo => shownVideo;
 
-        /// <summary>The index of the frame the surface shows, or -1 when it shows nothing.</summary>
+        /// <summary>The index of the frame that the surface shows, or -1 when it shows nothing.</summary>
         internal int showingFrame => shownFrame;
 
         /// <summary>
-        /// The number of frames the surface had to wait for since it was enabled, because the read-ahead hadn't read them yet.
-        /// The first frame and a jump always count. Playing steadily forward or backward shouldn't add to it.
-        /// A frame that couldn't be read doesn't count: <see cref="OnError"/> reports it.
+        /// Returns how many frames showed late since the surface was enabled, because the main thread waited for their read.
         /// </summary>
+        /// <remarks>
+        /// The first frame of a video always counts, and so does a jump to a frame that wasn't read ahead.
+        /// Playing steadily forward or backward shouldn't add to it.
+        /// A frame that can't be read doesn't count, because <see cref="OnError"/> reports it.
+        /// </remarks>
         public int framesReadLate => reader != null ? reader.missCount : 0;
 
-        /// <summary>Whether the surface's own video is stopped at its start, playing, paused or finished. Outside drivers don't change it.</summary>
+        /// <summary>Returns whether the surface's own video is stopped, playing, paused or finished.</summary>
         public FrameVideoPlaybackState state => playbackState;
 
         /// <summary>True while <see cref="state"/> is <see cref="FrameVideoPlaybackState.Playing"/>.</summary>
         public bool isPlaying => playbackState == FrameVideoPlaybackState.Playing;
 
-        /// <summary>
-        /// The playback clock: the position in the surface's own video in seconds, from 0 to <see cref="length"/>.
-        /// Playing moves it by <see cref="speed"/> times the frame time. Setting it seeks: the frame there shows, a stopped or finished
-        /// surface becomes paused there, and <see cref="OnSeeked"/> fires. A Hold video keeps the value between 0 and the length,
-        /// and a Loop video wraps it. Without a baked video, in edit mode, or on a disabled surface, setting it does nothing.
-        /// A stopped or disabled surface reads its start: 0, or the length at a negative speed.
-        /// </summary>
+        /// <summary>The position of the playback clock in the surface's own video, in seconds. Setting it seeks.</summary>
+        /// <remarks>
+        /// It goes from 0 to <see cref="length"/>, and playing moves it by <see cref="speed"/> times the frame time.
+        /// A seek shows the frame there, pauses a stopped or finished surface, and raises <see cref="OnSeeked"/>.
+        /// A Hold video keeps the value between 0 and the length, and a Loop video wraps it.
+        /// Setting it does nothing without a baked video, in edit mode, or on a disabled surface.
+        /// On a stopped or disabled surface it reads the start, which is 0, or the length at a negative speed.
+        /// </remarks>
         public double playbackTime
         {
             get => clock;
             set => Seek(value);
         }
 
-        /// <summary>
-        /// The index of the frame the surface shows, from any source, or -1 when it shows nothing.
-        /// Setting it seeks to where that frame starts in the playing direction: its start time, or for a clock started
-        /// at a negative speed, its end time. The index is kept within the video's frames.
-        /// </summary>
+        /// <summary>The index of the frame that the surface shows, or -1 when it shows nothing. Setting it seeks to that frame.</summary>
+        /// <remarks>
+        /// The frame can come from any source. A seek works like setting <see cref="playbackTime"/>. It goes to the frame's start time,
+        /// or to its end time when the clock started at a negative speed. An index outside the video goes to the first or the last frame.
+        /// </remarks>
         public int frame
         {
             get => shownFrame;
             set => SeekToFrame(value);
         }
 
-        /// <summary>The length of <see cref="video"/> in seconds, or 0 without a baked video. <see cref="playbackTime"/> runs from 0 to it.</summary>
+        /// <summary>Returns the length of <see cref="video"/> in seconds, or 0 without a baked video.</summary>
         public double length => video != null && video.isBaked ? ClockLength() : 0;
 
-        /// <summary>Raised with the surface, the previous state and the new one each time <see cref="state"/> changes, before the event for the new state.</summary>
+        /// <summary>
+        /// Raised each time <see cref="state"/> changes, with the previous state and the new one, before the event for the new state.
+        /// </summary>
         public event Action<FrameVideoSurface, FrameVideoPlaybackState, FrameVideoPlaybackState> OnStateChanged;
 
-        /// <summary>Raised when the surface starts playing from Stopped or Finished, from the start.</summary>
+        /// <summary>Raised when the surface starts playing from Stopped or Finished, always from the start.</summary>
         public event Action<FrameVideoSurface> OnStarted;
 
-        /// <summary>Raised when the surface becomes paused: by <see cref="Pause"/>, or by a seek while stopped or finished.</summary>
+        /// <summary>Raised when the surface pauses, by <see cref="Pause"/> or by a seek while stopped or finished.</summary>
         public event Action<FrameVideoSurface> OnPaused;
 
         /// <summary>Raised when the surface plays again from Paused.</summary>
         public event Action<FrameVideoSurface> OnResumed;
 
-        /// <summary>Raised when the surface becomes stopped: by <see cref="Stop"/>, or by being disabled.</summary>
+        /// <summary>Raised when the surface stops, by <see cref="Stop"/> or by being disabled.</summary>
         public event Action<FrameVideoSurface> OnStopped;
 
-        /// <summary>Raised once when a Hold video plays to its end, frame 0 at a negative speed. The state is then <see cref="FrameVideoPlaybackState.Finished"/>.</summary>
+        /// <summary>Raised once when a Hold video plays to its end, which is frame 0 at a negative speed.</summary>
         public event Action<FrameVideoSurface> OnFinished;
 
-        /// <summary>Raised once each time a playing Loop video wraps, also several times in one frame that crosses several wraps.</summary>
+        /// <summary>Raised once for each wrap of a playing Loop video, even several times in one update.</summary>
         public event Action<FrameVideoSurface> OnLooped;
 
-        /// <summary>Raised when <see cref="playbackTime"/> or <see cref="frame"/> is set.</summary>
+        /// <summary>Raised each time <see cref="playbackTime"/> or <see cref="frame"/> is set, unless setting it does nothing.</summary>
         public event Action<FrameVideoSurface> OnSeeked;
 
-        /// <summary>
-        /// Raised with the frame's index each time a different frame shows, from any source: playback, a track, an Animator or <see cref="Show"/>.
-        /// Frames skipped between two updates aren't reported. Showing nothing doesn't raise it.
-        /// </summary>
+        /// <summary>Raised with the index of each different frame that shows, from any source.</summary>
+        /// <remarks>
+        /// The source can be playback, a track, an Animator or <see cref="Show"/>. Showing nothing doesn't raise it.
+        /// It doesn't fire for the frames that playback skips between two updates,
+        /// or when the surface has shown another frame, or nothing, before the event was raised.
+        /// </remarks>
         public event Action<FrameVideoSurface, int> OnFrameChanged;
 
-        /// <summary>
-        /// Raised with a frame's index when it showed late: the main thread had to wait for it, because the read-ahead hadn't read it yet.
-        /// <see cref="framesReadLate"/> counts these. The first frame and a jump always do. It fires for every late frame, also when
-        /// a handler moved on before that frame's <see cref="OnFrameChanged"/> was raised. A frame that fails to read isn't late: see <see cref="OnError"/>.
-        /// </summary>
+        /// <summary>Raised with the index of a frame that showed late, because the main thread waited for its read.</summary>
+        /// <remarks>
+        /// <see cref="framesReadLate"/> counts these frames.
+        /// It fires for every late frame, even when that frame's <see cref="OnFrameChanged"/> is dropped.
+        /// A frame that can't be read raises <see cref="OnError"/> instead.
+        /// </remarks>
         public event Action<FrameVideoSurface, int> OnFrameReadLate;
 
-        /// <summary>
-        /// Raised with a message when the video's stream file is missing or can't be read, once per failure rather than every frame.
-        /// It can fire again for the same video once a frame has shown since, or after the video or its bake changes.
-        /// </summary>
+        /// <summary>Raised with a message when the video's stream file is missing or can't be read, once per failure.</summary>
+        /// <remarks>
+        /// It can fire again for the same video after a frame shows, the video or its bake changes, or the surface is enabled again.
+        /// </remarks>
         public event Action<FrameVideoSurface, string> OnError;
 
-        /// <summary>
-        /// Plays the surface's own video. From Stopped or Finished, playing starts from the start: frame 0, or the last frame
-        /// when <see cref="speed"/> is negative. From Paused, it continues from where it is. Already playing, it only takes the frame
-        /// back from a standing <see cref="Show"/> frame. A frame from a <see cref="Show"/> call stops standing in every case.
-        /// While a track drives the surface, only the state changes.
-        /// In edit mode, and on a disabled surface, it does nothing, as the other playback calls do: edit mode shows <see cref="time"/>,
-        /// and Play On Enable plays the surface when it is enabled.
-        /// </summary>
+        /// <summary>Plays the surface's own video, from the start when stopped or finished, or from where it paused.</summary>
+        /// <remarks>
+        /// The start is frame 0, or the last frame when <see cref="speed"/> is negative. When the video already plays, the state doesn't change.
+        /// Every call takes the frame back from a <see cref="Show"/> call.
+        /// Without a baked video, the state still changes and its events fire, but the surface shows nothing until it has one.
+        /// Then it plays from the start.
+        /// While a track drives the surface, the state and the clock change but the frame doesn't.
+        /// It does nothing in edit mode or on a disabled surface.
+        /// </remarks>
         public void Play()
         {
             if (!canControlPlayback)
@@ -340,7 +360,8 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>Pauses a playing surface. The frame stays on screen. Not playing, in edit mode or disabled, it does nothing.</summary>
+        /// <summary>Pauses a playing surface, and keeps its frame on screen.</summary>
+        /// <remarks>It does nothing when the surface isn't playing, in edit mode, or when disabled.</remarks>
         public void Pause()
         {
             if (!canControlPlayback || playbackState != FrameVideoPlaybackState.Playing)
@@ -351,11 +372,11 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>
-        /// Stops playback and goes back to the start: frame 0, or the last frame when <see cref="speed"/> is negative, kept on screen.
-        /// A frame from a <see cref="Show"/> call stops standing. While a track drives the surface, the track keeps its frame.
-        /// In edit mode, and on a disabled surface, it does nothing.
-        /// </summary>
+        /// <summary>Stops playback and shows the start: frame 0, or the last frame when <see cref="speed"/> is negative.</summary>
+        /// <remarks>
+        /// It also takes the frame back from a <see cref="Show"/> call. While a track drives the surface, the track keeps its frame.
+        /// It does nothing in edit mode or on a disabled surface.
+        /// </remarks>
         public void Stop()
         {
             if (!canControlPlayback)
@@ -373,13 +394,13 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>
-        /// Shows the frame of <paramref name="video"/> at <paramref name="time"/> seconds, at once.
-        /// It writes no serialized field, so driving a surface during a Timeline preview leaves nothing to restore.
-        /// The frame stands until the next call, or until the surface's own <see cref="video"/> or <see cref="time"/> change.
-        /// While it stands, the surface stops playing by itself.
+        /// <summary>Shows the frame of <paramref name="video"/> at <paramref name="time"/> seconds at once, in edit mode too.</summary>
+        /// <remarks>
+        /// The frame stays until the next Show, <see cref="Play"/>, <see cref="Stop"/> or seek,
+        /// or until the surface's own <see cref="video"/> or <see cref="time"/> change. Until then, the surface's own video doesn't play.
         /// A null or unbaked video shows nothing. A disabled surface ignores the call.
-        /// </summary>
+        /// It doesn't write any serialized field, so a Timeline preview has nothing to restore.
+        /// </remarks>
         public void Show(FrameVideo video, float time)
         {
             isShowingExternalFrame = true;
@@ -387,28 +408,25 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>
-        /// Notes that a Timeline track in <paramref name="graph"/> drives the surface. Until the track lets go with
-        /// <see cref="RemoveDriver"/>, or the graph is destroyed, the surface stops playing by itself and stops showing its own
-        /// <see cref="video"/> and <see cref="time"/>, so only the track picks the frame, between clips and before the first one too.
-        /// A frame of the surface's own video that shows when the track takes over is cleared, so it can't stay frozen
-        /// before the track's first clip. In play mode the director evaluates before rendering, so it never flashes.
-        /// </summary>
+        /// <summary>Marks the surface as driven by one more Timeline track in <paramref name="graph"/>, and clears its own frame.</summary>
+        /// <remarks>
+        /// Only the track picks the frame until <see cref="RemoveDriver"/> or until the graph is destroyed, also between its clips.
+        /// Clearing the frame never flashes in play mode, because the director evaluates before rendering.
+        /// </remarks>
         internal void AddDriver(PlayableGraph graph)
         {
             drivingGraphs.Add(graph);
             wasDriven = true;
 
+            // Clear the surface's own frame, or it would stay frozen before the first clip.
             if (!isShowingExternalFrame)
                 ShowNothing();
         }
 
-        /// <summary>
-        /// Notes that one Timeline track in <paramref name="graph"/> no longer drives the surface, as when it is bound elsewhere.
-        /// Another track in the same graph that still drives the surface keeps it driven.
-        /// Once no track drives it, after this or once the driving graphs are destroyed, the surface plays or shows
-        /// its own <see cref="video"/> and <see cref="time"/> again on its next update.
-        /// </summary>
+        /// <summary>Removes one Timeline track in <paramref name="graph"/> from the ones that drive the surface.</summary>
+        /// <remarks>
+        /// Another track in the same graph keeps it driven. Without any left, the surface goes back to its own video on its next update.
+        /// </remarks>
         internal void RemoveDriver(PlayableGraph graph)
         {
             drivingGraphs.Remove(graph);
@@ -441,7 +459,7 @@ namespace Brian.FrameVideo
 #if UNITY_EDITOR
             EditorApplication.update -= PollBlendFrameInEditor;
 #endif
-            // A disabled surface is stopped, with its clock at the start, as after Stop.
+            // Disabling stops playback and resets the clock, like Stop.
             FrameVideoPlaybackState previous = playbackState;
             int version = SetState(FrameVideoPlaybackState.Stopped);
             usesClock = false;
@@ -469,12 +487,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Plays the surface's own video on by <paramref name="deltaTime"/> seconds at <see cref="speed"/>, shows the frame, then raises
-        /// the events, so handlers see the new state and frame. Does nothing unless playing.
-        /// The first call after a start that waited for a baked video shows the start, and so does the first call after <see cref="video"/>
-        /// changes: a new video plays from its own start, with no wraps counted from the old clock. Later calls advance the clock first,
-        /// as an Animator does.
+        /// Moves the clock by <paramref name="deltaTime"/> seconds times <see cref="speed"/>, shows its frame, then raises the events.
         /// </summary>
+        /// <remarks>
+        /// It does nothing unless the surface is playing. The first call after <see cref="video"/> changes,
+        /// or after a start that waited for a baked video, shows the start without moving the clock.
+        /// </remarks>
         internal void PlayFor(float deltaTime)
         {
             if (playbackState != FrameVideoPlaybackState.Playing)
@@ -504,7 +522,7 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>Puts the clock back at the start, or leaves it to wait for a baked video.</summary>
+        /// <summary>Puts the clock back at the start, or at 0 until there is a baked video.</summary>
         void RestartClock()
         {
             hasPlayStart = false;
@@ -513,8 +531,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Gives the clock its start once the surface has a baked video: 0, or the video's length for a negative speed,
-        /// and fixes its direction from the speed's sign. Returns true when it started now.
+        /// Starts the clock once there is a baked video, in the direction of <see cref="speed"/>. Returns true when it started now.
         /// </summary>
         bool StartClock()
         {
@@ -529,14 +546,14 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        /// <summary>Lets the clock start again from the start of a <see cref="video"/> other than the one it started for.</summary>
+        /// <summary>Makes the clock start again when <see cref="video"/> isn't the one it started for.</summary>
         void SyncClockToVideo()
         {
             if (hasPlayStart && clockVideo != video)
                 hasPlayStart = false;
         }
 
-        /// <summary>The video's length from its frame count and rate, in double precision. Call it only with a baked video.</summary>
+        /// <summary>Returns the video's length in seconds, as a double. Call it only with a baked video.</summary>
         double ClockLength()
         {
             if (video.hasMotionTiming)
@@ -545,7 +562,7 @@ namespace Brian.FrameVideo
             return video.frameCount / (double)video.framesPerSecond;
         }
 
-        /// <summary>The frame the clock shows, or -1 without a baked video.</summary>
+        /// <summary>Returns the clock's frame, or -1 without a baked video. Also sets <see cref="shownFraction"/>.</summary>
         int ClockFrame()
         {
             if (video == null || !video.isBaked)
@@ -555,8 +572,7 @@ namespace Brian.FrameVideo
             StartClock();
             shownFraction = 0;
 
-            // A video baked with motion blends while playing forward. Backward it shows its stored frames, since the fields run forward,
-            // each from its end down, as other videos do.
+            // Playing backward can't blend, because the motion fields only run forward.
             if (video.hasMotionTiming)
             {
                 int motionFrame = MotionFrameAt(video, clock, playsBackward, out double fraction);
@@ -595,9 +611,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Moves the clock to <paramref name="position"/> and shows its frame. A stopped or finished surface becomes paused there,
-        /// since it is no longer at its start or end, so <see cref="Play"/> continues from it. Raises the state events, then
-        /// <see cref="OnSeeked"/>, then the frame events.
+        /// Moves the clock to <paramref name="position"/>, shows its frame and raises the events. A stopped or finished surface becomes paused.
         /// </summary>
         void SeekTo(double position)
         {
@@ -616,29 +630,20 @@ namespace Brian.FrameVideo
             FlushEvents();
         }
 
-        /// <summary>Lets the clock pick the surface's own frame, and ends a standing <see cref="Show"/> frame.</summary>
+        /// <summary>Makes the clock pick the frame, and ends the frame of a <see cref="Show"/> call.</summary>
         void TakeFrame()
         {
             usesClock = true;
             isShowingExternalFrame = false;
         }
 
-        /// <summary>Sets the state and marks a playback change. Returns the new version, which the events queued for the change carry.</summary>
+        /// <summary>Sets the state and returns the new <see cref="playbackVersion"/>, for the events of this change.</summary>
         int SetState(FrameVideoPlaybackState newState)
         {
             playbackState = newState;
             playbackVersion++;
             return playbackVersion;
         }
-
-        // Events. Each step (an update, Play, Pause, Stop, a seek, a Show, a keyed time) queues its events in this order:
-        // OnLooped once per wrap, OnStateChanged and the new state's event, OnSeeked, then OnFrameChanged and OnFrameReadLate.
-        // The queue is raised after the step has updated the state and the frame. A handler that changes playback queues its
-        // own events after the ones already queued, and frame events wait until no other event does, so every state change
-        // is reported before the frame playback lands on.
-        // Every state change is raised, in the order it happened, so each one's previous state is the last one reported.
-        // Two kinds of event go stale and are dropped: an OnLooped once playback changed since its step, and an OnFrameChanged
-        // once another frame has shown since. OnFrameReadLate always fires: the main thread did wait. The events fire in play mode only.
 
         void EnqueueStateChange(FrameVideoPlaybackState previous, FrameVideoPlaybackState current, int version)
         {
@@ -650,13 +655,14 @@ namespace Brian.FrameVideo
             if (!isInPlayMode)
                 return;
 
+            // Keep frame events apart, so every state change is reported first.
             if (pending.kind == PendingEventKind.Frame)
                 pendingFrames.Add(pending);
             else
                 pendingEvents.Add(pending);
         }
 
-        /// <summary>Queues the frame or error the last show left unreported, then raises everything queued, unless a raise is already under way.</summary>
+        /// <summary>Queues the events of the last show, then raises everything queued. Inside a handler, it only queues.</summary>
         void FlushEvents()
         {
             if (unreportedError != null)
@@ -678,12 +684,12 @@ namespace Brian.FrameVideo
 
             try
             {
-                // Handlers may queue more events, which this loop reaches in turn. Frame events wait for the others.
                 int nextEvent = 0;
                 int nextFrame = 0;
 
                 while (true)
                 {
+                    // Read the counts on each pass, because handlers can queue more events.
                     if (nextEvent < pendingEvents.Count)
                         RaisePending(pendingEvents[nextEvent++]);
                     else if (nextFrame < pendingFrames.Count)
@@ -705,11 +711,13 @@ namespace Brian.FrameVideo
             switch (pending.kind)
             {
                 case PendingEventKind.Looped:
+                    // Drop it when playback has changed since the wrap.
                     if (pending.version == playbackVersion)
                         Raise(OnLooped);
                     break;
 
                 case PendingEventKind.StateChange:
+                    // Never drop it, so each previous state is the last one reported.
                     Raise(OnStateChanged, pending.previous, pending.current);
                     RaiseStateEvent(pending.previous, pending.current);
                     break;
@@ -719,9 +727,11 @@ namespace Brian.FrameVideo
                     break;
 
                 case PendingEventKind.Frame:
+                    // Drop it when the surface has shown another frame, or nothing, since.
                     if (pending.sequence == shownFrameSequence)
                         Raise(OnFrameChanged, pending.frame);
 
+                    // Always raise it, because the main thread did wait.
                     if (pending.isReadLate)
                         Raise(OnFrameReadLate, pending.frame);
                     break;
@@ -751,7 +761,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        // Each handler is called on its own, so one that throws is logged and the handlers after it still run.
+        // Call each handler on its own, so one that throws doesn't stop the rest.
 
         void Raise(Action<FrameVideoSurface> handlers)
         {
@@ -811,11 +821,11 @@ namespace Brian.FrameVideo
         {
             PollBlendFrame();
 
-            // Shows a time that code wrote, after any Animator has written its keys this frame.
+            // Show a time set by code, after any Animator has written its keys.
             if (!usesClock)
                 ShowFields(time);
             else if (playbackState != FrameVideoPlaybackState.Playing)
-                ShowClockFrame(); // A paused, stopped or finished frame is pushed again, so a renderer target change applies to it.
+                ShowClockFrame(); // Set the frame again, because the renderer target may have changed.
             else if (isDriven || isExternalFrameStanding)
                 ShowHeldFrameOnNewTarget();
 
@@ -824,7 +834,7 @@ namespace Brian.FrameVideo
 
         void OnDidApplyAnimationProperties()
         {
-            // Unity sends this message after an Animator or the Animation window writes the surface's animated fields.
+            // Unity sends this after an Animator or the Animation window writes the animated fields.
             ShowCurrent();
             FlushEvents();
         }
@@ -832,7 +842,7 @@ namespace Brian.FrameVideo
 #if UNITY_EDITOR
         void OnValidate()
         {
-            // OnValidate also runs during import and deserialization, where reading files and creating textures is unsafe.
+            // Show it later. OnValidate also runs during imports, where reading files and creating textures is unsafe.
             EditorApplication.delayCall -= ShowAfterValidate;
             EditorApplication.delayCall += ShowAfterValidate;
         }
@@ -852,7 +862,7 @@ namespace Brian.FrameVideo
             if (needsImage)
                 Undo.AddComponent<FrameVideoImage>(gameObject);
 
-            // A built-in shader names its main texture _MainTex, not URP's _BaseMap.
+            // Built-in shaders call their main texture _MainTex, not _BaseMap.
             bool isBuiltInShader = TryGetComponent(out Renderer target) && target.sharedMaterial != null
                 && !target.sharedMaterial.HasProperty(textureProperty) && target.sharedMaterial.HasProperty("_MainTex");
             if (isBuiltInShader)
@@ -860,7 +870,7 @@ namespace Brian.FrameVideo
         }
 #endif
 
-        /// <summary>Shows the surface's own frame: the clock's once a playback call took over, otherwise <see cref="time"/>'s.</summary>
+        /// <summary>Shows the surface's own frame, from the clock or from <see cref="time"/>.</summary>
         void ShowCurrent()
         {
             if (usesClock)
@@ -880,11 +890,7 @@ namespace Brian.FrameVideo
             ShowOwnFrame(ClockFrame());
         }
 
-        /// <summary>
-        /// Shows <paramref name="ownFrame"/> of the serialized <see cref="video"/>,
-        /// unless a track drives the surface or a frame from a <see cref="Show"/> call still stands.
-        /// A change of renderer target applies to that held frame too.
-        /// </summary>
+        /// <summary>Shows <paramref name="ownFrame"/> of <see cref="video"/>, unless a track or a <see cref="Show"/> call picks the frame.</summary>
         void ShowOwnFrame(int ownFrame)
         {
             if (isDriven || isExternalFrameStanding)
@@ -900,8 +906,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The frame of <paramref name="frameVideo"/> at <paramref name="shownTime"/>, or -1 when it isn't baked.
-        /// Sets <see cref="shownFraction"/> to how far the time is past that frame, for a video baked with motion.
+        /// Returns the frame of <paramref name="frameVideo"/> at <paramref name="shownTime"/>, or -1 when it isn't baked.
+        /// Also sets <see cref="shownFraction"/>.
         /// </summary>
         int FrameOf(FrameVideo frameVideo, float shownTime)
         {
@@ -924,9 +930,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Moves the frame a track or a <see cref="Show"/> call holds to a changed renderer target: another
-        /// <see cref="textureProperty"/> or <see cref="materialIndex"/>, or a cleared property, which takes it off.
-        /// The old target gets its own look back first. Nothing happens while the target is the one already showing the frame.
+        /// Moves the frame of a track or a <see cref="Show"/> call to a new renderer, <see cref="textureProperty"/> or <see cref="materialIndex"/>.
         /// </summary>
         void ShowHeldFrameOnNewTarget()
         {
@@ -940,8 +944,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Shows <paramref name="frame"/> of <paramref name="frameVideo"/>, or nothing for -1 or an unbaked video,
-        /// then raises <see cref="OnFrameChanged"/> and <see cref="OnFrameReadLate"/> for a newly shown frame, or <see cref="OnError"/> when it can't be read.
+        /// Shows <paramref name="frame"/> of <paramref name="frameVideo"/>, or nothing for -1 or an unbaked video.
+        /// <see cref="FlushEvents"/> raises its events.
         /// </summary>
         void ShowFrame(FrameVideo frameVideo, int frame)
         {
@@ -955,14 +959,14 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            // A new import of the video writes its new frames to a new stream file, so a changed path means the shown frame is out of date.
+            // Compare the path too, because a new bake writes a new stream file.
             string streamPath = frameVideo.streamPath;
             bool isShown = frameVideo == shownVideo && frame == shownFrame && streamPath == shownStreamPath;
             bool isReadLate = false;
 
             if (!isShown)
             {
-                // The GPU path uploads only the stored blocks. Where the device can't place them, the CPU rebuilds and uploads the full frame.
+                // Upload only the stored blocks when the GPU can place them.
                 FrameVideoFrameLayout layout = LayoutFor(frameVideo);
                 bool placesOnGpu = layout == FrameVideoFrameLayout.StoredRuns;
                 EnsureReader(layout);
@@ -1002,17 +1006,17 @@ namespace Brian.FrameVideo
                 shownContentUv = new Rect(0, 0, FrameVideoPadding.ContentUvSize(header.contentWidth, header.width), FrameVideoPadding.ContentUvSize(header.contentHeight, header.height));
             }
 
-            // A motion video's next frame and field upload once the reader has them, which can be a few calls after the frame showed.
+            // Try on every call, because the reader may not have the next frame yet.
             if (reader != null)
                 frameTextures.UpdateNext(reader);
 
-            // Pushed on every call, so a filter mode change, an image added after the frame showed, or a new t takes effect.
+            // Push on every call, or a new filter mode, image or fraction wouldn't show.
             PushShownFrame(frameVideo);
 
             if (isShown)
                 return;
 
-            // The step that showed it queues its events after its state events.
+            // Leave the events for FlushEvents, because they come after the state events.
             shownFrameSequence++;
             hasUnreportedFrame = true;
             unreportedSequence = shownFrameSequence;
@@ -1020,7 +1024,7 @@ namespace Brian.FrameVideo
             isUnreportedFrameLate = isReadLate;
         }
 
-        /// <summary>Puts the shown frame, and for a motion video the next frame, the field and t, on the image and the renderer.</summary>
+        /// <summary>Sets the shown frame on the image and the renderer, with its motion values when it has them.</summary>
         void PushShownFrame(FrameVideo frameVideo)
         {
             frameTextures.SetFilterMode(frameVideo.filterMode);
@@ -1039,10 +1043,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// While the shown frame of a motion video waits for the next stored frame to blend toward, as after a jump or a scrub, uploads it once
-        /// the reader has it and pushes the frame again, then asks the editor to draw. Nothing else may show the surface again meanwhile:
-        /// a paused director or a scrubbed Timeline in edit mode evaluates once. Returns true when the blend started.
+        /// Uploads the next stored frame once the reader has it, so the shown frame blends toward it. Returns true when the blend started.
         /// </summary>
+        /// <remarks>
+        /// Call it on every update, because a paused director or a scrubbed Timeline shows a frame only once.
+        /// In edit mode, it also asks the editor to draw.
+        /// </remarks>
         internal bool PollBlendFrame()
         {
             bool isWaiting = reader != null && shownVideo != null && frameTextures.IsWaitingForNext(shownFraction);
@@ -1065,7 +1071,7 @@ namespace Brian.FrameVideo
         }
 
 #if UNITY_EDITOR
-        /// <summary>Polls for the blend frame in edit mode, where LateUpdate runs only when something else changes.</summary>
+        /// <summary>Polls in edit mode, where LateUpdate runs only when something else changes.</summary>
         void PollBlendFrameInEditor()
         {
             if (this == null || Application.isPlaying)
@@ -1076,8 +1082,7 @@ namespace Brian.FrameVideo
 #endif
 
         /// <summary>
-        /// Raises <see cref="OnError"/> for a frame of <paramref name="frameVideo"/> that couldn't be read,
-        /// once until a frame shows again or the video or its stream file changes.
+        /// Records an <see cref="OnError"/> for <see cref="FlushEvents"/> to raise, once per video and stream file until a frame shows again.
         /// </summary>
         void ReportError(FrameVideo frameVideo, int frame)
         {
@@ -1093,13 +1098,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets the frame texture on <paramref name="target"/>'s <see cref="textureProperty"/>, on the material slot <see cref="materialIndex"/> only,
-        /// through a material property block, and its scale and offset (the property's _ST vector) so the bake's padding is cropped.
-        /// The material's own tiling and offset stay.
+        /// Sets the frame on the <see cref="materialIndex"/> slot, through a material property block, and crops the bake's padding.
         /// </summary>
         void ShowOnRenderer(Renderer target)
         {
-            // With no property to show on, the frame set on the old one comes off.
+            // Without a property to show on, take the frame off the old one.
             if (string.IsNullOrEmpty(textureProperty))
             {
                 RestoreRenderer();
@@ -1124,7 +1127,7 @@ namespace Brian.FrameVideo
             if (propertyBlock == null)
                 propertyBlock = new MaterialPropertyBlock();
 
-            // A new renderer, slot or property name gets the frame; the one before gets its own look back.
+            // Give the old target its own look back before the frame moves.
             bool isNewTarget = target != shownRenderer || materialIndex != shownMaterialIndex || textureId != shownTextureId;
             if (isNewTarget)
             {
@@ -1139,13 +1142,12 @@ namespace Brian.FrameVideo
                 materialScaleOffset.z * shownContentUv.width,
                 materialScaleOffset.w * shownContentUv.height);
 
-            // Read first, so per-slot values other scripts set on this slot stay. A slot's own block replaces the renderer-wide
-            // block for that slot, and Unity doesn't merge the two, so renderer-wide values don't reach the slot while frames show.
+            // Read the block first to keep the values that other scripts set.
             target.GetPropertyBlock(propertyBlock, materialIndex);
             propertyBlock.SetTexture(textureId, texture);
             propertyBlock.SetVector(scaleOffsetId, scaleOffset);
 
-            // A motion shader reads the next frame, the field and t beside the frame. Other shaders ignore them.
+            // A motion shader reads these. Other shaders ignore them.
             if (frameTextures.hasMotionStream)
             {
                 propertyBlock.SetTexture(FrameVideoFrameTextures.NextId, frameTextures.next);
@@ -1169,7 +1171,7 @@ namespace Brian.FrameVideo
             shownScaleOffsetId = scaleOffsetId;
         }
 
-        /// <summary>Records what the material slot's property block held before the surface's first write to it.</summary>
+        /// <summary>Saves what the slot's property block held before the surface's first write.</summary>
         void CaptureSlot(Renderer target)
         {
             target.GetPropertyBlock(propertyBlock, materialIndex);
@@ -1180,11 +1182,7 @@ namespace Brian.FrameVideo
             slotScaleOffset = slotHadScaleOffset ? propertyBlock.GetVector(scaleOffsetId) : default;
         }
 
-        /// <summary>
-        /// Takes the surface's override off the material slot it last set a frame on. A slot that had no property block before
-        /// is cleared, so later edits to the material show. A slot that had one gets back what it held: its own texture and
-        /// scale and offset, or the material's, or the shader's declared default texture.
-        /// </summary>
+        /// <summary>Takes the frame off its material slot, and puts the earlier texture and scale and offset back.</summary>
         void RestoreRenderer()
         {
             Renderer target = shownRenderer;
@@ -1198,6 +1196,7 @@ namespace Brian.FrameVideo
 
             if (!slotHadBlock)
             {
+                // Clear the whole block, so later edits to the material show.
                 target.SetPropertyBlock(null, shownMaterialIndex);
                 return;
             }
@@ -1217,7 +1216,7 @@ namespace Brian.FrameVideo
             propertyBlock.SetTexture(shownTextureId, restoredTexture);
             propertyBlock.SetVector(shownScaleOffsetId, restoredScaleOffset);
 
-            // A block can't drop one property, so a motion shader on this slot gets t = 0 and samples the restored texture alone.
+            // Set the fraction to 0 instead, because a block can't drop one property.
             if (hadMotion)
             {
                 propertyBlock.SetVector(FrameVideoFrameTextures.ParamsId, Vector4.zero);
@@ -1227,7 +1226,7 @@ namespace Brian.FrameVideo
             target.SetPropertyBlock(propertyBlock, shownMaterialIndex);
         }
 
-        /// <summary>Returns the renderer's shared material at <paramref name="index"/>, or null. Fills <see cref="SharedMaterials"/>.</summary>
+        /// <summary>Returns the renderer's shared material at <paramref name="index"/>, or null. Also fills <see cref="SharedMaterials"/>.</summary>
         static Material SharedMaterialAt(Renderer target, int index)
         {
             target.GetSharedMaterials(SharedMaterials);
@@ -1238,7 +1237,7 @@ namespace Brian.FrameVideo
             return SharedMaterials[index];
         }
 
-        /// <summary>The default texture the material's shader declares for <paramref name="propertyName"/>, such as white or black.</summary>
+        /// <summary>Returns the default texture that the shader declares for <paramref name="propertyName"/>, or white without one.</summary>
         static Texture ShaderDefaultTexture(Material material, string propertyName)
         {
             Shader shader = material != null ? material.shader : null;
@@ -1274,12 +1273,10 @@ namespace Brian.FrameVideo
             return new Vector4(1, 1, 0, 0);
         }
 
-        /// <summary>
-        /// True when the surface may read files and create its texture: it is active and enabled, and it isn't part of an asset.
-        /// </summary>
+        /// <summary>Returns true when the surface can read files and create textures: active, enabled and not part of an asset.</summary>
         bool CanShow()
         {
-            // A surface that never becomes active gets no OnDisable, so anything it allocated would leak.
+            // Skip an inactive surface, because without an OnDisable its textures would leak.
             if (!isActiveAndEnabled)
                 return false;
 
@@ -1304,25 +1301,20 @@ namespace Brian.FrameVideo
             shownFrameSequence++;
         }
 
-        /// <summary>
-        /// With <see cref="compressedInMemory"/> set, opens the reader's stream file now, so loading its video into memory starts before the first play.
-        /// </summary>
+        /// <summary>Opens the stream file now when <see cref="compressedInMemory"/> is on, so it starts loading before the first play.</summary>
         void PrepareCompressedInMemory()
         {
             bool isWanted = compressedInMemory && video != null && video.isBaked && CanShow();
             if (!isWanted)
                 return;
 
-            // The reader the first frame will use, so the frame path keeps it and its loaded file.
+            // Use the first frame's layout, or that frame would replace this reader.
             EnsureReader(LayoutFor(video));
             reader.compressedInMemory = true;
             reader.Prepare(video);
         }
 
-        /// <summary>
-        /// The layout this surface reads <paramref name="frameVideo"/> in: stored runs where the GPU places the stored blocks,
-        /// otherwise expanded frames, which the CPU uploads whole.
-        /// </summary>
+        /// <summary>Returns the layout for <paramref name="frameVideo"/>: stored blocks when the GPU can place them, otherwise full frames.</summary>
         static FrameVideoFrameLayout LayoutFor(FrameVideo frameVideo)
         {
             if (FrameVideoGpuScatter.IsSupported(frameVideo.textureFormat))
@@ -1331,7 +1323,7 @@ namespace Brian.FrameVideo
             return FrameVideoFrameLayout.Expanded;
         }
 
-        /// <summary>Makes <see cref="reader"/> one that reads in <paramref name="layout"/>, replacing a reader with another layout.</summary>
+        /// <summary>Makes sure that <see cref="reader"/> uses <paramref name="layout"/>, and replaces one that doesn't.</summary>
         void EnsureReader(FrameVideoFrameLayout layout)
         {
             if (reader != null && reader.layout != layout)
@@ -1349,7 +1341,7 @@ namespace Brian.FrameVideo
             ShowNothing();
             DestroyTexture();
 
-            // A new reader reports a failure that still stands, so OnError can fire for it again.
+            // Let OnError fire again after the surface is enabled again.
             isErrorReported = false;
             errorVideo = null;
             errorStreamPath = null;

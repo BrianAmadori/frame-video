@@ -9,7 +9,7 @@ namespace Brian.FrameVideo.Tests
 {
     public class FrameVideoBakeSettingsTests
     {
-        /// <summary>Importer fields that steer the import itself rather than describe the bake, which the frame video doesn't keep.</summary>
+        /// <summary>The importer fields that control the import itself. The frame video doesn't keep them.</summary>
         static readonly string[] ImporterOnlyFields = { nameof(FrameVideoImporter.bakeApproved), nameof(FrameVideoImporter.wrapSettled) };
 
         static readonly FieldInfo[] SettingFields = typeof(FrameVideoBakeSettings).GetFields(BindingFlags.Public | BindingFlags.Instance);
@@ -32,7 +32,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EveryImporterSetting_IsInTheSettings()
         {
-            // A setting added to the importer and forgotten here would never reach the frame video, so the bake would use its default.
+            // Every importer setting must also be in FrameVideoBakeSettings, or the bake would use its default.
             HashSet<string> settings = new HashSet<string>();
             foreach (FieldInfo setting in SettingFields)
                 settings.Add(setting.Name);
@@ -63,7 +63,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Settings whose every field differs from its default, so a field that isn't copied shows.</summary>
+        /// <summary>Returns settings that all differ from their defaults, so a field that isn't copied shows up.</summary>
         internal static FrameVideoBakeSettings SampleSettings()
         {
             object boxed = new FrameVideoBakeSettings();

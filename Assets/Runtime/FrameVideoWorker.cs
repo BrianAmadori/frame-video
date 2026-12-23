@@ -5,11 +5,11 @@ using UnityEngine;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// The one background thread that reads frames ahead for every <see cref="FrameVideoReader"/>.
-    /// It starts with the first read request and stops when the last reader is disposed.
-    /// It touches no Unity object: it only reads files into byte buffers.
-    /// </summary>
+    /// <summary>Runs the background thread that reads frames ahead for every <see cref="FrameVideoReader"/>.</summary>
+    /// <remarks>
+    /// The thread starts with the first read request, and stops when the last reader is disposed.
+    /// It only fills byte buffers, because Unity objects can't be used off the main thread.
+    /// </remarks>
     static class FrameVideoWorker
     {
         struct ReadRequest
@@ -24,7 +24,7 @@ namespace Brian.FrameVideo
         static Thread WorkerThread;
         static int ReaderCount;
 
-        /// <summary>Counts a new reader, so the worker keeps running while it lives.</summary>
+        /// <summary>Counts a new reader. The worker runs until the last one is removed.</summary>
         public static void AddReader()
         {
             lock (Gate)
@@ -48,10 +48,7 @@ namespace Brian.FrameVideo
                 Stop();
         }
 
-        /// <summary>
-        /// Queues a read of one buffer slot of <paramref name="reader"/>. The reader skips the read when the slot's
-        /// generation has changed by the time the worker gets to it.
-        /// </summary>
+        /// <summary>Queues a read into one buffer slot. The read is skipped when the slot's generation changes before it starts.</summary>
         public static void Enqueue(FrameVideoReader reader, int slot, int generation)
         {
             lock (Gate)
@@ -68,10 +65,8 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Stops the worker thread and drops every queued read. Readers read a dropped frame themselves when they need it.
-        /// The next <see cref="Enqueue"/> starts a new thread.
-        /// </summary>
+        /// <summary>Stops the worker thread and drops every queued read. The next <see cref="Enqueue"/> starts a new thread.</summary>
+        /// <remarks>A reader that needs a dropped frame reads it itself.</remarks>
         public static void Stop()
         {
             Thread stopping;
@@ -120,8 +115,7 @@ namespace Brian.FrameVideo
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void StopOnPlayModeStart()
         {
-            // A project can enter play mode without a domain reload, so statics outlive play-mode changes.
-            // The reader count stays: it counts surfaces that still exist.
+            // Keep the reader count, because readers also survive without a domain reload.
             Stop();
         }
 

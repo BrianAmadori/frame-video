@@ -20,7 +20,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void DelaysOf4And6_BakeAt50FramesPerSecond()
         {
-            // gcd(4, 6, 4, 6) = 2 hundredths, so 100 / 2 = 50 frames per second.
+            // gcd(4, 6, 4, 6) = 2 hundredths, and 100 / 2 = 50.
             int[] delays = { 4, 6, 4, 6 };
 
             Assert.AreEqual("100/2", GifTiming.FrameRate(delays));
@@ -49,9 +49,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void DelaysOf3And10_BakeAt50FramesPerSecond()
         {
-            // gcd(3, 10) = 1 would bake at 100 frames per second, so the bake stops at 50.
-            // At 2 hundredths a frame: the second image starts at 3 / 2 = 1.5 frames, which rounds to 2, and the GIF ends at 13 / 2 = 6.5,
-            // which rounds to 7. So 7 frames: 2 of the first image, then 5 of the second, as ffmpeg's fps filter bakes them.
+            // gcd(3, 10) = 1, but the shortest frame time is 2 hundredths.
             int[] delays = { 3, 10 };
 
             Assert.AreEqual(2, GifTiming.FrameTime(delays));
@@ -75,7 +73,7 @@ namespace Brian.FrameVideo.Tests
         public void Read_UnknownBlockBeforeAnyFrame_Throws()
         {
             byte[] gif = Write(null, new[] { Frame(0, 10) }, null);
-            // The header, screen descriptor and 4-color table take 6 + 7 + 12 bytes, so the first block starts at 25.
+            // After the header (6), the screen descriptor (7) and the 4 colors (12).
             gif[25] = 0x00;
 
             Assert.Throws<InvalidDataException>(() => GifTiming.Read(new MemoryStream(gif)));
@@ -103,11 +101,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LoopCount_MapsToWrap()
         {
-            // 0 loops forever, and 1 or 5 loop a set number of times: each loops at least once, so each loops.
-            // No NETSCAPE2.0 block plays once, then holds its last frame.
+            // Any loop count loops at least once, and 0 loops forever.
             Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(0));
             Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(1));
             Assert.AreEqual(FrameVideoWrap.Loop, GifTiming.Wrap(5));
+            // Without a NETSCAPE2.0 block, a GIF plays once.
             Assert.AreEqual(FrameVideoWrap.Hold, GifTiming.Wrap(null));
         }
 
@@ -151,7 +149,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Read_LaterFrameThatOnlyKeepsPixels_IsOpaque()
         {
-            // An optimized GIF marks a transparent color in later frames so the pixels it doesn't change show the frame before.
+            // Optimized GIFs use a transparent color to keep the pixels of the frame before.
             TestGifs.Frame second = Frame(1, 10);
             second.transparentIndex = 3;
             second.disposal = 1;

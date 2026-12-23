@@ -5,8 +5,7 @@ using System.Threading;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Retries a file operation that fails because another process briefly holds the file, as an antivirus scan of a file that was
-    /// just written does on Windows.
+    /// Retries a file operation that fails while another process locks the file, as an antivirus does with new files on Windows.
     /// </summary>
     static class FrameVideoFileRetry
     {
@@ -14,9 +13,10 @@ namespace Brian.FrameVideo
         static readonly int[] Waits = { 50, 100, 200, 400, 800 };
 
         /// <summary>
-        /// Runs <paramref name="fileOperation"/>, and runs it again after a short wait each time it throws
-        /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>. Throws the last failure once the tries run out.
+        /// Runs <paramref name="fileOperation"/>, and tries again after a short wait each time it throws
+        /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>.
         /// </summary>
+        /// <remarks>Throws the last exception once the tries run out.</remarks>
         public static void WhileLocked(Action fileOperation)
         {
             for (int i = 0; i < Waits.Length; i++)
@@ -35,10 +35,8 @@ namespace Brian.FrameVideo
             fileOperation();
         }
 
-        /// <summary>
-        /// Deletes the file or folder at <paramref name="path"/> when it exists, retrying while it's locked.
-        /// Logs a warning instead of throwing when it still can't, since a leftover temp file breaks nothing.
-        /// </summary>
+        /// <summary>Deletes the file or folder at <paramref name="path"/>, if it exists, and retries while it's locked.</summary>
+        /// <remarks>When it still can't, logs a warning instead of throwing, because a leftover temp file doesn't break anything.</remarks>
         public static void DeleteLeftover(string path)
         {
             try

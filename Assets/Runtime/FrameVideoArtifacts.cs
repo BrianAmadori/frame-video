@@ -8,17 +8,19 @@ using UnityEditor.Experimental;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds the stream file the import of a video file wrote, among Unity's import results in the Library folder.
-    /// Call it on the main thread. Every use of Unity's import-result API goes through here, since that API is experimental and changes between Unity versions.
+    /// Finds the stream file that a video file's import wrote in Unity's Library folder.
     /// </summary>
+    /// <remarks>
+    /// Call it on the main thread.
+    /// Keep every use of Unity's import-result API in here, because it is experimental and changes between Unity versions.
+    /// </remarks>
     static class FrameVideoArtifacts
     {
-        /// <summary>The stream file found for each asset GUID, or null when its import wrote none.</summary>
+        /// <summary>The stream file's path for each asset GUID, or null when the import wrote none.</summary>
         static readonly Dictionary<string, string> StreamPathByGuid = new Dictionary<string, string>();
 
         /// <summary>
-        /// Returns the full path of the stream file the latest import of the asset <paramref name="guid"/> wrote,
-        /// or null when its import wrote none, as the import of an asset that isn't a frame video, or of a video whose bake failed.
+        /// Returns the full path of the stream file from the asset's latest import, or null when the import wrote none.
         /// </summary>
         public static string StreamPathOf(string guid)
         {
@@ -33,7 +35,7 @@ namespace Brian.FrameVideo
             return found;
         }
 
-        /// <summary>Forgets every stream file found so far. Call it once an asset imports, since an import writes a new file.</summary>
+        /// <summary>Clears the paths found so far. Call it after an asset imports, because the import writes a new file.</summary>
         public static void ForgetAll()
         {
             StreamPathByGuid.Clear();
@@ -41,8 +43,7 @@ namespace Brian.FrameVideo
 
         static string FindStreamPath(string guid)
         {
-            // LookupArtifact returns an ArtifactID before Unity 6000.4 and an ImportResultID from then on, which GetArtifactPaths takes in turn,
-            // so the result keeps an implicit type.
+            // Use var because Unity 6000.4 changed the return type from ArtifactID to ImportResultID.
             var importResult = AssetDatabaseExperimental.LookupArtifact(new ArtifactKey(new GUID(guid)));
             if (!importResult.isValid)
                 return null;
@@ -52,14 +53,14 @@ namespace Brian.FrameVideo
 
             for (int i = 0; i < paths.Length; i++)
             {
-                // A path names a virtual file, such as VirtualArtifacts/Primary/<guid>.fvstream. GetFullPath maps it to its file under
-                // Library/Artifacts, relative to the project folder, and a second GetFullPath makes that absolute.
+                // Each path is virtual, such as VirtualArtifacts/Primary/<guid>.fvstream.
                 bool isStream = paths[i].EndsWith(FrameVideoStreamFormat.FileExtension, StringComparison.OrdinalIgnoreCase);
                 if (!isStream)
                     continue;
 
-                // An import that declared its stream and then failed to write it still lists it, mapped to a file that doesn't exist.
+                // The first call maps the virtual path into Library/Artifacts, and the second makes it absolute.
                 string file = Path.GetFullPath(Path.GetFullPath(paths[i]));
+                // Check the file, because a failed import can still list it.
                 if (File.Exists(file))
                     return file;
             }

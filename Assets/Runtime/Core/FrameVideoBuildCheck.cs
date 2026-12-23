@@ -2,9 +2,7 @@ using System.Collections.Generic;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// What a build needs to know about one frame video to ship its stream file.
-    /// </summary>
+    /// <summary>What a build checks about a frame video before it ships the stream file.</summary>
     public struct FrameVideoBuildEntry
     {
         /// <summary>The frame video's name or asset path, for messages.</summary>
@@ -16,20 +14,14 @@ namespace Brian.FrameVideo
         /// <summary>True when a bake has written frames for it.</summary>
         public bool isBaked;
 
-        /// <summary>Why its stream file can't ship, such as a missing file, or null when the file is fine.</summary>
+        /// <summary>Why its stream file can't ship, such as a missing file. Null when it can.</summary>
         public string streamProblem;
     }
 
-    /// <summary>
-    /// Finds the frame videos whose stream files a build can't ship, so the build stops with a clear message
-    /// instead of a player that shows nothing.
-    /// </summary>
+    /// <summary>Finds the frame videos that a build can't ship, so it can stop with a clear message.</summary>
     public static class FrameVideoBuildCheck
     {
-        /// <summary>
-        /// Returns one message per problem among <paramref name="entries"/>, in their order: an unbaked frame video,
-        /// one with no stream ID, or a stream problem. Returns an empty list when all can ship.
-        /// </summary>
+        /// <summary>Returns one message per entry that can't ship, in order, or an empty list.</summary>
         public static List<string> FindProblems(IReadOnlyList<FrameVideoBuildEntry> entries)
         {
             List<string> problems = new List<string>();

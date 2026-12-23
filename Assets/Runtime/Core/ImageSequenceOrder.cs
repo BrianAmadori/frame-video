@@ -4,8 +4,7 @@ using System.IO;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Orders the files of an image sequence the way a person reads their names: numbers compare by value,
-    /// so <c>Ember_9</c> comes before <c>Ember_10</c>, which comes before <c>Ember_100</c>.
+    /// Sorts the files of an image folder in natural order, so <c>Ember_9</c> comes before <c>Ember_10</c>.
     /// </summary>
     public static class ImageSequenceOrder
     {

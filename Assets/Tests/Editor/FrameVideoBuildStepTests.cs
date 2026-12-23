@@ -90,7 +90,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Check_AStreamWithAnotherContentSizeOrFrameRate_StopsTheBuild()
         {
-            // The stream's header says 8x8 content at 10 fps. The frame video disagrees once in each.
+            // Each frame video differs in one field from its stream file (8x8 content, 10 fps).
             ember.contentWidth = 6;
             sunrise.framesPerSecond = 12;
 
@@ -182,7 +182,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Stop_ASecondBuildWithoutPrepare_StopsEvenAfterAPreparedOne()
         {
-            // The first build is prepared and checked. A second build whose step didn't run can't ride on the first one's state.
+            // A build whose step didn't run must stop, even after a prepared one.
             string staging = Path.Combine(folder, "Staging");
             FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, staging, path => { });
             FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true);
@@ -193,8 +193,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Stop_AfterABuildThatEndedBeforeItsCheck_StopsTheNextBuild()
         {
-            // The first build is prepared, then ends (its postprocess resets the state) without the check reading it.
+            // The first build ends before its check runs.
             FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
+            // The editor's next update resets the state.
             FrameVideoBuildStep.ResetState();
 
             Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneWindows64, () => true));
@@ -203,7 +204,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Stop_ABuildForAnotherTargetThanThePreparedOne_Stops()
         {
-            // A Windows build stopped between its step and its check. A later Linux build whose step didn't run can't use it.
+            // A stopped Windows build must not count for a Linux build.
             FrameVideoBuildStep.Prepare(new[] { ember }, BuildTarget.StandaloneWindows64, Path.Combine(folder, "Staging"), path => { });
 
             Assert.Throws<BuildFailedException>(() => FrameVideoBuildStep.StopOnProblems(BuildTarget.StandaloneLinux64, () => true));

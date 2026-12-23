@@ -9,35 +9,33 @@ namespace Brian.FrameVideo.Tests
     {
         const int Bc1TextureFormat = 10;
 
-        // Version 2 layout of an 8x8 BC1 stream: 11 fixed 32-bit fields (44 bytes), the 8-byte empty block, then 16 bytes per frame.
+        // The last of the 11 fixed 32-bit fields.
         const int CompressionPosition = 40;
+        // After the fixed fields (44 bytes) and BC1's empty block (8).
         const int TableStart = 44 + 8;
+        // Per frame: an 8-byte offset, its packed size and its unpacked size.
         const int TableEntrySize = 16;
 
-        // An 8x8 BC1 video of 3 frames stored as 1111, 0000 and 1001.
-        // Unpacked sizes are map bytes + stored blocks x 8: 2 + 32 = 34, 1 + 0 = 1, 4 + 16 = 20.
+        // Unpacked, a frame takes its map and 8 bytes per stored block.
         static readonly bool[][] ThreeFrames =
         {
-            new[] { true, true, true, true },
-            new[] { false, false, false, false },
-            new[] { true, false, false, true },
+            new[] { true, true, true, true },     // 2 + 32 = 34
+            new[] { false, false, false, false }, // 1 + 0 = 1
+            new[] { true, false, false, true },   // 4 + 16 = 20
         };
 
-        // Frame 0's 34 bytes, 00 04 then 01 x8, 02 x8, 03 x8, 04 x8, as one LZ4 block of 23 bytes:
-        // token 33 (3 literals 00 04 01, a match of 3 + 4 = 7 bytes at offset 1), token 13 (literal 02, 7 bytes at offset 1),
-        // token 13 (literal 03, 7 bytes at offset 1), token 80 (8 literals of 04). That's 3 + 7 + 1 + 7 + 1 + 7 + 8 = 34 bytes out.
+        // Frame 0's 34 bytes, as an LZ4 block of 23.
         static readonly byte[] FrameZeroPacked =
         {
-            0x33, 0x00, 0x04, 0x01, 0x01, 0x00,
-            0x13, 0x02, 0x01, 0x00,
-            0x13, 0x03, 0x01, 0x00,
-            0x80, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04,
+            0x33, 0x00, 0x04, 0x01, 0x01, 0x00,                   // 3 literals, then 3 + 4 = 7 bytes at offset 1
+            0x13, 0x02, 0x01, 0x00,                               // 1 literal, then 7 bytes at offset 1
+            0x13, 0x03, 0x01, 0x00,                               // 1 literal, then 7 bytes at offset 1
+            0x80, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, // 8 literals
         };
 
         [Test]
         public void WriteThenRead_GivesBackTheHeaderTableAndFrames()
         {
-            // Offsets are 0, 34 and 35. The header and table take 44 + 8 + 3 x 16 = 100 bytes, and the file 100 + 55 = 155.
             byte[] emptyBlock = new byte[8];
             FrameVideoStreamHeader written = new FrameVideoStreamHeader
             {
@@ -74,8 +72,8 @@ namespace Brian.FrameVideo.Tests
                 CollectionAssert.AreEqual(new long[] { 0, 34, 35 }, read.frameOffsets);
                 CollectionAssert.AreEqual(new[] { 34, 1, 20 }, read.packedFrameSizes);
                 CollectionAssert.AreEqual(new[] { 34, 1, 20 }, read.frameSizes);
-                Assert.AreEqual(100, read.frameDataStart);
-                Assert.AreEqual(155, stream.Length);
+                Assert.AreEqual(100, read.frameDataStart); // 44 + 8 + 3 x 16
+                Assert.AreEqual(155, stream.Length);       // 100 + 34 + 1 + 20
 
                 AssertFramesExpand(stream, read);
             }
@@ -84,7 +82,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteWithPacker_StoresPackedFramesAndReadsThemBack()
         {
-            // Frame 0 packs to 23 bytes. Frames 1 and 2 don't pack and stay at 1 and 20, so offsets are 0, 23 and 24, and the file 100 + 44 = 144.
+            // Only frame 0 packs, to 23 bytes.
             using (MemoryStream stream = new MemoryStream())
             {
                 FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, EightByEightHeader(3), TablePacker);
@@ -97,7 +95,7 @@ namespace Brian.FrameVideo.Tests
                 CollectionAssert.AreEqual(new long[] { 0, 23, 24 }, read.frameOffsets);
                 CollectionAssert.AreEqual(new[] { 23, 1, 20 }, read.packedFrameSizes);
                 CollectionAssert.AreEqual(new[] { 34, 1, 20 }, read.frameSizes);
-                Assert.AreEqual(144, stream.Length);
+                Assert.AreEqual(144, stream.Length); // 100 + 23 + 1 + 20
 
                 AssertFramesExpand(stream, read);
             }
@@ -106,7 +104,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteWithPacker_FrameThatDoesntShrink_IsStoredUnpacked()
         {
-            // A packer whose output never fits stores every frame unpacked: the same file as no packer but for the compression field.
+            // A packer that never helps changes only the compression field.
             byte[] withoutPacker = WriteThreeFramesToBytes(null);
             byte[] withPacker = WriteThreeFramesToBytes((source, sourceLength, destination, destinationLength) => sourceLength);
 
@@ -120,7 +118,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteWithFrameCountFoundAtTheEnd_GivesTheSameFileAsAKnownFrameCount([Values(false, true)] bool isPacked)
         {
-            // The same 3 frames written with no frame count up front give the same bytes, with a frame count of 3.
+            // The writer must count 3 frames, and write the same bytes.
             FrameVideoFramePacker packer = isPacked ? TablePacker : (FrameVideoFramePacker)null;
             FrameVideoStreamHeader known = EightByEightHeader(3);
             FrameVideoStreamHeader unknown = EightByEightHeader(0);
@@ -151,7 +149,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteFrame_RunsThatDontCoverTheFrame_Throws()
         {
-            // An 8x8 frame has 4 blocks, but these runs, 1 empty and 2 stored, cover only 3.
+            // 1 empty and 2 stored blocks cover only 3 of the 4.
             FrameVideoStreamHeader header = EightByEightHeader(0);
 
             using (MemoryStream stream = new MemoryStream())
@@ -167,7 +165,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_Version1File_ReadsAsUnpacked()
         {
-            // The header and table take 40 + 8 + 12 = 60 bytes. The one frame is the block map 04: a run of 4 empty blocks.
+            // The frame is the block map 04: 4 empty blocks.
             using (MemoryStream stream = new MemoryStream(Version1File(1)))
             {
                 FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
@@ -176,7 +174,7 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(FrameVideoStreamFormat.CompressionNone, read.compression);
                 CollectionAssert.AreEqual(new[] { 1 }, read.packedFrameSizes);
                 CollectionAssert.AreEqual(new[] { 1 }, read.frameSizes);
-                Assert.AreEqual(60, read.frameDataStart);
+                Assert.AreEqual(60, read.frameDataStart); // 40 + 8 + 12
 
                 byte[] packed = new byte[read.largestPackedFrameSize];
                 byte[] frameData = new byte[read.largestFrameSize];
@@ -204,7 +202,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_PackedSizeLargerThanFrameSize_Throws()
         {
-            // Frame 0's packed size, 23, sits after its 8-byte offset in the first table entry.
+            // 35 is more than the frame's 34 unpacked bytes.
             byte[] file = WriteThreeFramesToBytes(TablePacker);
             WriteInt(file, TableStart + 8, 35);
 
@@ -229,9 +227,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_FrameSizeLargerThanAFrameCanBe_Throws()
         {
-            // An 8x8 BC1 frame of 4 blocks takes at most 32 block bytes plus 5 x 5 map bytes, so 58 is too large.
-            // Only frame 2's unpacked size changes: its 20 stored bytes still fit the file, and a packed file allows a larger unpacked size.
+            // In a packed file, only the size limit can reject a larger unpacked size.
             byte[] file = WriteThreeFramesToBytes(TablePacker);
+            // A frame takes at most 32 bytes of blocks and 5 x 5 bytes of map.
             WriteInt(file, TableStart + TableEntrySize * 2 + 12, 58);
 
             using (MemoryStream stream = new MemoryStream(file))
@@ -243,7 +241,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void UnpackFrame_DamagedPackedFrame_Throws()
         {
-            // Frame 0's first token 33 becomes 3F: its match asks for 15 + 19 + 4 = 38 bytes, past the frame's 34.
+            // Token 3F asks for 15 + 19 + 4 = 38 bytes, past the frame's 34.
             byte[] file = WriteThreeFramesToBytes(TablePacker);
             file[100] = 0x3F;
 
@@ -294,7 +292,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Reads every frame through <see cref="FrameVideoStreamFormat.UnpackFrame"/> and asserts it expands to the frame written.</summary>
+        /// <summary>Asserts that every frame of the stream expands to the one that was written.</summary>
         internal static void AssertFramesExpand(Stream stream, FrameVideoStreamHeader read)
         {
             byte[] packed = new byte[read.largestPackedFrameSize];
@@ -311,7 +309,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>A one-frame 8x8 BC1 file in the version 1 layout, with <paramref name="version"/> written as its version.</summary>
+        /// <summary>Returns a one-frame 8x8 BC1 file in the version 1 layout, with <paramref name="version"/> as its version.</summary>
         static byte[] Version1File(int version)
         {
             using (MemoryStream stream = new MemoryStream())
@@ -360,7 +358,7 @@ namespace Brian.FrameVideo.Tests
             };
         }
 
-        /// <summary>The unpacked bytes of one of <see cref="ThreeFrames"/>: its block map, then its stored blocks.</summary>
+        /// <summary>Returns a frame's unpacked bytes: its block map, then its stored blocks.</summary>
         static byte[] FrameBytes(int frame)
         {
             using (MemoryStream stream = new MemoryStream())
@@ -380,7 +378,7 @@ namespace Brian.FrameVideo.Tests
 
         static byte[] StoredBlockData(int frame, bool[] storedBlocks)
         {
-            // Each stored block of 8 bytes holds frame * 16 + block + 1, back to back.
+            // A stored block's bytes are all frame * 16 + block + 1.
             byte[] bytes = new byte[32];
             int cursor = 0;
 

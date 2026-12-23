@@ -4,9 +4,8 @@ using Brian.FrameVideo;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-/// <summary>
-/// The first scene's only object. Reads the command line, sets the cache before any surface opens a reader, then loads the video's scene.
-/// </summary>
+/// <summary>Reads the command line, sets the cache's limit, then loads the video's scene.</summary>
+/// <remarks>The limit has to be set before any surface opens a reader.</remarks>
 public class StreamBenchBoot : MonoBehaviour
 {
     void Start()
@@ -23,22 +22,20 @@ public class StreamBenchBoot : MonoBehaviour
 /// <summary>The bench's command line.</summary>
 public static class StreamBenchArgs
 {
-    /// <summary>ember or sunrise, from -video.</summary>
+    /// <summary>The video to play, ember or sunrise, from -video.</summary>
     public static string video = "ember";
 
     /// <summary>Names the output files, from -benchLabel.</summary>
     public static string label = "bench";
 
-    /// <summary>The cache's largest shared file in bytes, from -cacheLimit. -1 keeps the default. 0 turns the cache off.</summary>
+    /// <summary>The largest stream file, in bytes, that the cache loads for an Auto video, from -cacheLimit.</summary>
+    /// <remarks>0 plays Auto videos from disk. A negative value keeps the project's limit.</remarks>
     public static long cacheLimit = -1;
 
-    /// <summary>True for -heapProbe: load cycles that measure the managed heap, instead of the two timed loops.</summary>
+    /// <summary>True for -heapProbe, which measures the managed heap instead of playing the two loops.</summary>
     public static bool isHeapProbe;
 
-    /// <summary>
-    /// True for -heapDiagnose, which also turns on the heap probe: a full collection after each cycle, then a check of whether the
-    /// earlier loads' bytes are still alive.
-    /// </summary>
+    /// <summary>True for -heapDiagnose, a heap probe that also checks whether the earlier loads' bytes are still alive.</summary>
     public static bool isHeapDiagnose;
 
     public static void Read()

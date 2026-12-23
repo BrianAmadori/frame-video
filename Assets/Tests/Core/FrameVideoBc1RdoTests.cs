@@ -3,11 +3,12 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// The BC1 rate-distortion pass. Most tests use solid blocks: color 0 = red r5 in 5:6:5 (r5 &lt;&lt; 11), color 1 = 0, every selector 0,
-    /// so all 16 pixels decode to red r5 &lt;&lt; 3 | r5 &gt;&gt; 2, opaque. r5 16 is red 132, r5 17 is red 140.
-    /// The pass picks the least of 2 x error + lambda x half bytes: 16 for a block's own bytes, 1 to copy the block just before, 4 to copy one further back.
-    /// </summary>
+    /// <summary>Tests the BC1 rate-distortion pass, mostly on blocks of one solid red.</summary>
+    /// <remarks>
+    /// In a solid block, color 1 and every selector are 0. Color 0 is a 5-bit red, which widens as r5 &lt;&lt; 3 | r5 &gt;&gt; 2:
+    /// 16 is 132, and 17 is 140.
+    /// A choice costs 2 x error + lambda x half bytes: 16 for the block's own bytes, 1 to copy the block just before, 4 to copy an older one.
+    /// </remarks>
     public unsafe class FrameVideoBc1RdoTests
     {
         const int Opaque = 255;
@@ -15,13 +16,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_FourColorMode_MixesThirdsAndIsOpaque()
         {
-            // Color 0 = 0xF800 (red 255) is above color 1 = 0x001F (blue 255). Selectors 0, 1, 2, 3 repeat: 0b11100100 per 4 pixels.
-            // Color 2 = (2 x 255 + 0 + 1) / 3 = 170 red and (0 + 255 + 1) / 3 = 85 blue. Color 3 is the mirror: 85 red, 170 blue.
+            // Color 0 (red) is above color 1 (blue), so the block mixes thirds.
             byte[] block = Block(0xF800, 0x001F, 0xE4E4E4E4);
             byte[] rgba = Decode(block);
 
+            // 0xE4 selects colors 0 to 3 in turn.
             AssertPixel(rgba, 0, 255, 0, 0, Opaque);
             AssertPixel(rgba, 1, 0, 0, 255, Opaque);
+            // (2 x 255 + 1) / 3 = 170 red, and (255 + 1) / 3 = 85 blue.
             AssertPixel(rgba, 2, 170, 0, 85, Opaque);
             AssertPixel(rgba, 3, 85, 0, 170, Opaque);
             AssertPixel(rgba, 15, 85, 0, 170, Opaque);
@@ -30,12 +32,13 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_ThreeColorMode_MixesHalfAndColorThreeIsTransparentBlack()
         {
-            // Color 0 = 0x001F is not above color 1 = 0xF800, so color 2 = (255 + 0 + 1) / 2 = 128 for red and blue, and color 3 is 0, 0, 0, 0.
+            // Color 0 isn't above color 1, so color 2 is halfway and color 3 is transparent.
             byte[] block = Block(0x001F, 0xF800, 0xE4E4E4E4);
             byte[] rgba = Decode(block);
 
             AssertPixel(rgba, 0, 0, 0, 255, Opaque);
             AssertPixel(rgba, 1, 255, 0, 0, Opaque);
+            // (255 + 1) / 2 = 128.
             AssertPixel(rgba, 2, 128, 0, 128, Opaque);
             AssertPixel(rgba, 3, 0, 0, 0, 0);
         }
@@ -43,16 +46,16 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Apply_LambdaZero_LeavesEveryByteEvenWhenAnEarlierBlockIsCloser()
         {
-            // Block 1's pixels are red 138, but its own bytes decode to 132: error 16 x 6^2 = 576. Block 0's bytes decode to 140: error 16 x 2^2 = 64.
-            // The cost alone would copy block 0 even at lambda 0 (2 x 64 + 0 < 2 x 576 + 0), so only the early return keeps the bytes.
+            // The cost alone would copy block 0 at lambda 0. The early return prevents that.
             byte[] blocks = Concat(Red(17), Red(16));
+            // Block 1's own bytes err 16 x 6^2 = 576, and block 0's 16 x 2^2 = 64.
             byte[] pixels = Concat(RedPixels(140, Opaque), RedPixels(138, Opaque));
             byte[] before = (byte[])blocks.Clone();
 
             Assert.AreEqual(0, Apply(blocks, pixels, 0));
             CollectionAssert.AreEqual(before, blocks);
 
-            // At lambda 1, copying block 0 costs 2 x 64 + 1 = 129 against 2 x 576 + 16 = 1168 for its own bytes.
+            // The copy costs 2 x 64 + 1 = 129 against 2 x 576 + 16 = 1168.
             Assert.AreEqual(1, Apply(blocks, pixels, 1));
             CollectionAssert.AreEqual(Concat(Red(17), Red(17)), blocks);
         }
@@ -61,11 +64,11 @@ namespace Brian.FrameVideo.Tests
         [TestCase(137, true)]
         public void Apply_CopiesTheBlockBefore_OnlyWhenLambdaPaysForTheError(int lambda, bool copies)
         {
-            // Block 1 is red 140 and its own bytes are exact: cost 0 + 16 x lambda. Copying block 0 (red 132) errs 16 x 8^2 = 1024: cost 2048 + lambda.
-            // The copy wins when 2048 + lambda < 16 x lambda, so above lambda 2048 / 15 = 136.5.
+            // Block 1's own bytes cost 16 x lambda, and a copy 2 x 16 x 8^2 + lambda.
             byte[] blocks = Concat(Red(16), Red(17));
             byte[] pixels = Concat(RedPixels(132, Opaque), RedPixels(140, Opaque));
 
+            // So the copy wins above lambda 2048 / 15 = 136.5.
             int changed = Apply(blocks, pixels, lambda);
 
             byte[] expected = copies ? Concat(Red(16), Red(16)) : Concat(Red(16), Red(17));
@@ -73,18 +76,17 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(copies ? 1 : 0, changed);
         }
 
-        [TestCase(63, true)]
-        [TestCase(64, false)]
+        [TestCase(63, true)]  // block 0 is 64 back
+        [TestCase(64, false)] // block 0 is 65 back
         public void Apply_CopiesABlockOnlyWithinTheWindowOf64(int fillers, bool copies)
         {
-            // Block 0 is red 132. Green fillers follow, then a red 140 block, 1 + fillers blocks after block 0.
-            // With 63 fillers block 0 is 64 back, inside the window: copying it costs 2 x 1024 + 4 x 1000 = 6048, under 16 x 1000 for its own bytes.
-            // With 64 it's 65 back. A green filler errs 16 x (140^2 + 255^2) per pixel set, far too much, so the block keeps its bytes.
+            // Red 132, then the green fillers, then red 140.
             int count = fillers + 2;
             byte[] blocks = new byte[count * 8];
             byte[] pixels = new byte[count * 64];
             Put(blocks, 0, Red(16));
             Put(pixels, 0, RedPixels(132, Opaque));
+            // The last block never takes a filler, which errs 16 x (140^2 + 255^2).
             for (int i = 1; i <= fillers; i++)
             {
                 Put(blocks, i * 8, Block(63 << 5, 0, 0));
@@ -94,6 +96,7 @@ namespace Brian.FrameVideo.Tests
             Put(blocks, (count - 1) * 8, Red(17));
             Put(pixels, (count - 1) * 64, RedPixels(140, Opaque));
 
+            // Copying block 0 costs 2 x 1024 + 4 x 1000 = 6048, under 16 x 1000.
             Apply(blocks, pixels, 1000);
 
             byte[] last = new byte[8];
@@ -104,14 +107,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Apply_WithAlpha_OpaqueBlockNeverTakesATransparentBlock()
         {
-            // Block 0 is in 3-color mode (color 0 = 0 is not above color 1 = 1) with every selector 3: transparent black, as are its pixels.
-            // Block 1's pixels are opaque black, and its own bytes (both colors 0, selectors 0) decode to opaque black: error 0.
-            // Red, green and blue match, so only alpha tells them apart: copying errs 16 x 255^2 = 1,040,400, and would need lambda above 2 x 1,040,400 / 15.
+            // Color 0 isn't above color 1, so selector 3 is transparent black.
             byte[] transparent = Block(0x0000, 0x0001, 0xFFFFFFFF);
+            // Selector 0 is opaque in both modes.
             byte[] opaqueBlack = Block(0x0000, 0x0000, 0);
             byte[] blocks = Concat(transparent, opaqueBlack);
             byte[] pixels = Concat(Pixels(0, 0, 0, 0), Pixels(0, 0, 0, Opaque));
 
+            // Only alpha differs. A copy needs a lambda above 2 x 16 x 255^2 / 15 = 138,720.
             Assert.AreEqual(0, Apply(blocks, pixels, 100000, true));
             CollectionAssert.AreEqual(Concat(transparent, opaqueBlack), blocks);
         }
@@ -119,7 +122,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Apply_WithAlpha_TransparentBlockNeverTakesAnOpaqueBlock()
         {
-            // The mirror of the test above: the opaque block comes first, and the transparent block after it keeps its own bytes.
+            // The mirror of the test above, with the transparent block second.
             byte[] transparent = Block(0x0000, 0x0001, 0xFFFFFFFF);
             byte[] opaqueBlack = Block(0x0000, 0x0000, 0);
             byte[] blocks = Concat(opaqueBlack, transparent);
@@ -132,7 +135,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Apply_WithAlpha_TransparentBlockTakesAnotherTransparentBlock()
         {
-            // Two different 3-color blocks that both decode to transparent black: error 0 either way, and a copy costs 1 half byte against 16.
+            // Both blocks decode to transparent black, so a copy has no error and costs less.
             byte[] first = Block(0x0000, 0x0001, 0xFFFFFFFF);
             byte[] second = Block(0x0000, 0x0002, 0xFFFFFFFF);
             byte[] blocks = Concat(first, second);
@@ -142,17 +145,16 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(Concat(first, first), blocks);
         }
 
+        // Without alpha, a copy wins above lambda 2 x 16 x (8^2 + 4^2 + 8^2) / 15 = 307.2.
         [TestCase(false, 307, false)]
         [TestCase(false, 308, true)]
+        // With alpha, the own bytes err 16 x 255^2, so even lambda 1 swaps them.
         [TestCase(true, 1, true)]
         public void Apply_OpaqueNearBlack_SelectorThreeIsWeighedAsTheBlackItShows(bool hasAlpha, int lambda, bool copies)
         {
-            // An opaque frame of near-black blocks. Block 0 is red 8, green 4, blue 8 (5:6:5 0x0821, selectors 0), its pixels the same.
-            // Block 1's pixels are opaque black, and its own bytes are in 3-color mode with every selector 3: transparent black, black on an opaque texture.
-            // Opaque video, alpha left out: its own bytes err 0, and copying block 0 errs 16 x (8^2 + 4^2 + 8^2) = 2,304.
-            // The copy wins only when 2 x 2,304 + lambda < 16 x lambda, above lambda 4,608 / 15 = 307.2, for its color alone.
-            // With alpha, its own bytes would err 16 x 255^2 = 1,040,400, so even lambda 1 would swap it, for its alpha alone.
+            // 0x0821 is red 8, green 4 and blue 8.
             byte[] nearBlack = Block(0x0821, 0, 0);
+            // Selector 3 is transparent black, which an opaque texture shows as black.
             byte[] selectorThree = Block(0x0000, 0x0001, 0xFFFFFFFF);
             byte[] blocks = Concat(nearBlack, selectorThree);
             byte[] pixels = Concat(Pixels(8, 4, 8, Opaque), Pixels(0, 0, 0, Opaque));
@@ -169,21 +171,20 @@ namespace Brian.FrameVideo.Tests
         [TestCase(16, true)]
         public void Apply_SyntheticFrame_EveryBlockIsAnEarlierBlocksBytesAndStaysInTheErrorBound(int lambda, bool hasAlpha)
         {
-            // Random BC1 blocks in both modes, each pixel its block's decode plus noise of up to 12 per channel, alpha left as decoded.
-            // A block keeps its own bytes, or takes the bytes a block up to 64 before it holds once the pass is done with it, so the frame stays valid BC1.
-            // A block changes only when 2 x new error + lambda x 1 or 4 < 2 x own error + lambda x 16, so its error grows by less than 15 / 2 x lambda.
+            // Each block must end with its own bytes or an earlier block's, to stay valid BC1.
             const int Count = 300;
             Random random = new Random(lambda);
             byte[] own = new byte[Count * 8];
             byte[] pixels = new byte[Count * 64];
             for (int i = 0; i < Count; i++)
             {
-                // A few colors repeat, so copies find close blocks.
+                // A few colors repeat in both BC1 modes, so copies find close blocks.
                 int color0 = random.Next(4) * 0x2104 + random.Next(2);
                 int color1 = random.Next(4) * 0x0841;
                 Put(own, i * 8, Block(color0, color1, (uint)random.Next() << 1 ^ (uint)random.Next()));
 
                 byte[] decoded = Decode(Slice(own, i * 8, 8));
+                // The decoded pixel, plus noise of up to 12 per color channel.
                 for (int p = 0; p < 64; p++)
                 {
                     pixels[i * 64 + p] = p % 4 == 3 ? decoded[p] : (byte)Math.Clamp(decoded[p] + random.Next(-12, 13), 0, 255);
@@ -202,6 +203,7 @@ namespace Brian.FrameVideo.Tests
                 if (!isOwn)
                     differing++;
 
+                // Use the final bytes of the earlier blocks, because a copy takes those.
                 bool isEarlier = false;
                 for (int from = Math.Max(0, i - 64); from < i && !isOwn && !isEarlier; from++)
                 {
@@ -212,6 +214,7 @@ namespace Brian.FrameVideo.Tests
 
                 int newError = Error(Decode(final), Slice(pixels, i * 64, 64), hasAlpha);
                 int ownError = Error(Decode(original), Slice(pixels, i * 64, 64), hasAlpha);
+                // A copy saves at most 15 x lambda, so twice the error can't grow by more.
                 Assert.Less(2 * newError, 2 * ownError + 15 * lambda, $"block {i}");
             }
 
@@ -222,8 +225,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CopyBlockPixels_TakesEachSlotsFourRowsInOrder()
         {
-            // An 8x8 chunk is 2 blocks wide, 32 bytes a row, and each pixel byte holds its own index. Slot 3 is column 1 of block row 1:
-            // its rows start at 1 x 4 x 32 + 1 x 16 = 144, then 176, 208 and 240, 16 bytes each.
+            // 2 blocks wide, 32 bytes per row, and each byte holds its own index.
             FrameVideoChunk chunk = new FrameVideoChunk { pixels = new byte[256], width = 8, height = 8, blockCount = 4 };
             for (int i = 0; i < 256; i++)
             {
@@ -233,6 +235,7 @@ namespace Brian.FrameVideo.Tests
             byte[] destination = new byte[70];
             FrameVideoBlockPacker.CopyBlockPixels(chunk, 3, 1, destination, 6);
 
+            // Slot 3 is column 1 of block row 1: 4 x 32 + 16 = 144.
             for (int row = 0; row < 4; row++)
             {
                 for (int i = 0; i < 16; i++)

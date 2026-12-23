@@ -30,20 +30,19 @@ namespace Brian.FrameVideo
     /// <summary>
     /// Packs one LZ4 block with LZ4's high-compression levels 3 to 9, the hash-chain search of LZ4 1.9.4's <c>lz4hc.c</c>, ported line for line.
     /// It writes the same bytes as liblz4 1.9.4's <c>LZ4_compress_HC_extStateHC</c> and K4os.Compression.LZ4 1.3.8 at the same level.
-    /// The bake packs frames at level 9 with it, as Burst-compiled code when com.unity.burst is installed.
     /// </summary>
     /// <remarks>
-    /// Plain pointer code with no managed objects, so Burst compiles it, and it allocates nothing: the caller passes <see cref="StateSize"/> bytes of state,
+    /// Burst can compile the code, because it has no managed objects. It doesn't allocate, so the caller passes <see cref="StateSize"/> bytes of state,
     /// one per thread, which every call clears. Each call packs one block from a fresh state, with no dictionary, so <c>lz4hc.c</c>'s dictionary
     /// and external-dictionary branches can't run and are left out: every match index is at or past the block's first index.
     /// Levels 10 to 12 use LZ4's optimal parser, which this doesn't port.
     /// </remarks>
     public static unsafe class FrameVideoLz4HcEncoder
     {
-        /// <summary>The lowest level this packs.</summary>
+        /// <summary>The lowest level that the port supports.</summary>
         public const int MinLevel = 3;
 
-        /// <summary>The highest level this packs.</summary>
+        /// <summary>The highest level that the port supports.</summary>
         public const int MaxLevel = 9;
 
         const int MinMatch = 4;
@@ -60,7 +59,7 @@ namespace Brian.FrameVideo
         const int ChainTableSize = 1 << 16;
         const int MaxInputSize = 0x7E000000;
 
-        /// <summary>The bytes of state each call needs: the hash table, then the chain table.</summary>
+        /// <summary>The bytes of state that each call needs: the hash table, then the chain table.</summary>
         public const int StateSize = HashTableSize * sizeof(uint) + ChainTableSize * sizeof(ushort);
 
         /// <summary>The largest packed size of <paramref name="sourceLength"/> bytes, LZ4's <c>LZ4_compressBound</c>, or 0 for a size LZ4 can't pack.</summary>
@@ -73,17 +72,20 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Packs <paramref name="sourceLength"/> bytes at <paramref name="source"/> as one LZ4 block into <paramref name="destination"/>,
-        /// and returns the packed size, or 0 when it doesn't fit in <paramref name="destinationCapacity"/> bytes or the level is out of range.
+        /// Packs <paramref name="source"/> into <paramref name="destination"/> as one LZ4 block. Returns the packed size, or 0 when it can't pack it.
         /// </summary>
-        /// <param name="level"><see cref="MinLevel"/> to <see cref="MaxLevel"/>. The bake uses 9.</param>
-        /// <param name="state"><see cref="StateSize"/> bytes, which this overwrites. Not shared with a call running at the same time.</param>
+        /// <remarks>
+        /// It can't pack a block that doesn't fit in <paramref name="destinationCapacity"/> bytes, a source that is empty or too large,
+        /// or a level that is out of range.
+        /// </remarks>
+        /// <param name="level">From <see cref="MinLevel"/> to <see cref="MaxLevel"/>.</param>
+        /// <param name="state"><see cref="StateSize"/> bytes, which this overwrites. Calls at the same time can't share them.</param>
         public static int Encode(byte* source, int sourceLength, byte* destination, int destinationCapacity, int level, byte* state)
         {
             if (level < MinLevel || level > MaxLevel)
                 return 0;
 
-            // liblz4 packs an empty input into one token byte. K4os, which packed the bake's frames before, returns 0, and so does this.
+            // Return 0 for an empty input like K4os.Compression.LZ4, although liblz4 writes a token byte.
             if (sourceLength == 0 || (uint)sourceLength > MaxInputSize)
                 return 0;
 
@@ -111,10 +113,7 @@ namespace Brian.FrameVideo
             return CompressHashChain(ref context, source, destination, sourceLength, destinationCapacity, maxNbAttempts, isLimited);
         }
 
-        /// <summary>
-        /// Packs the first <paramref name="sourceLength"/> bytes of <paramref name="source"/> as one LZ4 block into <paramref name="destination"/>,
-        /// as <see cref="Encode(byte*, int, byte*, int, int, byte*)"/> does, as managed code.
-        /// </summary>
+        /// <summary>Packs one LZ4 block like <see cref="Encode(byte*, int, byte*, int, int, byte*)"/>, but always as managed code.</summary>
         /// <param name="state"><see cref="StateSize"/> bytes, which this overwrites.</param>
         public static int Encode(byte[] source, int sourceLength, byte[] destination, int destinationCapacity, int level, byte[] state)
         {
@@ -390,7 +389,7 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                // Pattern analysis, on for levels 9 and up. Chain swap is off, so the match chain position is always 0.
+                // Look for repeated patterns at level 9. Without chain swap, the match chain position is 0.
                 uint distNextMatch = chainTable[(ushort)matchIndex];
                 if (patternAnalysis && distNextMatch == 1)
                 {
@@ -622,7 +621,7 @@ namespace Brian.FrameVideo
                     ml = ml0;
                 }
 
-                // Here, start0 == ip. A first match too small is removed.
+                // Drop the first match when the second one starts less than 3 bytes after it.
                 if (start2 - ip < 3)
                 {
                     ml = ml2;
@@ -632,7 +631,7 @@ namespace Brian.FrameVideo
                 }
 
                 Search3:
-                // ml2 > ml1, and ip1 + 3 <= ip2, usually < ip1 + ml1.
+                // Match 2 is usually longer, starts 3 or more bytes after match 1, and overlaps it.
                 if (start2 - ip < OptimalMl)
                 {
                     int newMl = ml;
@@ -651,7 +650,7 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                // Now start2 = ip + newMl, with newMl = min(ml, OptimalMl = 18).
+                // Now start2 is at least min(ml, OptimalMl) past ip, unless that would leave ml2 under MinMatch.
                 if (start2 + ml2 <= mflimit)
                     ml3 = InsertAndGetWiderMatch(ref context, start2 + ml2 - 3, start2, matchlimit, ml2, ref ref3, ref start3, maxNbAttempts, patternAnalysis);
                 else

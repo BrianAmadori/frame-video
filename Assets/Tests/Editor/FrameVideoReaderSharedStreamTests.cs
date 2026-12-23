@@ -9,8 +9,7 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Several readers on one frame video, through <see cref="FrameVideoStreamCache"/>: the second reader loads the stream once,
-    /// and every reader moves to the shared bytes.
+    /// Reads one frame video with several readers. The second one loads the stream file into memory, and they all share it.
     /// </summary>
     public class FrameVideoReaderSharedStreamTests
     {
@@ -70,7 +69,7 @@ namespace Brian.FrameVideo.Tests
             second.Take(video, 0);
             Assert.IsTrue(SharedOf(first).sharedStream.WaitForLoad(LoadTimeout));
 
-            // Frame 6 is past the 4 frames each ring holds, so each reader reads again, now from the shared bytes.
+            // Frame 6 isn't buffered, so both read again, from memory.
             byte[] expected = ExpectedFrame(video, 6);
             CollectionAssert.AreEqual(expected, first.Take(video, 6));
             CollectionAssert.AreEqual(expected, second.Take(video, 6));
@@ -184,7 +183,7 @@ namespace Brian.FrameVideo.Tests
             return (FrameVideoStreamCache.SharedStream)stream;
         }
 
-        /// <summary>Reads frame <paramref name="frame"/> straight from the video's stream file and expands it, as a reader would.</summary>
+        /// <summary>Reads <paramref name="frame"/> from the video's stream file and expands it, like a reader would.</summary>
         static byte[] ExpectedFrame(FrameVideo video, int frame)
         {
             using (FileStream stream = File.OpenRead(video.streamPath))

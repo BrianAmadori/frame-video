@@ -9,7 +9,7 @@ namespace Brian.FrameVideo.Tests
 {
     public class FrameVideoStreamCacheTests
     {
-        // The cache never parses the files it shares, so these tests use plain byte files of a chosen size.
+        // The cache never parses the files, so plain bytes are enough.
         const int FirstFileSize = 155;
         const int SecondFileSize = 102;
         const int LoadTimeout = 5000;
@@ -227,7 +227,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Load_ThatFails_GivesItsBytesBackSoASecondVideoFitsAndALaterAcquireLoadsIt()
         {
-            // Windows refuses to open a file another handle holds with FileShare.None, as when a tool has it locked for a moment.
+            // A locked file makes the load fail.
             Assume.That(Environment.OSVersion.Platform, Is.EqualTo(PlatformID.Win32NT), "Only Windows enforces FileShare.None.");
             string firstPath = WriteFile("first.fvstream", FirstFileSize, 1);
             string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
@@ -245,14 +245,14 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, HeldBytesSinceStart());
             Assert.AreEqual(loadedCountAtStart, FrameVideoStreamCache.loadedCount);
 
-            // The failed load's share of the budget is free again, so the second video fits.
+            // The failed load gave its budget back.
             FrameVideoSharedStream second = Acquire(secondPath);
             Acquire(secondPath);
             Assert.IsTrue(second.WaitForLoad(LoadTimeout));
             Assert.IsTrue(second.isLoaded);
             Assert.AreEqual(SecondFileSize, HeldBytesSinceStart());
 
-            // With the file free and room in the budget, the next reader of the first video starts its load again.
+            // The file is free again, so the next reader starts the load.
             Release(second);
             Release(second);
             Assert.AreSame(first, Acquire(firstPath));
@@ -437,7 +437,7 @@ namespace Brian.FrameVideo.Tests
             string path = WriteFile("first.fvstream", FirstFileSize, 1);
             FrameVideoSharedStream shared = null;
 
-            // Opened on another thread, so no stale pointer on this thread's stack keeps the streams alive.
+            // Open on another thread, or this thread's stack could keep the streams alive.
             Thread opener = new Thread(() => shared = OpenAndForget(path));
             opener.Start();
             opener.Join();
@@ -463,13 +463,13 @@ namespace Brian.FrameVideo.Tests
             return first.sharedStream;
         }
 
-        // Load types. The sizes stand for megabytes at 1 KB each: the cache works in bytes, and a 20 KB file loads quickly.
+        // Stands for a megabyte, because a 20 KB file loads quickly.
         const int Kilobyte = 1024;
 
         [Test]
         public void Acquire_FourClipsPastTheBudget_AutoStopsAndCompressedInMemoryLoadsWithOneWarning()
         {
-            // The owner's worked example: four 20 MB clips, each played by two surfaces, a 32 MB file limit and a 64 MB budget.
+            // Four 20 MB clips with two surfaces each, and a 64 MB budget.
             Assume.That(heldBytesAtStart, Is.EqualTo(0));
             FrameVideoStreamCache.maxStreamSize = 32 * Kilobyte;
             FrameVideoStreamCache.maxHeldBytes = 64 * Kilobyte;
@@ -486,13 +486,13 @@ namespace Brian.FrameVideo.Tests
             for (int i = 0; i < 3; i++)
                 Assert.IsTrue(clips[i].WaitForLoad(LoadTimeout), names[i]);
 
-            // 60 KB held. D would reach 80, past 64, so as Auto it keeps streaming.
+            // Clip D would take the 60 KB to 80, past the budget, so it keeps streaming.
             Assert.AreEqual(60 * Kilobyte, HeldBytesSinceStart());
             Assert.AreEqual(3, LoadsSinceStart());
             Assert.IsFalse(clips[3].isLoaded);
             Assert.IsEmpty(warnings);
 
-            // A surface marks D Compressed In Memory.
+            // One surface sets D to Compressed In Memory.
             Assert.AreSame(clips[3], Acquire(clips[3].path, FrameVideoLoadType.CompressedInMemory, "D"));
             Assert.IsTrue(clips[3].WaitForLoad(LoadTimeout));
 
@@ -572,7 +572,7 @@ namespace Brian.FrameVideo.Tests
             string secondPath = WriteFile("second.fvstream", SecondFileSize, 2);
             string thirdPath = WriteFile("third.fvstream", SecondFileSize, 3);
 
-            // 155 fits 200. 257 passes it and warns. 359 is still past it and doesn't warn again.
+            // 155 fits in 200, 257 warns, and 359 doesn't warn again.
             FrameVideoSharedStream first = Acquire(firstPath, FrameVideoLoadType.CompressedInMemory);
             Assert.IsEmpty(warnings);
             FrameVideoSharedStream second = Acquire(secondPath, FrameVideoLoadType.CompressedInMemory);
@@ -589,7 +589,7 @@ namespace Brian.FrameVideo.Tests
 
             Assert.AreEqual(0, HeldBytesSinceStart());
 
-            // Back within the budget, so passing it again warns again.
+            // Back within the budget, so passing it warns again.
             FrameVideoSharedStream firstAgain = Acquire(firstPath, FrameVideoLoadType.CompressedInMemory);
             FrameVideoSharedStream secondAgain = Acquire(secondPath, FrameVideoLoadType.CompressedInMemory);
             Assert.AreEqual(2, warnings.Count);
@@ -617,7 +617,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Dispose_AfterAFailedHeaderRead_ReleasesTheBytes()
         {
-            // The reader disposes a stream whose header fails to read, which must give its count back.
+            // Disposing a stream whose header fails must give its reader count back.
             string path = WriteFile("damaged.fvstream", FirstFileSize, 1);
             FrameVideoStreamCache.SharedStream first = OpenShared(path);
             FrameVideoStreamCache.SharedStream second = OpenShared(path);
@@ -649,7 +649,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(true)]
         public void Read_StreamFile_ReadsLikeTheFile(bool isPacked)
         {
-            // One stream reads from its file, then moves to the shared bytes. One opens after the load. Both read like a FileStream.
+            // One stream moves to the shared bytes, and one opens after the load.
             string path = Path.Combine(folder, "three.fvstream");
             File.WriteAllBytes(path, FrameVideoStreamFormatTests.WriteThreeFramesToBytes(isPacked ? FrameVideoStreamFormatTests.TablePacker : (FrameVideoFramePacker)null));
             FrameVideoStreamCache.SharedStream first = OpenShared(path);
@@ -677,8 +677,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Read_Version3BoludinStream_ReadsLikeTheFile()
         {
-            // A version 3 header carries Boludin word tables. A stream that read its header from the file, then moved
-            // to the shared bytes, and one opened after the load, both read every frame as the file does.
+            // The word tables must read the same from the file and the shared bytes.
             List<bool[]> flags = FrameVideoBoludinStreamTests.StoredFlags(out List<byte[]> blocks);
             byte[] boludin = FrameVideoBoludinStreamTests.BoludinStream(FrameVideoBoludinStreamTests.UnpackedStream(flags, blocks), out _);
             string path = Path.Combine(folder, "boludin.fvstream");
@@ -726,8 +725,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Read_Version5MotionStream_TwoStreamsAtDifferentFramesReadLikeTheFile()
         {
-            // Two surfaces play the same motion video at different times. Each reads its frame, the frame after it and the
-            // motion field between them, in turns, from the shared bytes. Neither moves the other's position.
+            // Two streams read in turns, and neither moves the other's position.
             byte[][] fields = { new byte[] { 5, 0xFE, 1 }, new byte[] { 0x80, 3, 0 } };
             string path = Path.Combine(folder, "motion.fvstream");
             using (FileStream file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite))
@@ -766,7 +764,7 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(fileHeader.motionDataStart, read.motionDataStart);
             }
 
-            // The early surface shows frame 1 and blends toward frame 2. The late one shows frame 0 and blends toward frame 1.
+            // The early surface shows frame 1, and the late one frame 0.
             CollectionAssert.AreEqual(expectedFrames[1], ReadFrame(early, earlyHeader, 1), "early surface, its frame");
             CollectionAssert.AreEqual(expectedFrames[0], ReadFrame(late, lateHeader, 0), "late surface, its frame");
             CollectionAssert.AreEqual(expectedFrames[2], ReadFrame(early, earlyHeader, 2), "early surface, the next frame");
@@ -871,13 +869,13 @@ namespace Brian.FrameVideo.Tests
             return path;
         }
 
-        // Writes other bytes of the same size, and moves the write time 1 s later.
-        // Two writes within the file system's time resolution can share a write time.
+        // Writes other bytes of the same size.
         static byte[] WriteAgain(string path, int seed)
         {
             DateTime writeTime = File.GetLastWriteTimeUtc(path);
             byte[] bytes = BytesOf((int)new FileInfo(path).Length, seed);
             File.WriteAllBytes(path, bytes);
+            // Two writes close together can get the same write time.
             File.SetLastWriteTimeUtc(path, writeTime.AddSeconds(1));
             return bytes;
         }

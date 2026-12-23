@@ -9,32 +9,32 @@ using UnityEditor.Build.Reporting;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Ships every frame video's stream file in a player build, at StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream,
-    /// where <see cref="FrameVideo.streamPath"/> looks in a build.
+    /// Adds every frame video's stream file to a player build, at StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream,
+    /// where <see cref="FrameVideo.streamPath"/> looks for it.
     /// </summary>
     /// <remarks>
-    /// The build never bakes: each video file's import already baked its frame video. The step copies each import's stream file,
-    /// named by stream ID, into a staging folder under Library, which the build adds to StreamingAssets.
-    /// Nothing is written into the project's Assets folder, so a failed build leaves nothing to clean up there.
-    /// A frame video that can't ship, such as an unbaked one or one whose import has no stream file, stops the build
-    /// through <see cref="FrameVideoBuildStepCheck"/>, which runs at the build's start, after this step.
+    /// The build never bakes, because each video file's import already did. This step copies the stream files, named by stream ID,
+    /// into a staging folder under Library, which the build adds to StreamingAssets.
+    /// It doesn't write into the Assets folder, so a failed build leaves no files to clean up there.
+    /// A frame video that can't ship (an unbaked one, or one without a stream file) stops the build at its start,
+    /// through <see cref="FrameVideoBuildStepCheck"/>, which runs after this step.
     /// </remarks>
     class FrameVideoBuildStep : BuildPlayerProcessor
     {
-        /// <summary>The staging folder the build copies into StreamingAssets/FrameVideos, relative to the project folder.</summary>
+        /// <summary>The staging folder, relative to the project folder. The build copies it into StreamingAssets/FrameVideos.</summary>
         internal const string StagingFolder = "Library/FrameVideoBuild";
 
-        /// <summary>
-        /// True between this step and the check at the build's start, so the check knows the streams were added.
-        /// The check, a successful build's end, and the editor's next update after the build all reset it,
-        /// so a build that stopped or failed in between can't vouch for a later one.
-        /// </summary>
+        /// <summary>True from this step until the check at the build's start.</summary>
+        /// <remarks>
+        /// The end of a successful build and the editor's next update reset it too, so a failed build doesn't count for a later one.
+        /// A build runs synchronously, so that update always comes after it.
+        /// </remarks>
         static bool isPrepared;
 
-        /// <summary>The target of the build this step prepared, which the check compares with its own build's.</summary>
+        /// <summary>The target of the build that this step prepared.</summary>
         static BuildTarget preparedTarget;
 
-        /// <summary>Why the build can't ship the frame videos, empty when it can. The check at the build's start reports them.</summary>
+        /// <summary>Why the build can't ship the frame videos, or empty when it can.</summary>
         static List<string> problems = new List<string>();
 
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
@@ -44,18 +44,17 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Checks <paramref name="videos"/> for <paramref name="target"/>, and when all can ship, copies their streams into
-        /// <paramref name="staging"/> and hands that folder to <paramref name="addToStreamingAssets"/>.
-        /// The problems wait for <see cref="StopOnProblems"/> at the build's start.
+        /// Copies the stream files of <paramref name="videos"/> into <paramref name="staging"/> and passes it to
+        /// <paramref name="addToStreamingAssets"/>, when all of them can ship on <paramref name="target"/>.
         /// </summary>
+        /// <remarks>Keeps the problems for <see cref="StopOnProblems"/> instead of throwing.</remarks>
         internal static void Prepare(IReadOnlyList<FrameVideo> videos, BuildTarget target, string staging, Action<string> addToStreamingAssets)
         {
             isPrepared = true;
             preparedTarget = target;
             problems = new List<string>();
 
-            // A build runs synchronously, so the editor's next update comes after it ends, however it ended.
-            // OnPostprocessBuild runs only for a build that succeeds.
+            // Reset on the next update too, because OnPostprocessBuild only runs when a build succeeds.
             EditorApplication.delayCall -= ResetState;
             EditorApplication.delayCall += ResetState;
 
@@ -79,10 +78,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Stops the build for <paramref name="target"/> when <see cref="Prepare"/> found frame videos that can't ship, or when it
-        /// didn't run for this build (not since the last check or build end, or for another target) while <paramref name="hasFrameVideos"/>
-        /// says the project has some. Called at the build's start, after <see cref="PrepareForBuild"/>.
+        /// Stops the build for <paramref name="target"/> when its frame videos can't ship, or when <see cref="Prepare"/> didn't run for it.
         /// </summary>
+        /// <remarks>
+        /// Throws <see cref="BuildFailedException"/>. Without a run, it only throws when <paramref name="hasFrameVideos"/> returns true.
+        /// A run for another target, or from before the last check or build end, doesn't count.
+        /// Call it at the build's start, after <see cref="PrepareForBuild"/>.
+        /// </remarks>
         internal static void StopOnProblems(BuildTarget target, Func<bool> hasFrameVideos)
         {
             bool wasPrepared = isPrepared && preparedTarget == target;
@@ -111,7 +113,7 @@ namespace Brian.FrameVideo
             throw new BuildFailedException(message.ToString());
         }
 
-        /// <summary>Forgets what the last <see cref="Prepare"/> found, as <see cref="StopOnProblems"/> does after reporting it.</summary>
+        /// <summary>Clears what the last <see cref="Prepare"/> found, so it doesn't count for a later build.</summary>
         internal static void ResetState()
         {
             isPrepared = false;
@@ -119,10 +121,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns one message per frame video among <paramref name="videos"/> whose stream file can't ship on <paramref name="target"/>,
-        /// or a single message when the target can't play frame videos at all. Reads each stream's header,
-        /// but never bakes or reads a source, so a build machine needs no ffmpeg.
+        /// Returns one message per frame video that can't ship on <paramref name="target"/>, or a single one when the target can't play any.
         /// </summary>
+        /// <remarks>Only reads the header of each stream file, so it doesn't need ffmpeg.</remarks>
         internal static List<string> Check(IReadOnlyList<FrameVideo> videos, BuildTarget target)
         {
             bool hasNoStreamingFolder = target == BuildTarget.Android || target == BuildTarget.WebGL;
@@ -148,10 +149,7 @@ namespace Brian.FrameVideo
             return FrameVideoBuildCheck.FindProblems(entries);
         }
 
-        /// <summary>
-        /// Returns why <paramref name="video"/>'s stream file can't ship: it is missing, unreadable, or doesn't match the frame video's bake result.
-        /// Returns null when it can.
-        /// </summary>
+        /// <summary>Returns why the stream file of <paramref name="video"/> can't ship, or null when it can.</summary>
         internal static string StreamProblemOf(FrameVideo video)
         {
             string path = video.streamPath;
@@ -175,7 +173,7 @@ namespace Brian.FrameVideo
             return null;
         }
 
-        /// <summary>True when a stream's <paramref name="header"/> holds the frame size, frame count, frame rate and format <paramref name="video"/>'s bake result names.</summary>
+        /// <summary>Returns true when <paramref name="header"/> matches the bake result of <paramref name="video"/>.</summary>
         static bool MatchesBakeResult(FrameVideo video, FrameVideoStreamHeader header)
         {
             return header.frameCount == video.frameCount && header.width == video.width && header.height == video.height
@@ -195,7 +193,7 @@ namespace Brian.FrameVideo
                 string destination = Path.Combine(folder, FrameVideoBuildPath.FileName(video.streamId));
                 File.Copy(video.streamPath, destination, true);
 
-                // A copy keeps a read-only source's flag, as in a read-only working copy, which would stop the folder's deletion.
+                // Clear the read-only flag that File.Copy keeps, because Directory.Delete fails on it.
                 ClearReadOnly(destination);
             }
         }
@@ -222,10 +220,7 @@ namespace Brian.FrameVideo
         }
     }
 
-    /// <summary>
-    /// Stops a build at its start when <see cref="FrameVideoBuildStep"/> found frame videos that can't ship,
-    /// and deletes the staged stream copies once the build has its own.
-    /// </summary>
+    /// <summary>Stops a build whose frame videos can't ship, and deletes the staging folder after a successful one.</summary>
     class FrameVideoBuildStepCheck : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
         public int callbackOrder => 0;

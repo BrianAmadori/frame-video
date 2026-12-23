@@ -12,13 +12,13 @@ using Debug = UnityEngine.Debug;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Measures how fast the project's frame videos unpack, through Burst and as managed code, next to native liblz4 and native Snappy
-    /// (HAP's compressor) on the same frames, thread and timer. Run it by name: it takes minutes, and it needs frame videos in the project.
+    /// Measures how fast the project's frame videos unpack, through Burst and as managed code, next to native LZ4 and Snappy.
     /// </summary>
     /// <remarks>
-    /// Native liblz4 comes from Git for Windows (msys-lz4-1.dll). Native Snappy is a snappy.dll with Google's C API, at FRAME_VIDEO_SNAPPY_DLL
-    /// or %LOCALAPPDATA%\FrameVideoBench\snappy\snappy.dll. A codec that isn't found reads "n/a". In the editor's Debug code optimization,
-    /// the managed times include the debugger's cost: about 2.5 times what a player pays.
+    /// Each codec runs on the same frames, thread and timer. Run it by name, because it takes minutes and needs frame videos in the project.
+    /// Native LZ4 comes from Git for Windows (msys-lz4-1.dll). Native Snappy (HAP's compressor) is a snappy.dll with Google's C API,
+    /// at FRAME_VIDEO_SNAPPY_DLL or %LOCALAPPDATA%\FrameVideoBench\snappy\snappy.dll. The report says "n/a" for a codec that isn't found.
+    /// In the editor's Debug code optimization, the managed times include the debugger's cost, about 2.5 times what a player pays.
     /// </remarks>
     public class FrameVideoLz4DecoderTimingTests
     {
@@ -119,14 +119,12 @@ namespace Brian.FrameVideo.Tests
         {
             public double averageMicros;
 
-            /// <summary>The slowest frame's fastest pass: the worst case of the frame's content, without the thread's scheduling noise.</summary>
+            /// <summary>The fastest pass of the slowest frame, which leaves out the noise of thread scheduling.</summary>
             public double slowestFrameMicros;
         }
 
-        /// <summary>
-        /// Reads every frame of a stream file as stored and unpacked. A stream that isn't LZ4, as a Boludin bake is, gets its frames packed with LZ4 here,
-        /// and its header says LZ4, so every LZ4 timing reads LZ4 frames.
-        /// </summary>
+        /// <summary>Reads every frame of a stream file, both packed and unpacked. Packs them with LZ4 when the file isn't.</summary>
+        /// <remarks>Changes the header to match, so every LZ4 timing reads LZ4 frames, even from a Boludin bake.</remarks>
         internal static void ReadFrames(string streamPath, out FrameVideoStreamHeader header, out List<byte[]> frames, out List<byte[]> packed)
         {
             frames = new List<byte[]>();
@@ -161,7 +159,7 @@ namespace Brian.FrameVideo.Tests
             header.boludinTables = null;
         }
 
-        /// <summary>Times <paramref name="unpackFrame"/> over every frame on a new thread, the first pass thrown away as a warm-up.</summary>
+        /// <summary>Times <paramref name="unpackFrame"/> over every frame on a new thread. Leaves out the first pass, a warm-up.</summary>
         internal static Timing Time(int frameCount, Action<int> unpackFrame)
         {
             Timing timing = new Timing();
@@ -214,7 +212,7 @@ namespace Brian.FrameVideo.Tests
             return timing;
         }
 
-        /// <summary>Unpacks through <see cref="FrameVideoFrameUnpacker"/>, which Burst compiles, or through the managed Core decoder.</summary>
+        /// <summary>Unpacks a frame through <see cref="FrameVideoFrameUnpacker"/>, which Burst compiles, or with Core's managed decoder.</summary>
         static void Unpack(FrameVideoStreamHeader header, int frame, byte[] packed, byte[] output, bool throughBurst)
         {
             int size = throughBurst
@@ -229,7 +227,7 @@ namespace Brian.FrameVideo.Tests
         {
             int frameSize = header.frameSizes[frame];
 
-            // A frame the file stores unpacked costs the same copy whichever decoder runs.
+            // Copy a frame that is stored unpacked, like the other decoders do.
             if (packed.Length == frameSize)
             {
                 Buffer.BlockCopy(packed, 0, output, 0, frameSize);

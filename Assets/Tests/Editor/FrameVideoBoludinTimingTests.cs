@@ -12,9 +12,12 @@ using Debug = UnityEngine.Debug;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Measures how small and how fast the project's BC1 and BC7 frame videos pack with <see cref="FrameVideoBoludin"/>, next to the LZ4 pass
-    /// and native Snappy on the same frames, thread and timer. Run it by name: it takes minutes, and it needs frame videos in the project.
+    /// Measures how small the project's BC1 and BC7 frame videos pack with <see cref="FrameVideoBoludin"/>, and how fast they unpack.
     /// </summary>
+    /// <remarks>
+    /// Compares Boludin to LZ4 and native Snappy on the same frames, thread and timer.
+    /// Run it by name, because it takes minutes and needs frame videos in the project.
+    /// </remarks>
     public class FrameVideoBoludinTimingTests
     {
         const int SyntheticBlocks = 960 * 540 / 16;
@@ -54,7 +57,7 @@ namespace Brian.FrameVideo.Tests
             {
                 FrameVideoLz4DecoderTimingTests.ReadFrames(video.streamPath, out FrameVideoStreamHeader header, out List<byte[]> allFrames, out List<byte[]> allPacked);
 
-                // A held frame shares its stored data with an earlier frame, so each stored frame counts once.
+                // Count each distinct frame once, because a held frame shares its bytes.
                 List<byte[]> frames = new List<byte[]>();
                 List<byte[]> lz4 = new List<byte[]>();
                 HashSet<long> seenOffsets = new HashSet<long>();
@@ -75,7 +78,7 @@ namespace Brian.FrameVideo.Tests
                 FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(frames, sizes, blockCount, blockSize);
                 double buildMillis = build.Elapsed.TotalMilliseconds;
 
-                // Each packed frame keeps the decoder's spare bytes after it. A frame that doesn't get smaller stays as it is, as the LZ4 pass does.
+                // Leave the decoder's spare bytes after each packed frame.
                 List<byte[]> words = new List<byte[]>();
                 long[][] kindCodes = Enumerable.Range(0, tables.kindCount).Select(kind => new long[4]).ToArray();
                 long storedBlocks = 0;
@@ -91,9 +94,10 @@ namespace Brian.FrameVideo.Tests
 
                 long unpackedBytes = sizes.Sum(size => (long)size);
                 long lz4Bytes = lz4.Sum(frame => (long)frame.Length);
+                // The bake stores a frame unpacked when it doesn't get smaller.
                 long wordBytes = words.Select((frame, i) => (long)Math.Min(frame.Length - FrameVideoBoludin.Slack, sizes[i])).Sum() + tables.storedSize;
 
-                // Every decoder must give back the frame the LZ4 pass gave, byte for byte.
+                // Every decoder must give back the stream file's frame, byte for byte.
                 byte[] output = new byte[sizes.Max() + FrameVideoLz4Decoder.Slack];
                 for (int i = 0; i < frames.Count; i++)
                 {
@@ -150,10 +154,10 @@ namespace Brian.FrameVideo.Tests
             TestContext.WriteLine(report.ToString());
         }
 
-        /// <summary>
-        /// Times frames of 32,400 stored blocks whose codes are all the same, against frames whose codes are random, through both Boludin decoders.
+        /// <summary>Times both Boludin decoders on frames of 32,400 stored blocks, with equal codes and with random ones.</summary>
+        /// <remarks>
         /// A loop with a branch per code would mispredict on the random codes and run far slower. A branch-free loop runs at the same speed.
-        /// </summary>
+        /// </remarks>
         static string MeasureCodeMixes()
         {
             StringBuilder lines = new StringBuilder();
@@ -190,7 +194,7 @@ namespace Brian.FrameVideo.Tests
             return lines.ToString();
         }
 
-        /// <summary>A frame whose block map stores every block, with codes picked by <paramref name="mix"/> and random data bytes.</summary>
+        /// <summary>Returns a packed frame with every block stored, codes picked by <paramref name="mix"/>, and random data bytes.</summary>
         static byte[] SyntheticFrame(string mix, Random random, int blockSize, out int frameSize)
         {
             MemoryStream map = new MemoryStream();
@@ -228,7 +232,7 @@ namespace Brian.FrameVideo.Tests
         }
 
 #if FRAME_VIDEO_BURST
-        /// <summary>Asks the Burst compiler for the assembly of both Boludin decoders and writes it to Temp, a best effort through Burst's internal API.</summary>
+        /// <summary>Writes the Burst assembly of both Boludin decoders to Temp, if Burst's internal API allows it.</summary>
         static string WriteDisassembly()
         {
             StringBuilder written = new StringBuilder();
@@ -269,7 +273,7 @@ namespace Brian.FrameVideo.Tests
         }
 #endif
 
-        /// <summary>Counts each word kind's codes in a packed frame, and returns its stored block count.</summary>
+        /// <summary>Adds a packed frame's codes to the counts of each word kind. Returns its stored block count.</summary>
         static int CountCodes(byte[] frame, int blockCount, int blockSize, byte[] packed, long[][] kindCodes)
         {
             int kindCount = blockSize >> 2;

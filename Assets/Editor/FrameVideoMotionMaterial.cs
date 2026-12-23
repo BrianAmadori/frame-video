@@ -9,20 +9,17 @@ using UnityEngine.Rendering;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Picks and makes the material the surface inspector offers for a video baked with motion: Frame Video/Unlit Motion in the built-in pipeline,
-    /// and the Unlit Motion Shader Graph of the package's URP or HDRP sample in those pipelines.
-    /// </summary>
+    /// <summary>Creates a material that shows a video baked with motion, with the motion shader of the project's pipeline.</summary>
     static class FrameVideoMotionMaterial
     {
-        /// <summary>The render pipeline a project draws with, as far as the motion shaders go.</summary>
+        /// <summary>The render pipeline of a project, which decides its motion shader.</summary>
         internal enum Pipeline
         {
             BuiltIn,
             Universal,
             HighDefinition,
 
-            /// <summary>A pipeline the package has no graph for. It gets the built-in shader, which may not draw there.</summary>
+            /// <summary>A pipeline that the package has no graph for. It gets the built-in shader, which may not draw there.</summary>
             Other
         }
 
@@ -31,16 +28,16 @@ namespace Brian.FrameVideo
 
         public const string PackageName = "com.brian.framevideo";
 
-        /// <summary>The Frame Video Motion sub-graph, Runtime/Shaders/Frame Video Motion.shadersubgraph.</summary>
+        /// <summary>The GUID of the Frame Video Motion sub-graph, Runtime/Shaders/Frame Video Motion.shadersubgraph.</summary>
         public const string SubGraphGuid = "9d9ac336371a79440a1e6f52c97ed311";
 
-        /// <summary>The sub-graph's Custom Function file, Runtime/Shaders/FrameVideoSampleMotionShaderGraph.hlsl.</summary>
+        /// <summary>The GUID of the sub-graph's Custom Function file, Runtime/Shaders/FrameVideoSampleMotionShaderGraph.hlsl.</summary>
         public const string ShaderGraphIncludeGuid = "7fcd00f37d4f4f219bb6558b1516379f";
 
-        /// <summary>The Unlit Motion graph of the URP sample, Samples~/URP/Unlit Motion.shadergraph. Importing the sample keeps its GUID.</summary>
+        /// <summary>The GUID of the URP sample's Unlit Motion graph, Samples~/URP/Unlit Motion.shadergraph. Importing the sample keeps it.</summary>
         public const string UniversalUnlitGuid = "807b5fe048bf46329000975e0177d15b";
 
-        /// <summary>The Unlit Motion graph of the HDRP sample, Samples~/HDRP/Unlit Motion.shadergraph.</summary>
+        /// <summary>The GUID of the HDRP sample's Unlit Motion graph, Samples~/HDRP/Unlit Motion.shadergraph. Importing the sample keeps it.</summary>
         public const string HighDefinitionUnlitGuid = "9e82013b2d044910965ef5b39cec8bcf";
 
         public const string UniversalSample = "URP Motion Shaders";
@@ -49,7 +46,7 @@ namespace Brian.FrameVideo
         const string UniversalAssetType = "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset";
         const string HighDefinitionAssetType = "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset";
 
-        /// <summary>The pipeline of a render pipeline asset's full type name: built-in for none, Other for a pipeline the package has no graph for.</summary>
+        /// <summary>Returns the pipeline of a render pipeline asset's full type name. Null or empty is the built-in pipeline.</summary>
         internal static Pipeline PipelineOf(string pipelineAssetType)
         {
             if (string.IsNullOrEmpty(pipelineAssetType))
@@ -61,10 +58,10 @@ namespace Brian.FrameVideo
             return Pipeline.Other;
         }
 
-        /// <summary>The pipeline the project draws with now: the quality level's pipeline asset, or the graphics settings' one.</summary>
+        /// <summary>The pipeline that the project draws with now, from the quality level or graphics settings.</summary>
         internal static Pipeline CurrentPipeline => PipelineOf(GraphicsSettings.currentRenderPipeline?.GetType().FullName);
 
-        /// <summary>The package sample that holds <paramref name="pipeline"/>'s graphs, or null when its motion shader is built in.</summary>
+        /// <summary>Returns the name of the package sample with <paramref name="pipeline"/>'s graphs, or null without one.</summary>
         internal static string SampleName(Pipeline pipeline)
         {
             switch (pipeline)
@@ -78,7 +75,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The GUID of <paramref name="pipeline"/>'s Unlit Motion graph, or null when its motion shader is built in.</summary>
+        /// <summary>Returns the GUID of <paramref name="pipeline"/>'s Unlit Motion graph, or null without one.</summary>
         internal static string UnlitGraphGuid(Pipeline pipeline)
         {
             switch (pipeline)
@@ -92,10 +89,10 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// The motion shader for a mesh in <paramref name="pipeline"/>: Frame Video/Unlit Motion in the built-in pipeline and in pipelines
-        /// without a graph, otherwise the imported sample's Unlit Motion graph, found by its GUID wherever the sample went. Null when that sample isn't imported.
-        /// </summary>
+        /// <summary>Returns the mesh motion shader of <paramref name="pipeline"/>, or null when its sample isn't imported.</summary>
+        /// <remarks>
+        /// URP and HDRP get the Unlit Motion graph of their sample, wherever it is in the project. The others get Frame Video/Unlit Motion.
+        /// </remarks>
         internal static Shader ShaderFor(Pipeline pipeline)
         {
             string guid = UnlitGraphGuid(pipeline);
@@ -107,9 +104,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// True when <paramref name="shader"/> shows motion: it has the _FrameVideoMotion property, as the built-in motion shaders do,
-        /// or it is a Shader Graph that uses the Frame Video Motion sub-graph or its Custom Function file, which declare the motion
-        /// properties as shader globals rather than material properties.
+        /// Returns true when <paramref name="shader"/> has the _FrameVideoMotion property, or is a graph that uses
+        /// the Frame Video Motion sub-graph or its Custom Function file.
         /// </summary>
         internal static bool ShowsMotion(Shader shader)
         {
@@ -118,11 +114,12 @@ namespace Brian.FrameVideo
             if (shader.FindPropertyIndex("_FrameVideoMotion") >= 0)
                 return true;
 
-            // The surface inspector asks on every repaint, so a graph's answer is kept until the project changes.
+            // Keep the result until the project changes, because an inspector can need it on every repaint.
             ForgetWhenTheProjectChanges();
             if (graphShowsMotion.TryGetValue(shader, out bool shows))
                 return shows;
 
+            // Check the dependencies, because a graph's motion properties are shader globals.
             string path = AssetDatabase.GetAssetPath(shader);
             shows = false;
             if (!string.IsNullOrEmpty(path) && path.EndsWith(".shadergraph", StringComparison.OrdinalIgnoreCase))
@@ -136,10 +133,11 @@ namespace Brian.FrameVideo
             return shows;
         }
 
-        /// <summary>
-        /// The package sample named <paramref name="sampleName"/>, or null when Package Manager doesn't list it,
-        /// as in the package's own project, where the package is the project's Assets folder. Kept until the project changes, as an import does.
-        /// </summary>
+        /// <summary>Returns the package sample named <paramref name="sampleName"/>, or null when Package Manager doesn't list it.</summary>
+        /// <remarks>
+        /// Package Manager doesn't list the samples in the package's own project, where the package is the Assets folder.
+        /// Keeps the result until the project changes.
+        /// </remarks>
         internal static Sample? FindSample(string sampleName)
         {
             ForgetWhenTheProjectChanges();
@@ -174,11 +172,11 @@ namespace Brian.FrameVideo
             };
         }
 
-        /// <summary>
-        /// A new material with <paramref name="shader"/> that looks like <paramref name="oldMaterial"/> where it can: the color from _BaseColor or _Color,
-        /// and the tiling and offset of <paramref name="frameProperty"/>. A video with alpha blends with it; others draw opaque.
-        /// <paramref name="oldMaterial"/> isn't changed.
-        /// </summary>
+        /// <summary>Creates a material with <paramref name="shader"/> that keeps the look of <paramref name="oldMaterial"/>.</summary>
+        /// <remarks>
+        /// Copies its color, and the tiling and offset of its <paramref name="frameProperty"/>.
+        /// Blends by alpha when <paramref name="video"/> has alpha. <paramref name="oldMaterial"/> can be null, and doesn't change.
+        /// </remarks>
         public static Material Make(Shader shader, Material oldMaterial, string frameProperty, FrameVideo video, Pipeline pipeline)
         {
             Material material = new Material(shader);
@@ -202,25 +200,26 @@ namespace Brian.FrameVideo
             return material;
         }
 
-        /// <summary>
-        /// Sets <paramref name="material"/> to draw opaque or to blend by alpha. The built-in shader takes its blend state from properties.
-        /// The graphs take a surface type, which the pipeline's own material code turns into blend state, keywords, passes and render queue.
-        /// That code runs for opaque materials too, as the pipelines expect of a material made from script.
-        /// </summary>
+        /// <summary>Sets <paramref name="material"/> to draw opaque or to blend by alpha.</summary>
+        /// <remarks>
+        /// The graphs only have a surface type, so the pipeline's own editor code must set the blend state, keywords, passes and render queue.
+        /// Materials created from script need that code even when they are opaque.
+        /// </remarks>
         static void SetUpSurface(Material material, Pipeline pipeline, bool isTransparent)
         {
             switch (pipeline)
             {
                 case Pipeline.Universal:
-                    // The URP graphs allow material overrides. _Blend 0 is Alpha.
+                    // We can set this because the URP graphs allow material overrides.
                     material.SetFloat("_Surface", isTransparent ? 1 : 0);
+                    // _Blend 0 is Alpha.
                     material.SetFloat("_Blend", 0);
                     InvokePipelineEditor("UnityEditor.BaseShaderGUI, Unity.RenderPipelines.Universal.Editor", "UpdateMaterialSurfaceOptions", isTransparent, material, true);
                     return;
 
                 case Pipeline.HighDefinition:
-                    // _BlendMode 0 is Alpha.
                     material.SetFloat("_SurfaceType", isTransparent ? 1 : 0);
+                    // _BlendMode 0 is Alpha.
                     material.SetFloat("_BlendMode", 0);
                     InvokePipelineEditor("UnityEditor.Rendering.HighDefinition.HDShaderUtils, Unity.RenderPipelines.HighDefinition.Editor", "ResetMaterialKeywords", isTransparent, material);
                     return;
@@ -238,9 +237,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Calls a static method of a pipeline's editor code, which the package can't reference: it must compile in projects without that pipeline.
-        /// When the method isn't there, as in another version of the pipeline, a material that should blend warns that it may not.
+        /// Calls a static method of a pipeline's editor code through reflection, because the package must compile without that pipeline.
         /// </summary>
+        /// <remarks>
+        /// When the method doesn't exist, as in another version of the pipeline, warns that a blending material may draw opaque.
+        /// </remarks>
         static void InvokePipelineEditor(string typeName, string methodName, bool isTransparent, params object[] arguments)
         {
             Type type = Type.GetType(typeName);

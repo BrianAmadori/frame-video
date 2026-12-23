@@ -1,19 +1,19 @@
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The motion search's loops, <see cref="FrameVideoMotion.SearchRow"/> and <see cref="FrameVideoMotion.Rebuild"/>, as Burst-compiled code
-    /// when com.unity.burst is installed, and as managed code otherwise. Both give the same bytes, since the loops use integer math only.
+    /// Runs the loops of the motion search as Burst code when com.unity.burst is installed, and as managed code otherwise.
     /// </summary>
     /// <remarks>
-    /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code,
-    /// so the motion loops keep a class of their own.
+    /// Both give the same bytes, because the loops only use integer math.
+    /// Keep only the motion loops in this class. Burst compiles all the entry points of a class as one group,
+    /// so an error in one of them drops the whole group to managed code.
     /// </remarks>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
 #endif
     static unsafe class FrameVideoMotionBurst
     {
-        /// <summary>The kernels the bake passes to <see cref="FrameVideoMotionField.Build"/>.</summary>
+        /// <summary>The kernels that make <see cref="FrameVideoMotionField.Build"/> run these loops.</summary>
         public static readonly FrameVideoMotionKernels Kernels = new FrameVideoMotionKernels(SearchRow, Rebuild);
 
         /// <summary>See <see cref="FrameVideoMotion.SearchRow"/>.</summary>
@@ -36,10 +36,8 @@ namespace Brian.FrameVideo
             FrameVideoMotion.Rebuild(a, b, width, height, vectorsX, vectorsY, warps, blockSize, tNumerator, tDenominator, firstRow, rowCount, destination);
         }
 
-        /// <summary>
-        /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code,
-        /// so a test can check that Burst takes the motion loops' calls.
-        /// </summary>
+        /// <summary>Sets <paramref name="isBurst"/> to 1 when it runs as Burst code, or to 0 otherwise.</summary>
+        /// <remarks>The motion loops run the same way, because Burst compiles them in the same group.</remarks>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -49,7 +47,7 @@ namespace Brian.FrameVideo
             MarkManaged(ref isBurst);
         }
 
-        /// <summary>Clears the flag. Burst removes calls to a <c>[BurstDiscard]</c> method, so only managed code runs it.</summary>
+        /// <summary>Clears the flag. Only managed code runs it, because Burst removes the calls to a <c>[BurstDiscard]</c> method.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstDiscard]
 #endif

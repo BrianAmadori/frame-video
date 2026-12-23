@@ -1,5 +1,4 @@
-// Unity's UI/Default, drawing a FrameVideoImage's frames blended toward the next stored frame along the motion field.
-// FrameVideoImage uses it by itself for a video baked with Interpolate Motion. It draws in the built-in pipeline and in URP.
+// Unity's UI/Default, but it blends toward the next stored frame. Draws in built-in and URP projects.
 Shader "Frame Video/UI Motion"
 {
     Properties

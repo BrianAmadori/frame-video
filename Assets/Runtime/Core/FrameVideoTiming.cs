@@ -3,22 +3,22 @@ using System;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Maps a playback time to the frame a frame video shows at that time.
+    /// Finds the frame that a frame video shows at a playback time.
     /// </summary>
     public static class FrameVideoTiming
     {
-        /// <summary>The share of a frame within which a time counts as on a frame boundary.</summary>
+        /// <summary>How far a time can be from a frame boundary and still count as on it, in frames.</summary>
         const double BoundaryMargin = 1e-6;
         /// <summary>
-        /// Returns the index of the frame shown at <paramref name="time"/> seconds into the video.
-        /// A frame shows from its own start time until the next frame's start time.
-        /// Times outside the video follow <paramref name="wrap"/>: Hold shows frame 0 before the start and the last frame past the end,
-        /// and Loop wraps both ways, so -0.5 s in a 2 s video shows the frame at 1.5 s.
+        /// Returns the index of the frame that shows at <paramref name="time"/>. Each frame shows until the next one starts.
         /// </summary>
         /// <param name="time">Playback time in seconds.</param>
         /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
         /// <param name="frameCount">The video's number of frames. Must be above 0.</param>
-        /// <param name="wrap">What the video shows past its last frame.</param>
+        /// <param name="wrap">
+        /// Hold shows frame 0 before the start and the last frame past the end.
+        /// Loop wraps both ways, so -0.5 s in a 2 s video shows the frame at 1.5 s.
+        /// </param>
         public static int FrameAt(double time, double framesPerSecond, int frameCount, FrameVideoWrap wrap)
         {
             if (framesPerSecond <= 0)
@@ -42,9 +42,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The number of frames a motion bake stores from <paramref name="sourceFrameCount"/> decoded frames at <paramref name="interval"/>:
-        /// frames 0, interval, 2 x interval and so on, plus the last decoded frame when it isn't among them, so the video ends on it.
+        /// Returns how many of the decoded frames a motion bake stores.
         /// </summary>
+        /// <remarks>
+        /// It stores frames 0, interval, 2 x interval and so on. It adds the last frame when it isn't one of them, so the video ends on it.
+        /// </remarks>
         public static int MotionStoredFrameCount(int sourceFrameCount, int interval)
         {
             if (sourceFrameCount <= 0)
@@ -55,20 +57,23 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The length in seconds of a video baked with motion: its decoded frames at the decode rate, the stored rate times the interval,
-        /// the same as the source's, whatever the interval.
+        /// Returns the length in seconds of a video baked with motion, which is the same as its source's.
         /// </summary>
+        /// <remarks>
+        /// <paramref name="framesPerSecond"/> is the rate of the stored frames, not of the decoded ones.
+        /// </remarks>
         public static double MotionLength(double framesPerSecond, int interval, int sourceFrameCount)
         {
             return sourceFrameCount / (framesPerSecond * interval);
         }
 
         /// <summary>
-        /// The time in seconds at which stored frame <paramref name="frame"/> of a video baked with motion starts to show in the clock's direction:
-        /// forward, its decoded frame's time; backward, the time the next stored frame starts, or the video's length for the last frame,
-        /// where playing down first reaches it, as <see cref="FrameVideoPlaybackClock.FrameStart"/> does for other videos.
-        /// Stored frames sit every <paramref name="interval"/> decoded frames, and the last one on the last decoded frame.
+        /// Returns the time in seconds when a stored frame of a video baked with motion starts to show.
         /// </summary>
+        /// <remarks>
+        /// Backward, that is when the next stored frame starts, or the video's length for the last frame.
+        /// <paramref name="framesPerSecond"/> is the rate of the stored frames, not of the decoded ones.
+        /// </remarks>
         public static double MotionFrameStart(int frame, double framesPerSecond, int interval, int frameCount, int sourceFrameCount, bool isBackward = false)
         {
             int last = frameCount - 1;
@@ -84,23 +89,31 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the stored frame a video baked with motion shows at <paramref name="time"/> seconds, and how far playback has moved from it
-        /// toward the next stored frame, 0 to below 1. Stored frame k stands for decoded frame k x interval, and the last stored frame for the
-        /// last decoded frame, which shows for one decoded frame's time, as in the source. So the pair before it can be shorter than the interval,
-        /// and its fraction counts in its own decoded frames. The video lasts as long as its source: Hold shows the last frame alone from its
-        /// decoded frame's time on and frame 0 before the start, and Loop repeats every <see cref="MotionLength"/>.
-        /// A time within a millionth of a decoded frame of a stored frame's start counts as on it, so a seek to a frame's start shows that frame.
-        /// Backward, as a clock that plays backward reads it, a frame shows from its <see cref="MotionFrameStart"/> backward down to just above its
-        /// forward start, Loop wraps into just above 0 up to the length, so the length shows the last frame, and the fraction is 0, since the fields run forward.
+        /// Returns the stored frame that a video baked with motion shows at <paramref name="time"/>.
         /// </summary>
+        /// <remarks>
+        /// Stored frame k is decoded frame k x interval, and the last stored frame is the last decoded frame.
+        /// So the last motion pair can be shorter than the interval, and its fraction counts over its own length.
+        /// The last frame shows for the time of one decoded frame, so the video lasts as long as its source (<see cref="MotionLength"/>).
+        /// A time within a millionth of a decoded frame from a stored frame's start counts as on it, so a seek to that start shows that frame.
+        /// </remarks>
         /// <param name="time">Playback time in seconds.</param>
-        /// <param name="framesPerSecond">The stored frame rate, the decode rate divided by <paramref name="interval"/>. Must be above 0.</param>
-        /// <param name="frameCount">The number of stored frames.</param>
-        /// <param name="interval">How many decoded frames a stored frame stands for.</param>
-        /// <param name="sourceFrameCount">The number of decoded frames.</param>
-        /// <param name="wrap">What the video shows past its last frame.</param>
-        /// <param name="isBackward">True for a clock that plays backward.</param>
-        /// <param name="fraction">Receives how far playback is from the returned frame toward the next.</param>
+        /// <param name="framesPerSecond">The stored frame rate: the decoded rate divided by <paramref name="interval"/>. Must be above 0.</param>
+        /// <param name="frameCount">How many stored frames the video has.</param>
+        /// <param name="interval">How many decoded frames each stored frame stands for.</param>
+        /// <param name="sourceFrameCount">How many decoded frames the source has.</param>
+        /// <param name="wrap">
+        /// Hold shows frame 0 before the start and the last frame past the end. Loop repeats every <see cref="MotionLength"/>.
+        /// </param>
+        /// <param name="isBackward">
+        /// True for a clock that plays backward.
+        /// A frame then shows from its backward <see cref="MotionFrameStart"/> down to just above its forward one.
+        /// With Loop, both time 0 and the video's length show the last frame.
+        /// </param>
+        /// <param name="fraction">
+        /// Receives how far playback is from the returned frame toward the next one, from 0 to below 1.
+        /// It is 0 on the last frame, which shows alone. Backward it is always 0, because the motion fields run forward.
+        /// </param>
         public static int MotionPositionAt(double time, double framesPerSecond, int frameCount, int interval, int sourceFrameCount, FrameVideoWrap wrap,
             bool isBackward, out double fraction)
         {
@@ -150,14 +163,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the video time that plays a video backward at <paramref name="time"/> seconds:
-        /// the middle of the frame that mirrors the frame forward playback would show.
-        /// Time 0 shows the last frame, and each frame lasts as long as it does forward.
-        /// Pass the result to <see cref="FrameAt"/>, which applies the wrap past frame 0.
+        /// Returns the video time that plays a video backward at <paramref name="time"/> seconds.
+        /// Pass it to <see cref="FrameAt"/>, which applies the wrap.
         /// </summary>
+        /// <remarks>
+        /// It is the middle of the mirrored frame. Time 0 shows the last frame, and each frame lasts as long as it does forward.
+        /// </remarks>
         /// <param name="time">The backward playback time in seconds.</param>
         /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
-        /// <param name="frameCount">The video's number of frames.</param>
+        /// <param name="frameCount">How many frames the video has.</param>
         public static double Reverse(double time, double framesPerSecond, int frameCount)
         {
             long forwardFrame = (long)Math.Floor(time * framesPerSecond);
@@ -166,19 +180,20 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the middle of the last frame that starts before <paramref name="time"/>: the frame still showing
-        /// just before playback reaches <paramref name="time"/>, such as the last frame a Timeline clip showed before its end.
-        /// A time on a frame boundary gives the frame before the boundary, and a time inside a frame gives that frame.
-        /// Pass the result to <see cref="Reverse"/> or <see cref="FrameAt"/> as a playback time.
+        /// Returns the middle of the last frame that starts before <paramref name="time"/>.
         /// </summary>
-        /// <param name="time">The playback time in seconds that ends the frame.</param>
+        /// <remarks>
+        /// A time on a frame boundary gives the frame before it, and a time inside a frame gives that frame.
+        /// Pass the result to <see cref="Reverse"/> or <see cref="FrameAt"/> as a playback time.
+        /// </remarks>
+        /// <param name="time">The playback time in seconds when the frame ends.</param>
         /// <param name="framesPerSecond">The video's frame rate. Must be above 0.</param>
         public static double MiddleOfFrameBefore(double time, double framesPerSecond)
         {
             if (framesPerSecond <= 0)
                 throw new ArgumentOutOfRangeException(nameof(framesPerSecond), framesPerSecond, "A frame video needs a frame rate above 0.");
 
-            // The small margin keeps a time that falls on a boundary only by rounding, such as 15.35 s at 20 fps, on that boundary.
+            // Subtract the margin, or rounding could push 0.28 s at 25 fps past its boundary.
             long frameAfter = (long)Math.Ceiling(time * framesPerSecond - BoundaryMargin);
             return (frameAfter - 1 + 0.5) / framesPerSecond;
         }

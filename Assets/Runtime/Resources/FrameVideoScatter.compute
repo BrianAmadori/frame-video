@@ -1,41 +1,38 @@
-// Places one frame's stored blocks on the GPU, for FrameVideoGpuScatter.
-// The target holds one texel per 4x4 block, with the same bytes per texel as the frame's compressed block:
-// R32G32_UInt for BC1, R32G32B32A32_UInt for BC7. Graphics.CopyTexture then copies it into the BC texture as is.
-// Each thread writes one block, stored or empty, so every frame rewrites the whole target and no earlier frame's block survives.
+// Places a frame's stored blocks in a block target, to copy into the BC texture.
 
 #pragma kernel ScatterBc1
 #pragma kernel ScatterBc7
 #pragma kernel ReadBc1
 #pragma kernel ReadBc7
 
-// 3 uints per stored run: its first block, its block count, and the index of its first block among the frame's stored blocks.
-// Runs are in rising block order, as FrameVideoBlockMap.GetStoredRuns lists them.
+// 3 uints per run, in rising block order, as FrameVideoBlockMap.GetStoredRuns lists them.
 StructuredBuffer<uint> _Runs;
 
-// The frame's stored blocks, back to back, as the stream file stores them.
+// The frame's stored blocks, unpacked, one after the other.
 ByteAddressBuffer _Blocks;
 
 uint _RunCount;
 uint _BlocksWide;
 uint _BlocksHigh;
 
-// The stream's empty block as 4 little-endian uints. BC1 uses the first 2.
+// The empty block as 4 little-endian uints. BC1 uses the first 2.
 uint4 _EmptyBlock;
 
+// The block target: one texel per block, with the same bytes as the compressed block.
 RWTexture2D<uint2> _TargetBc1;
 RWTexture2D<uint4> _TargetBc7;
 
-// The read kernels' block target, read only: a typed load from a writable R32G32 or R32G32B32A32 texture is optional on Direct3D 11.
+// Read only, because Direct3D 11 may not load from a writable texture of these formats.
 Texture2D<uint2> _SourceBc1;
 Texture2D<uint4> _SourceBc7;
 
-// Receives a block target's blocks in block order, for the read kernels.
+// Receives the blocks in block order, for the read kernels.
 RWByteAddressBuffer _ReadBack;
 
-// Returns the block's index among the frame's stored blocks, or -1 for an empty block.
+// Returns the block's index among the stored blocks, or -1 for an empty block.
 int StoredIndex(uint block)
 {
-    // Finds the first run that starts after the block. The run before it is the only one that can hold the block.
+    // Find the first run after the block, because the one before it may hold it.
     uint low = 0;
     uint high = _RunCount;
 
@@ -59,8 +56,7 @@ int StoredIndex(uint block)
     return isInRun ? (int)(_Runs[run + 2] + block - firstBlock) : -1;
 }
 
-// Block numbering follows the block map: block 0 is texel (0, 0), the first block in texture data order,
-// and the numbering runs along a row of blocks first.
+// Number the blocks like the block map: along a row first, from texel (0, 0).
 [numthreads(8, 8, 1)]
 void ScatterBc1(uint3 id : SV_DispatchThreadID)
 {
@@ -68,6 +64,7 @@ void ScatterBc1(uint3 id : SV_DispatchThreadID)
         return;
 
     int stored = StoredIndex(id.y * _BlocksWide + id.x);
+    // Write empty blocks too, or an earlier frame's blocks would stay.
     _TargetBc1[id.xy] = stored < 0 ? _EmptyBlock.xy : _Blocks.Load2((uint)stored * 8);
 }
 
@@ -81,8 +78,7 @@ void ScatterBc7(uint3 id : SV_DispatchThreadID)
     _TargetBc7[id.xy] = stored < 0 ? _EmptyBlock : _Blocks.Load4((uint)stored * 16);
 }
 
-// The read kernels copy a block target into _ReadBack, so a test can check a BC texture byte for byte:
-// CopyTexture copies the BC texture into a block target, and these read it out. AsyncGPUReadback can't read integer formats on every API.
+// For tests, because AsyncGPUReadback can't read integer formats on every API.
 [numthreads(8, 8, 1)]
 void ReadBc1(uint3 id : SV_DispatchThreadID)
 {

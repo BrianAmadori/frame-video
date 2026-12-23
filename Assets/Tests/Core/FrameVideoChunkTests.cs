@@ -9,7 +9,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Packer_FramesOf4And0And2Blocks_SplitTheLastFrameAcrossTwoChunksOf5()
         {
-            // Three 8x8 frames store 4, 0 and 2 blocks. A chunk holds 5: frame 0 and the first block of frame 2, then frame 2's second block.
+            // The last frame's 2 blocks split, one in each chunk.
             FrameVideoBlockPacker packer = new FrameVideoBlockPacker(5, 1, () => new byte[5 * 16 * 4]);
             List<FrameVideoChunk> chunks = new List<FrameVideoChunk>();
 
@@ -34,7 +34,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Packer_CopiesEachBlockIntoItsSlotWithItsRowsInOrder()
         {
-            // A 16x4 frame of 4 blocks stores blocks 1 and 3. In a 2x2-block chunk they land in slots 0 and 1, row 0 first.
+            // Blocks 1 and 3 go into slots 0 and 1, row 0 first.
             byte[] frame = new byte[16 * 4 * 4];
             for (int y = 0; y < 4; y++)
             {
@@ -61,7 +61,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Packer_StoredBlocksWiderThanAChunkRow_ContinueOnTheNextSlotRow()
         {
-            // A 20x4 frame stores all 5 of its blocks. A 3x2-block chunk takes blocks 0..2 in slot row 0, then 3 and 4 in slot row 1.
+            // Blocks 0 to 2 fill slot row 0, and 3 and 4 go to the next.
             byte[] frame = new byte[20 * 4 * 4];
             for (int y = 0; y < 4; y++)
             {
@@ -101,8 +101,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Slicer_IdentityCompression_GivesEachFrameBackExactlyTheBlocksItPacked()
         {
-            // Each 8x8 frame stores some blocks. "Compressing" turns each packed block into 8 bytes of its global index, so frame f gets
-            // back the indices firstBlock .. firstBlock + count - 1, even across the chunk boundary at 5 blocks.
+            // Each frame must get its own blocks back, even across the chunk boundary.
             bool[][] flags =
             {
                 new[] { true, true, true, true },
@@ -116,6 +115,7 @@ namespace Brian.FrameVideo.Tests
             List<FrameVideoPackedFrame> packed = new List<FrameVideoPackedFrame>();
             int compressedBlocks = 0;
 
+            // Fills each block's 8 bytes with its index, in place of compressing it.
             void Compress(FrameVideoChunk chunk)
             {
                 byte[] compressed = new byte[chunk.blockCount * 8];
@@ -158,7 +158,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Slicer_FrameWhoseSecondChunkIsntBack_WaitsForIt()
         {
-            // Frame 0 stores 6 blocks, which a 5-block chunk can't hold, so only the second chunk makes it ready.
+            // 6 blocks don't fit in a chunk of 5.
             FrameVideoBlockSlicer slicer = new FrameVideoBlockSlicer(8);
             slicer.AddFrame(new List<int> { 0, 6 }, 6);
 
@@ -190,7 +190,7 @@ namespace Brian.FrameVideo.Tests
         /// <summary>Decodes BC1 blocks for tests.</summary>
         static class Bc1
         {
-            /// <summary>Returns the 16 RGBA32 pixels of the BC1 block at <paramref name="offset"/>, row 0 first, as the block stores them.</summary>
+            /// <summary>Returns the 16 RGBA32 pixels of the BC1 block at <paramref name="offset"/>, row 0 first.</summary>
             public static byte[] DecodeBlock(byte[] data, int offset)
             {
                 int color0 = data[offset] | (data[offset + 1] << 8);

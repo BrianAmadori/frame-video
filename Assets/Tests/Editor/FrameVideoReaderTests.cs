@@ -6,9 +6,7 @@ using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Reads a small frame video baked into a temporary folder, forward and backward, through a real reader and its worker.
-    /// </summary>
+    /// <summary>Reads a small frame video forward and backward, through a real reader and its worker.</summary>
     public class FrameVideoReaderTests
     {
         string folder;
@@ -37,8 +35,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Take_AfterTheStreamPathChanged_ReadsTheNewStream()
         {
-            // An import that writes new frames writes them to a new stream file. Reading the same frame of the same video
-            // after the path changed opens the new stream, whose header says 5 frames.
+            // An import writes a new stream file, so the path changes.
             reader.Take(video, 0);
             Assert.AreEqual(20, reader.header.frameCount);
 
@@ -63,7 +60,7 @@ namespace Brian.FrameVideo.Tests
             reader.Take(video, 15);
             CollectionAssert.AreEquivalent(new[] { 15, 16, 17, 18 }, reader.GetHeldFrames(), "the first frame plays forward");
 
-            // Lets the forward reads finish, so every buffer is free to take a backward read.
+            // Wait until every buffer is free for a backward read.
             WaitUntilReady(18);
 
             reader.Take(video, 14);
@@ -73,7 +70,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Take_PlayingSteadilyBackward_WaitsOnlyForTheFramesNotReadAhead()
         {
-            // 15 is the first frame and 14 turns around, so both wait. From then on each frame was read ahead.
+            // Only the first frame and the one that turns around wait.
             reader.Take(video, 15);
             WaitUntilReady(18);
             reader.Take(video, 14);
@@ -103,7 +100,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Take_PackedVideoPlayingSteadily_WaitsOnlyForTheFirstFrame()
         {
-            // Unpacking happens on the worker thread with the read, so after the first frame each frame was read ahead, as for unpacked frames.
+            // The worker also unpacks each frame, so only the first one waits.
             FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Packed", 10, losslessPass: FrameVideoLosslessPass.Lz4);
 
             try
@@ -128,7 +125,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Take_DamagedPackedFrame_FailsThatFrameOnly()
         {
-            // Frame 2's packed bytes become FF: a token asking for 15 literals plus 255-byte extras that run off the frame's end.
+            // Frame 2 becomes FF bytes, which ask for literals past its end.
             FrameVideo packed = TestFrameVideos.BakeFlatColors(folder, "Damaged", 4, losslessPass: FrameVideoLosslessPass.Lz4);
 
             try
@@ -148,6 +145,7 @@ namespace Brian.FrameVideo.Tests
                 using (FileStream stream = new FileStream(packed.streamPathOverride, FileMode.Open, FileAccess.Write))
                 {
                     stream.Position = offset;
+                    // FF asks for 15 literals, and each later FF for 255 more.
                     for (int i = 0; i < packedSize; i++)
                     {
                         stream.WriteByte(0xFF);

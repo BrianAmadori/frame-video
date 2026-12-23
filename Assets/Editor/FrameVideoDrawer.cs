@@ -6,16 +6,18 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Draws a <see cref="FrameVideo"/> field, such as <see cref="FrameVideoSurface.video"/>, as an object field that also takes
-    /// a dropped video file or image folder, and assigns the frame video that comes from it. A dropped video file is set to import as a frame video,
-    /// which bakes it, when it isn't yet. An image folder is encoded into a video first, through the encode wizard, when no frame video comes from it yet.
+    /// Draws a <see cref="FrameVideo"/> field that also takes a dropped video file or image folder, and assigns its frame video.
     /// </summary>
+    /// <remarks>
+    /// Sets the importer of a dropped video file to Frame Video, which bakes it, unless it is baked already.
+    /// Opens the encode wizard for an image folder without a frame video.
+    /// </remarks>
     [CustomPropertyDrawer(typeof(FrameVideo))]
     class FrameVideoDrawer : PropertyDrawer
     {
         public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
         {
-            // The drop is handled first: the object field would turn a video clip or a folder away as the wrong type.
+            // Handle the drop first, because the object field rejects clips and folders.
             AcceptSourceDrop(position, property);
             EditorGUI.ObjectField(position, property, typeof(FrameVideo), label);
         }
@@ -38,7 +40,7 @@ namespace Brian.FrameVideo
             {
                 DragAndDrop.AcceptDrag();
 
-                // The bake shows a progress bar, so it runs after this GUI pass, on the same objects and field.
+                // Assign after this GUI pass, because the bake shows a progress bar.
                 Object[] targets = property.serializedObject.targetObjects;
                 string propertyPath = property.propertyPath;
                 EditorApplication.delayCall += () => AssignFromSource(targets, propertyPath, sourcePath);

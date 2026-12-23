@@ -6,10 +6,12 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// A clip on a <see cref="FrameVideoTrack"/> that shows one <see cref="FrameVideo"/> on the track's surface.
-    /// Dropping a frame video on a Frame Video track makes a clip sized to the video's length.
-    /// The clip's speed multiplier and clip-in offset change which frame shows at each time,
-    /// and <see cref="reverse"/> plays the video backward, since Timeline allows no negative speed.
     /// </summary>
+    /// <remarks>
+    /// Dropping a frame video on a Frame Video track creates a clip as long as the video.
+    /// The clip's speed multiplier and clip-in offset change which frame shows at each time.
+    /// Use <see cref="reverse"/> to play the video backward, because Timeline doesn't allow a negative speed.
+    /// </remarks>
     public class FrameVideoClip : PlayableAsset, ITimelineClipAsset
     {
         [Tooltip("The frame video the clip shows.")]
@@ -21,7 +23,7 @@ namespace Brian.FrameVideo
         /// <inheritdoc />
         public ClipCaps clipCaps => ClipCaps.ClipIn | ClipCaps.SpeedMultiplier | ClipCaps.Extrapolation;
 
-        /// <summary>The video's length, so a new clip sizes itself to it. A clip with no baked video keeps Timeline's default length.</summary>
+        /// <summary>The video's length in seconds, or Timeline's default length without a baked video.</summary>
         public override double duration
         {
             get
@@ -46,23 +48,25 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// The playable behind a <see cref="FrameVideoClip"/>. It carries the clip's video and direction to the track's mixer.
-    /// Timeline sets its time to the clip's local time, with the clip-in offset and speed multiplier applied.
+    /// Passes a <see cref="FrameVideoClip"/>'s video and direction to the track's mixer.
     /// </summary>
+    /// <remarks>Timeline sets the playable's time to the clip's local time, with the clip-in offset and speed multiplier applied.</remarks>
     sealed class FrameVideoClipBehaviour : PlayableBehaviour
     {
         public FrameVideo video;
         public bool reverse;
 
-        /// <summary>The video time shown at the clip's local time <paramref name="clipTime"/>: the same time, or counted back from the video's end.</summary>
+        /// <summary>
+        /// Returns the video time that this clip shows at its local time <paramref name="clipTime"/>, in seconds.
+        /// </summary>
         public double VideoTimeAt(double clipTime)
         {
             return VideoTimeAt(video, reverse, clipTime);
         }
 
         /// <summary>
-        /// The video time a clip of <paramref name="clipVideo"/> shows at its local time <paramref name="clipTime"/>:
-        /// the same time, or counted back from the video's end when <paramref name="isReversed"/>.
+        /// Returns the video time that a clip shows at its local time <paramref name="clipTime"/>, in seconds.
+        /// A reversed clip counts back from the video's end.
         /// </summary>
         public static double VideoTimeAt(FrameVideo clipVideo, bool isReversed, double clipTime)
         {

@@ -5,12 +5,13 @@ using System.Runtime.InteropServices;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Native reference codecs for FrameVideoLz4DecoderTimingTests, loaded by absolute path at run time. The package never ships them.
+    /// <summary>Loads native LZ4 and native Snappy on Windows, to compare the package's unpack times with them.</summary>
+    /// <remarks>
+    /// The package never ships them. Each one loads from its absolute path at run time.
     /// LZ4 is liblz4 from Git for Windows (msys-lz4-1.dll). Snappy is a snappy.dll with Google's C API, found through
     /// the FRAME_VIDEO_SNAPPY_DLL environment variable or at %LOCALAPPDATA%\FrameVideoBench\snappy\snappy.dll.
-    /// Windows only. Every call takes caller-provided buffers, because the msys DLLs crash when they allocate outside the msys runtime.
-    /// </summary>
+    /// Every call takes the caller's buffers, because the msys DLLs crash when they allocate outside the msys runtime.
+    /// </remarks>
     static unsafe class FrameVideoNativeCodecs
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -25,7 +26,7 @@ namespace Brian.FrameVideo.Tests
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate UIntPtr SnappyMaxCompressedLength(UIntPtr sourceLength);
 
-        /// <summary>Searches the DLL's own folder for its dependencies, such as msys-2.0.dll, then the default folders.</summary>
+        /// <summary>Makes Windows search the DLL's own folder for its dependencies, such as msys-2.0.dll.</summary>
         const uint LoadLibrarySearchDllLoadDir = 0x100;
         const uint LoadLibrarySearchDefaultDirs = 0x1000;
 
@@ -45,7 +46,7 @@ namespace Brian.FrameVideo.Tests
         [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Ansi)]
         static extern IntPtr GetProcAddress(IntPtr module, string name);
 
-        /// <summary>liblz4's LZ4_decompress_safe, or null when Git for Windows' msys-lz4-1.dll isn't found. The DLL stays loaded.</summary>
+        /// <summary>Returns LZ4_decompress_safe, or null when Git for Windows' msys-lz4-1.dll isn't found. The DLL stays loaded.</summary>
         public static Lz4DecompressSafe Lz4
         {
             get
@@ -65,7 +66,7 @@ namespace Brian.FrameVideo.Tests
         /// <summary>Where the LZ4 DLL was loaded from, or null.</summary>
         public static string Lz4Path => Lz4 != null ? lz4Path : null;
 
-        /// <summary>True when a snappy.dll with the C API loaded.</summary>
+        /// <summary>True when a snappy.dll with the C API is loaded.</summary>
         public static bool HasSnappy
         {
             get
@@ -87,7 +88,7 @@ namespace Brian.FrameVideo.Tests
         /// <summary>Where snappy.dll was loaded from, or null.</summary>
         public static string SnappyPath => HasSnappy ? snappyPath : null;
 
-        /// <summary>Packs <paramref name="frame"/> with Snappy and returns the packed bytes. Needs <see cref="HasSnappy"/>.</summary>
+        /// <summary>Packs <paramref name="frame"/> with Snappy. Returns the packed bytes. Needs <see cref="HasSnappy"/>.</summary>
         public static byte[] SnappyPack(byte[] frame)
         {
             int bound = (int)snappyMaxCompressedLength((UIntPtr)frame.Length).ToUInt64();
@@ -111,7 +112,7 @@ namespace Brian.FrameVideo.Tests
             return packed;
         }
 
-        /// <summary>Unpacks one Snappy block into <paramref name="output"/> and returns the bytes written. Needs <see cref="HasSnappy"/>.</summary>
+        /// <summary>Unpacks a Snappy frame into <paramref name="output"/>. Returns the bytes written. Needs <see cref="HasSnappy"/>.</summary>
         public static int SnappyUnpack(byte* packed, int packedLength, byte* output, int outputCapacity)
         {
             UIntPtr length = (UIntPtr)outputCapacity;
@@ -133,7 +134,7 @@ namespace Brian.FrameVideo.Tests
             return File.Exists(standard) ? standard : null;
         }
 
-        /// <summary>Finds a file in Git for Windows' usr\bin folder: the usual install folders first, then any Git folder on PATH.</summary>
+        /// <summary>Finds a file in Git for Windows' usr\bin folder. Tries the usual install folders before the ones on PATH.</summary>
         static string FindGitUsrBinFile(string fileName)
         {
             List<string> roots = new List<string>();

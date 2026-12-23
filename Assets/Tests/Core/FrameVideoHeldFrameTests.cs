@@ -4,23 +4,25 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// A frame that would store the same bytes as the frame just before it shares that frame's bytes in the stream file.
-    /// Every test writes 8x8 BC1 frames of 4 blocks. Each stored block's 8 bytes hold dataFrame * 16 + block + 1,
-    /// so a frame repeats another only when both pass the same block flags and the same data frame.
-    /// </summary>
+    /// <summary>Tests held frames: a frame that repeats the one before it shares its bytes in the stream file.</summary>
+    /// <remarks>
+    /// Every test writes 8x8 BC1 frames of 4 blocks. The 8 bytes of a stored block are all dataFrame * 16 + block + 1,
+    /// so a repeat needs the same block flags and the same data frame.
+    /// </remarks>
     public class FrameVideoHeldFrameTests
     {
         const int Bc1TextureFormat = 10;
 
-        // Unpacked sizes are map bytes + stored blocks x 8: 1111 is 2 + 32 = 34, 1001 is 4 + 16 = 20, and 0000 is 1.
-        // The header and table take 44 + 8 + 16 per frame: 84 bytes for 2 frames, 100 for 3.
+        // Header and frame table: 44 + 8 + 16 x 2 = 84 bytes for 2 frames, 100 for 3.
+
+        // Unpacked: 2 bytes of map + 4 x 8 = 34.
         static readonly bool[] All = { true, true, true, true };
+        // Unpacked: 4 bytes of map + 2 x 8 = 20.
         static readonly bool[] Ends = { true, false, false, true };
+        // Unpacked: 1 byte of map.
         static readonly bool[] None = { false, false, false, false };
 
-        // The 34 bytes of All with data frame 0, 00 04 then 01 x8, 02 x8, 03 x8, 04 x8, as one LZ4 block of 23 bytes.
-        // FrameVideoStreamFormatTests explains each token.
+        // All with data frame 0, as an LZ4 block. FrameVideoStreamFormatTests explains the tokens.
         static readonly byte[] FrameZeroPacked =
         {
             0x33, 0x00, 0x04, 0x01, 0x01, 0x00,
@@ -32,7 +34,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteThenRead_HeldFrame_SharesTheEarlierFramesBytes()
         {
-            // Without the held frame stored once, the file would be 100 + 34 + 34 + 20 = 188 bytes.
+            // Without sharing, 100 + 34 + 34 + 20 = 188 bytes.
             using (MemoryStream stream = new MemoryStream())
             {
                 FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, EightByEightHeader(3));
@@ -76,7 +78,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteFrame_RepeatOfAnOlderFrame_StoresItAgain()
         {
-            // Only the frame just before counts.
+            // Only a repeat of the frame just before is held.
             using (MemoryStream stream = new MemoryStream())
             {
                 FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, EightByEightHeader(3));
@@ -124,7 +126,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteFrame_HeldFrameAtAnotherBufferOffset_IsStillHeld()
         {
-            // The baker passes frames from shared chunk buffers, so the same blocks can sit at another offset of another array.
+            // Shared chunk buffers can hold the same blocks at another offset.
             byte[] blocks = StoredBlockData(0, All);
             byte[] shifted = new byte[48];
             Buffer.BlockCopy(blocks, 0, shifted, 8, blocks.Length);
@@ -179,7 +181,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteWithPacker_HeldFrame_SharesThePackedBytes()
         {
-            // Without the held frame stored once, the file would be 100 + 23 + 23 + 20 = 166 bytes.
+            // Without sharing, 100 + 23 + 23 + 20 = 166 bytes.
             using (MemoryStream stream = new MemoryStream())
             {
                 FrameVideoStreamWriter writer = new FrameVideoStreamWriter(stream, EightByEightHeader(3), FrameZeroPacker);
@@ -206,7 +208,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void WriteWithPacker_SameFrameStoredPackedThenUnpacked_StoresBoth()
         {
-            // The packer packs only its first frame, so the repeat is stored unpacked: other bytes, though the same frame.
+            // Only the first frame packs, so the repeat has other bytes.
             bool hasPacked = false;
 
             int FirstFrameOnlyPacker(byte[] source, int sourceLength, byte[] destination, int destinationLength)
@@ -238,7 +240,9 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Packs the 34 bytes of <see cref="All"/> with data frame 0 to <see cref="FrameZeroPacked"/>, and fails to pack anything else.</summary>
+        /// <summary>
+        /// Packs the 34 bytes of <see cref="All"/> with data frame 0 to <see cref="FrameZeroPacked"/>, and fails to pack anything else.
+        /// </summary>
         static int FrameZeroPacker(byte[] source, int sourceLength, byte[] destination, int destinationLength)
         {
             byte[] frameZero = new byte[34];

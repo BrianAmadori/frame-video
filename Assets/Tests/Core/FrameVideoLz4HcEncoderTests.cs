@@ -3,7 +3,7 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>The port of LZ4 1.9.4's high-compression encoder: block bytes from the LZ4 block format, and round trips through the package's decoder.</summary>
+    /// <summary>Tests the port of LZ4 1.9.4's high-compression encoder, by its bytes and by round trips.</summary>
     public class FrameVideoLz4HcEncoderTests
     {
         static int Encode(byte[] source, byte[] destination, int capacity, int level = 9)
@@ -14,7 +14,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_InputUnder13Bytes_IsOneLiteralRun()
         {
-            // Under LZ4's 13-byte minimum, a block is all literals: token 0x70 (7 literals, no match), then the 7 bytes.
+            // Under 13 bytes, a block is all literals: token 70, then the 7 bytes.
             byte[] source = { 1, 2, 3, 4, 5, 6, 7 };
             byte[] packed = new byte[FrameVideoLz4HcEncoder.CompressBound(source.Length)];
 
@@ -26,21 +26,20 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_TwentyZeros_IsOneLiteralOneMatchAndTheLastFiveLiterals()
         {
-            // 20 zeros: the first byte is a literal. From byte 1, byte 0 matches at offset 1 up to the 15th byte, where the last 5 bytes must stay literals,
-            // so the match is 14 bytes: token 0x1A (1 literal, match length 14 - 4 = 10), literal 0x00, offset 1 little-endian.
-            // Then token 0x50 and the 5 last literals. 10 bytes in all.
+            // The first byte and the last 5 are literals, so the match takes 14.
             byte[] source = new byte[20];
             byte[] packed = new byte[FrameVideoLz4HcEncoder.CompressBound(source.Length)];
 
             int size = Encode(source, packed, packed.Length);
 
+            // Token 1A: 1 literal and 10 + 4 = 14 bytes at offset 1. Token 50: 5 literals.
             CollectionAssert.AreEqual(new byte[] { 0x1A, 0x00, 0x01, 0x00, 0x50, 0, 0, 0, 0, 0 }, new ArraySegment<byte>(packed, 0, size));
         }
 
         [Test]
         public void Encode_BlockThatDoesntFit_ReturnsZero()
         {
-            // The stream writer gives the encoder one byte less than the frame. Noise doesn't shrink, so it doesn't fit.
+            // Noise doesn't shrink, so it can't fit in one byte less.
             byte[] noise = new byte[4096];
             new Random(7).NextBytes(noise);
 
@@ -60,8 +59,6 @@ namespace Brian.FrameVideo.Tests
         [TestCase(9)]
         public void EncodeThenDecode_GivesEveryBlockBack(int level)
         {
-            // BC-like words that repeat, runs of one byte and of 2- and 4-byte patterns (which level 9's pattern analysis handles), noise,
-            // and a block past the 64 KB match window.
             Random random = new Random(level);
             foreach (byte[] source in Blocks(random))
             {
@@ -78,7 +75,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_SameBlockTwiceWithTheSameState_GivesTheSameBytes()
         {
-            // Each call starts from a cleared state, so what an earlier block left in it changes nothing.
+            // Each call clears the state, so the block in between must not matter.
             Random random = new Random(1);
             byte[][] blocks = Blocks(random);
             byte[] state = new byte[FrameVideoLz4HcEncoder.StateSize];
@@ -100,6 +97,7 @@ namespace Brian.FrameVideo.Tests
 
         static byte[][] Blocks(Random random)
         {
+            // Words that repeat, past the 64 KB match window.
             byte[] words = new byte[200000];
             for (int i = 0; i < words.Length; i += 4)
             {
@@ -107,6 +105,7 @@ namespace Brian.FrameVideo.Tests
                 BitConverter.GetBytes(word).CopyTo(words, i);
             }
 
+            // Level 9 looks for patterns of 1, 2 and 4 bytes.
             byte[] runs = new byte[5000];
             byte[] pairs = new byte[5000];
             byte[] quads = new byte[90000];
@@ -121,7 +120,7 @@ namespace Brian.FrameVideo.Tests
                 quads[i] = (byte)(0x40 + i % 4);
             }
 
-            // Breaks in the patterns, so pattern runs start and end inside the block.
+            // Break the patterns inside the block.
             runs[2000] = 9;
             pairs[3001] = 0;
             quads[40000] = 0;

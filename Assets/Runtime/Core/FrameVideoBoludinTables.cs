@@ -5,24 +5,22 @@ using System.Threading.Tasks;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// A video's word tables for <see cref="FrameVideoBoludin"/>: one table per word kind, for the whole video. A BC1 video has two kinds,
-    /// endpoint words and selector words. A BC7 video has four, one per 32-bit position of its blocks.
-    /// </summary>
+    /// <summary>Holds a video's word tables for <see cref="FrameVideoBoludin"/>, one per word kind.</summary>
     /// <remarks>
-    /// A kind's table holds the 256 most used words, at the positions code 1 reads, then up to 65,536 more words
-    /// used at least <see cref="MinimumUses"/> times, at the positions code 2 reads. A use is a word that differs from the
-    /// word before it of the same kind in its frame, because code 0 covers a repeat.
+    /// A kind's table starts with the 256 most used words, for code 1. Up to 65,536 more words follow, for code 2,
+    /// each with at least <see cref="MinimumUses"/> uses.
+    /// A use is a word that differs from the word before it of the same kind in its frame, because code 0 covers a repeat.
     /// </remarks>
     public sealed class FrameVideoBoludinTables
     {
-        /// <summary>The fewest uses that earn a word a 2-byte position: it saves 2 bytes per use, and costs 4 in the table.</summary>
+        /// <summary>The fewest uses that a word needs to get a 2-byte position.</summary>
+        /// <remarks>Each use saves 2 bytes, and the word costs 4 in the table.</remarks>
         public const int MinimumUses = 3;
 
-        /// <summary>The most words a kind's stored table holds.</summary>
+        /// <summary>The most words that a kind's stored table can hold.</summary>
         public const int MaxStoredWords = FrameVideoBoludin.TableLength;
 
-        /// <summary>The block size the tables pack: <see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</summary>
+        /// <summary>The bytes of a block, which are 8 for BC1 and 16 for BC7.</summary>
         public readonly int blockSize;
 
         /// <summary>Each kind's table as the stream file stores it, kind 0 first.</summary>
@@ -30,15 +28,13 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Every kind's table as the decoders read it: <see cref="FrameVideoBoludin.TableLength"/> words per kind, kind 0 first.
-        /// About 263 KB per kind: 526 KB for BC1 and 1.05 MB for BC7.
         /// </summary>
+        /// <remarks>Takes about 263 KB per kind: 526 KB for BC1 and 1.05 MB for BC7.</remarks>
         public readonly uint[] table;
 
-        /// <summary>
-        /// Makes the tables from the words a stream file stores.
-        /// </summary>
+        /// <summary>Creates the tables from the words that a stream file stores.</summary>
         /// <param name="blockSize"><see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</param>
-        /// <param name="words">Each kind's stored table, kind 0 first: one per 4 bytes of a block.</param>
+        /// <param name="words">Each kind's stored table, kind 0 first. There must be one table per 4 bytes of a block.</param>
         public FrameVideoBoludinTables(int blockSize, uint[][] words)
         {
             if (!FrameVideoBoludin.PacksBlockSize(blockSize))
@@ -61,16 +57,16 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Makes BC1 tables from the stored endpoint and selector words.</summary>
+        /// <summary>Creates BC1 tables from the stored endpoint and selector words.</summary>
         public FrameVideoBoludinTables(uint[] endpointWords, uint[] selectorWords)
             : this(FrameVideoBoludin.Bc1BlockSize, new[] { endpointWords, selectorWords })
         {
         }
 
-        /// <summary>The word kinds of a block: 2 for BC1, 4 for BC7.</summary>
+        /// <summary>How many word kinds a block has: 2 for BC1, 4 for BC7.</summary>
         public int kindCount => words.Length;
 
-        /// <summary>The bytes the stream file spends on the tables: a reserved flags field, then per kind a count and the words.</summary>
+        /// <summary>The bytes of the tables in the stream file, with their flags field and word counts.</summary>
         public int storedSize
         {
             get
@@ -85,23 +81,20 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Counts the words of every frame and builds the tables that pack the frames smallest.
-        /// The tables are the same whatever <paramref name="threadCount"/> is.
-        /// </summary>
+        /// <summary>Builds the tables from the most used words of all the frames.</summary>
         /// <param name="frames">Each distinct frame's data: its block map, then its stored blocks.</param>
         /// <param name="frameSizes">Each frame's size in bytes.</param>
         /// <param name="blockCount">The frames' block count.</param>
         /// <param name="blockSize"><see cref="FrameVideoBoludin.Bc1BlockSize"/> or <see cref="FrameVideoBoludin.Bc7BlockSize"/>.</param>
-        /// <param name="threadCount">The threads that count the words, or 0 for one per core.</param>
-        /// <param name="kernels">The inner loops to run, such as their Burst entry points, or null for the managed ones. The tables don't depend on it.</param>
+        /// <param name="threadCount">How many threads count the words, or 0 for one per core. The tables don't depend on it.</param>
+        /// <param name="kernels">The loops to run, or null for the managed ones. The tables don't depend on them.</param>
         public static FrameVideoBoludinTables Build(IReadOnlyList<byte[]> frames, IReadOnlyList<int> frameSizes, int blockCount, int blockSize,
             int threadCount = 0, FrameVideoBoludinKernels kernels = null)
         {
             return Build(new FrameVideoBoludinFrames.InMemory(frames, frameSizes), blockCount, blockSize, threadCount, kernels);
         }
 
-        /// <summary>Builds the tables as <see cref="Build(IReadOnlyList{byte[]}, IReadOnlyList{int}, int, int, int, FrameVideoBoludinKernels)"/> does, from frames read in batches.</summary>
+        /// <summary>Builds the tables from frames that are read in batches.</summary>
         internal static FrameVideoBoludinTables Build(FrameVideoBoludinFrames frames, int blockCount, int blockSize, int threadCount,
             FrameVideoBoludinKernels kernels)
         {
@@ -114,7 +107,7 @@ namespace Brian.FrameVideo
             int kindCount = blockSize >> 2;
             uint[][] words = new uint[kindCount][];
 
-            // One kind at a time, so only one kind's counts sit in memory: on a long BC7 video, tens of millions of words.
+            // One kind at a time, because a long BC7 video has tens of millions of words.
             for (int kind = 0; kind < kindCount; kind++)
             {
                 long[] order = CountWords(frames, mapLengths, kind == 0, blockCount, kind, blockSize, threadCount, kernels);
@@ -124,11 +117,12 @@ namespace Brian.FrameVideo
             return new FrameVideoBoludinTables(blockSize, words);
         }
 
-        /// <summary>
-        /// Every kind's word positions as open-addressed tables, for <see cref="FrameVideoBoludinKernels.EncodeWords"/>: the slots' words,
-        /// their positions plus 1 (0 for an empty slot), and the slot mask. Each kind takes mask + 1 slots, kind 0 first. A word the table holds
-        /// twice keeps its first position. Made once, and safe from several threads at once.
-        /// </summary>
+        /// <summary>The position of each word in its kind's table, as the open-addressed tables that the packing loop reads.</summary>
+        /// <remarks>
+        /// Created on first use. Several threads can read it at once, and they all get the same instance.
+        /// Holds each slot's word, its position plus 1 (0 for an empty slot), and the slot mask. Each kind takes mask + 1 slots, kind 0 first.
+        /// A word that the table holds twice keeps its first position.
+        /// </remarks>
         internal KernelPositions kernelPositions
         {
             get
@@ -193,10 +187,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// The 256 most used words, padded to 256 when more words follow, then the next 65,536 that are used often enough.
-        /// <paramref name="order"/> holds the most used words, as <see cref="CountWords"/> returns them.
-        /// </summary>
+        /// <summary>Returns a kind's table, made from the keys that <see cref="CountWords"/> returns.</summary>
         static uint[] PlainTable(long[] order)
         {
             List<uint> table = new List<uint>();
@@ -216,7 +207,7 @@ namespace Brian.FrameVideo
 
             if (warm.Count > 0)
             {
-                // Padding repeats the first word, so a padded position never wins a word's first position.
+                // Never runs, because more words only follow a full 256.
                 while (table.Count < FrameVideoBoludin.HotWordCount)
                 {
                     table.Add(table[0]);
@@ -228,12 +219,11 @@ namespace Brian.FrameVideo
             return table.ToArray();
         }
 
-        /// <summary>
-        /// One 64-bit key per word, which sorts most used first, then by smaller word, with no dictionary lookup per comparison:
-        /// the high half holds the use count inverted, the low half the word. Keys never tie, so the sorted order is the same however the words were counted.
-        /// </summary>
+        /// <summary>Returns a sort key that puts the most used words first, and the smaller word first in a tie.</summary>
+        /// <remarks>Two words never get the same key, so the order doesn't depend on how they were counted.</remarks>
         static long KeyOf(uint word, int uses)
         {
+            // Put the inverted use count in the high half, so a plain sort of the keys is enough.
             return ((long)(int.MaxValue - uses) << 32) | word;
         }
 
@@ -248,16 +238,16 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Counts each word's uses of kind <paramref name="kind"/> over all frames, and returns the keys of the
-        /// <see cref="FrameVideoBoludin.TableLength"/> most used words, most used first, ties by smaller word. The tables read no further.
+        /// Returns the sorted keys of a kind's most used words over all frames, up to <see cref="FrameVideoBoludin.TableLength"/> of them.
         /// </summary>
         /// <remarks>
-        /// Each batch goes in two steps. First the frames split across the threads: each reads its frames' words and groups every use by the thread
-        /// that counts that word, picked by <see cref="FrameVideoBoludinKernels.PartOf"/>. Then each thread counts the uses of its own part of every frame.
-        /// Every word is counted by exactly one thread, so no counts merge. Each thread then keeps its most used words, and the most used of all
-        /// are among those, so the result is the same for any thread count.
+        /// Each batch goes in two steps. First each thread reads the words of some frames, and groups every use by the thread that counts
+        /// that word, from <see cref="FrameVideoBoludinKernels.PartOf"/>. Then each thread counts its own part of every frame.
+        /// Exactly one thread counts each word, so the counts never have to be merged.
+        /// At the end, each thread sorts its own words, and merging those lists gives the most used of all.
+        /// The result is the same for any thread count.
         /// </remarks>
-        /// <param name="readsMapLengths">True to fill <paramref name="mapLengths"/> with each frame's block map length first.</param>
+        /// <param name="readsMapLengths">True to first fill <paramref name="mapLengths"/> with the length of each frame's block map.</param>
         static unsafe long[] CountWords(FrameVideoBoludinFrames frames, int[] mapLengths, bool readsMapLengths, int blockCount, int kind, int blockSize, int threadCount,
             FrameVideoBoludinKernels kernels)
         {
@@ -267,7 +257,7 @@ namespace Brian.FrameVideo
                 uses[part] = new WordCounts(kernels);
             }
 
-            // Per frame of a batch: its uses grouped by part, and where each part's start.
+            // Each frame's uses grouped by part, and where each part starts.
             uint[][] frameUses = new uint[0][];
             int[][] partStarts = new int[0][];
             ParallelOptions options = new ParallelOptions { MaxDegreeOfParallelism = threadCount };
@@ -328,7 +318,7 @@ namespace Brian.FrameVideo
                 partOrders[part] = keys;
             });
 
-            // Each thread's keys are sorted, so the most used of all come from merging their fronts.
+            // Take the smallest front key, because each thread's keys are sorted.
             int wordTotal = 0;
             foreach (long[] keys in partOrders)
             {
@@ -354,10 +344,8 @@ namespace Brian.FrameVideo
             return best;
         }
 
-        /// <summary>
-        /// Use counts by word, in an open-addressed table: no entry objects, and its loops run as kernels, Burst-compiled in the bake.
-        /// A count of 0 marks an empty slot, since every word in the table is used at least once.
-        /// </summary>
+        /// <summary>Counts the uses of each word in an open-addressed table.</summary>
+        /// <remarks>It has arrays instead of entry objects, so the kernels can run its loops. A count of 0 marks an empty slot.</remarks>
         sealed unsafe class WordCounts
         {
             readonly FrameVideoBoludinKernels kernels;
@@ -370,7 +358,7 @@ namespace Brian.FrameVideo
                 this.kernels = kernels;
             }
 
-            /// <summary>Adds one use of each of <paramref name="count"/> words of <paramref name="source"/> from <paramref name="offset"/>, growing as it fills.</summary>
+            /// <summary>Adds one use for each word in the range, and grows the table as it fills.</summary>
             public void Add(uint[] source, int offset, int count)
             {
                 while (count > 0)
@@ -392,7 +380,7 @@ namespace Brian.FrameVideo
                 }
             }
 
-            /// <summary>Every word's sort key, as <see cref="KeyOf"/> makes it, in no particular order.</summary>
+            /// <summary>Returns the sort key of every word, unsorted.</summary>
             public long[] Keys()
             {
                 long[] keys = new long[used];

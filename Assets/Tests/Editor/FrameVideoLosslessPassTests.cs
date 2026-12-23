@@ -10,7 +10,7 @@ using Random = System.Random;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>The bake's lossless pass: what Auto keeps on BC1 and BC7, and the forced passes.</summary>
+    /// <summary>Bakes BC1 and BC7 videos with each Lossless Pass, and checks which one Auto keeps.</summary>
     public class FrameVideoLosslessPassTests
     {
         const int Size = 64;
@@ -40,9 +40,10 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Frames of <see cref="Size"/> x <see cref="Size"/> pixels. "flat" fills each frame with one color. "palette" gives each 4x4 block
-        /// one of 40 colors at random, so blocks repeat across the frames but rarely next to each other.
+        /// Returns 6 frames of <see cref="Size"/> x <see cref="Size"/> pixels. "flat" is one color a frame,
+        /// and "palette" gives each block one of 40 colors.
         /// </summary>
+        /// <remarks>The blocks of "palette" repeat across the frames, but rarely next to each other.</remarks>
         static List<byte[]> Frames(string content, bool hasAlpha)
         {
             Random random = new Random(5);
@@ -104,7 +105,7 @@ namespace Brian.FrameVideo.Tests
             return stored;
         }
 
-        /// <summary>Every frame of the video's stream, unpacked through <see cref="FrameVideoFrameUnpacker"/>, which runs Burst's decoders when it can.</summary>
+        /// <summary>Returns every frame of the stream file, unpacked through <see cref="FrameVideoFrameUnpacker"/>, with Burst when it can.</summary>
         static List<byte[]> UnpackAll(FrameVideo video)
         {
             List<byte[]> frames = new List<byte[]>();

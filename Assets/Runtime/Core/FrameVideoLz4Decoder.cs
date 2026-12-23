@@ -3,27 +3,25 @@ using System.Runtime.InteropServices;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Decodes one LZ4 block: the block format, with no frame header and no size prefix.
-    /// </summary>
+    /// <summary>Unpacks one raw LZ4 block, without an LZ4 frame header or a size prefix.</summary>
     /// <remarks>
-    /// A block is a list of sequences. Each starts with a token byte: its high nibble is the literal count, its low nibble the match length minus 4.
-    /// A nibble of 15 continues in extra bytes, where each 255 continues and any other byte ends. The literals follow, then a 2-byte little-endian
-    /// offset back into the output, then the match's extra length bytes. The last sequence holds literals only.
-    /// The decoder uses pointers and no managed objects, so Burst compiles it when a Burst-compiled method calls it, as
-    /// <c>FrameVideoFrameUnpacker</c> does.
-    /// Given <see cref="Slack"/> spare bytes past the frame, it copies in whole 8-, 16- and 32-byte moves that may run past a sequence's end,
-    /// into bytes a later sequence overwrites. That avoids a branch on every byte of every length, and makes it about 4 times faster on BC1 frames.
-    /// The copies are written into the loop, not into helper methods, because Mono's JIT doesn't inline the helpers.
+    /// An LZ4 block is a list of sequences. Each one starts with a token byte. Its high nibble is the literal count,
+    /// and its low nibble is the match length minus 4. A nibble of 15 continues in extra bytes, up to the first one that isn't 255.
+    /// After the token come the literal count's extra bytes, the literals, a 2-byte little-endian offset back into the output,
+    /// and the match length's extra bytes. The last sequence has only literals.
+    /// Burst can compile the code, because it has no managed objects.
+    /// With <see cref="Slack"/> spare bytes past the frame, it copies in whole 8-, 16- and 32-byte moves, about 4 times faster on BC1 frames.
+    /// A move may pass the end of a sequence, because a later sequence overwrites those bytes.
+    /// The copies are written into the loop, because Mono's JIT doesn't inline helper methods.
     /// </remarks>
     public static unsafe class FrameVideoLz4Decoder
     {
-        /// <summary>The spare bytes past the frame a destination needs for the fast copies.</summary>
+        /// <summary>The spare bytes past the frame that the fast copies need.</summary>
         public const int Slack = 32;
 
         const int MinMatch = 4;
 
-        /// <summary>The longest literal run or match the decoder accepts, a billion bytes, so a damaged length can't overflow.</summary>
+        /// <summary>The highest literal count or match length that the decoder accepts, so a damaged one can't overflow.</summary>
         const int MaxLength = 1 << 30;
 
         /// <summary>16 bytes, copied as one move.</summary>
@@ -34,7 +32,7 @@ namespace Brian.FrameVideo
             public ulong high;
         }
 
-        /// <summary>32 bytes, copied as one move where the CPU target has 32-byte registers, else as two 16-byte moves.</summary>
+        /// <summary>32 bytes, copied as one move or as two 16-byte moves, depending on the CPU target.</summary>
         [StructLayout(LayoutKind.Sequential, Size = 32)]
         struct Bytes32
         {
@@ -43,22 +41,22 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block into <paramref name="destination"/>, copying exactly.
-        /// Returns the bytes written, or -1 when the block is malformed or doesn't fit <paramref name="destinationLength"/>.
-        /// Never reads past the source or writes past <paramref name="destinationLength"/>, whatever the bytes.
+        /// Unpacks one LZ4 block into <paramref name="destination"/>. Returns the bytes written, or -1 when the block is damaged or doesn't fit.
         /// </summary>
+        /// <remarks>Never reads past the source or writes past <paramref name="destinationLength"/>, even when the block is damaged.</remarks>
         public static int Decode(byte* source, int sourceLength, byte* destination, int destinationLength)
         {
             return Decode(source, sourceLength, destination, destinationLength, destinationLength);
         }
 
         /// <summary>
-        /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block into <paramref name="destination"/>.
-        /// Returns the bytes written, or -1 when the block is malformed or doesn't fit <paramref name="destinationLength"/>.
-        /// When <paramref name="destinationCapacity"/> is at least <see cref="Slack"/> bytes past <paramref name="destinationLength"/>, it copies
-        /// in whole moves, and the bytes from <paramref name="destinationLength"/> to <paramref name="destinationCapacity"/> are left undefined.
-        /// Never reads past the source or writes past <paramref name="destinationCapacity"/>, whatever the bytes.
+        /// Unpacks one LZ4 block into <paramref name="destination"/>. Returns the bytes written, or -1 when the block is damaged or doesn't fit.
         /// </summary>
+        /// <remarks>
+        /// Copies in whole moves when <paramref name="destinationCapacity"/> is <see cref="Slack"/> bytes or more past <paramref name="destinationLength"/>.
+        /// The bytes between the two are then undefined.
+        /// Never reads past the source or writes past <paramref name="destinationCapacity"/>, even when the block is damaged.
+        /// </remarks>
         public static int Decode(byte* source, int sourceLength, byte* destination, int destinationLength, int destinationCapacity)
         {
             if (sourceLength <= 0 || destinationLength < 0 || destinationCapacity < destinationLength)
@@ -77,18 +75,16 @@ namespace Brian.FrameVideo
                 int literalLength = token >> 4;
                 int matchNibble = token & 15;
 
-                // The common short sequence: under 15 literals and a match of under 19 bytes, with room to copy 16 literal bytes
-                // and read the 2 offset bytes after them. 16 literal bytes go in one move, and the literals can't be the block's
-                // last sequence, which ends exactly at the source's end.
+                // Take the fast path for short sequences, because most are short.
                 bool isShort = hasSlack && literalLength < 15 && matchNibble < 15 && inputEnd - input >= 16 + 2 && literalLength <= outputEnd - output;
                 if (isShort)
                 {
+                    // At least 18 source bytes are left, so this isn't the last sequence.
                     *(Bytes16*)output = *(Bytes16*)input;
                     input += literalLength;
                     output += literalLength;
 
-                    // A match at offset 8 or more copies its up to 18 bytes in 24 bytes of moves, as liblz4's shortcut does. Each move
-                    // reads bytes at least 8 back, which the moves before it already wrote, so a match that overlaps itself stays correct.
+                    // Copy up to 18 bytes in 24 bytes of moves, like liblz4's shortcut.
                     int shortOffset = input[0] | (input[1] << 8);
                     int shortLength = matchNibble + MinMatch;
                     bool isShortMatch = shortOffset >= 8 && shortOffset <= output - destination && shortLength <= outputEnd - output;
@@ -96,6 +92,7 @@ namespace Brian.FrameVideo
                     {
                         input += 2;
                         byte* from = output - shortOffset;
+                        // Each move reads at least its own size back, so the match can overlap itself.
                         if (shortOffset >= 16)
                         {
                             *(Bytes16*)output = *(Bytes16*)from;
@@ -132,8 +129,7 @@ namespace Brian.FrameVideo
                     if (literalLength > inputEnd - input || literalLength > outputEnd - output)
                         return -1;
 
-                    // Whole moves read up to 31 bytes past the literals, which the source must still hold, and write up to 31 past
-                    // them, into the slack at worst.
+                    // Check for 32 spare source bytes, because the last move can read past the literals.
                     if (hasSlack && inputEnd - input >= literalLength + 32)
                     {
                         byte* from = input;
@@ -141,6 +137,7 @@ namespace Brian.FrameVideo
                         byte* end = output + literalLength;
                         do
                         {
+                            // This may write up to 32 bytes past the literals, into the slack.
                             *(Bytes32*)to = *(Bytes32*)from;
                             to += 32;
                             from += 32;
@@ -168,7 +165,7 @@ namespace Brian.FrameVideo
                     input += literalLength;
                     output += literalLength;
 
-                    // The last sequence holds literals only, so the block ends here.
+                    // Stop here, because only the last sequence ends with its literals.
                     if (input == inputEnd)
                         return (int)(output - destination);
                 }
@@ -213,7 +210,7 @@ namespace Brian.FrameVideo
                     }
                     else
                     {
-                        // A match that overlaps the bytes it writes copies one byte at a time.
+                        // Copy byte by byte, because the match overlaps itself.
                         for (int i = 0; i < matchLength; i++)
                         {
                             output[i] = match[i];
@@ -222,11 +219,11 @@ namespace Brian.FrameVideo
                 }
                 else if (offset >= 16)
                 {
-                    // Each 16-byte read lies wholly before the write it feeds, so a match that overlaps itself stays correct.
-                    // The last move writes up to 15 bytes past the match, into the slack at worst.
+                    // Each move reads at least 16 bytes back, so the match can overlap itself.
                     byte* to = output;
                     do
                     {
+                        // This may write up to 15 bytes past the match, into the slack.
                         *(Bytes16*)to = *(Bytes16*)match;
                         to += 16;
                         match += 16;
@@ -246,13 +243,13 @@ namespace Brian.FrameVideo
                 }
                 else
                 {
-                    // An offset of 1 to 7 repeats a pattern of that many bytes. The first 8 bytes go one at a time. From there the
-                    // bytes a whole number of patterns back, at least 8, are the same bytes, so 8-byte moves can copy from them.
+                    // Copy 8 single bytes first, because 8-byte moves would read unwritten bytes.
                     for (int i = 0; i < 8; i++)
                     {
                         output[i] = match[i];
                     }
 
+                    // Copy from a multiple of the offset back, at least 8 bytes, because the match repeats.
                     int period = offset * ((8 + offset - 1) / offset);
                     byte* to = output + 8;
                     byte* from = to - period;
@@ -272,8 +269,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block from <paramref name="source"/> into the first
-        /// <paramref name="destinationLength"/> bytes of <paramref name="destination"/>, copying exactly, as the pointer overload does.
+        /// Unpacks one LZ4 block into the first <paramref name="destinationLength"/> bytes of <paramref name="destination"/>, like the pointer overload.
         /// </summary>
         public static int Decode(byte[] source, int sourceLength, byte[] destination, int destinationLength)
         {
@@ -281,8 +277,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Decodes <paramref name="sourceLength"/> bytes of one LZ4 block from <paramref name="source"/> into <paramref name="destination"/>,
-        /// using up to <paramref name="destinationCapacity"/> bytes of it, as the pointer overload does.
+        /// Unpacks one LZ4 block into <paramref name="destination"/> like the pointer overload,
+        /// using up to <paramref name="destinationCapacity"/> bytes of it.
         /// </summary>
         public static int Decode(byte[] source, int sourceLength, byte[] destination, int destinationLength, int destinationCapacity)
         {
@@ -303,10 +299,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Copies <paramref name="count"/> bytes forward, 8 at a time while at least 8 remain, then one at a time.
-        /// Never touches a byte past <paramref name="count"/>. The two ranges must not overlap.
-        /// </summary>
+        /// <summary>Copies <paramref name="count"/> bytes, and never touches a byte past them. The two ranges must not overlap.</summary>
         static void Copy(byte* from, byte* to, int count)
         {
             int i = 0;

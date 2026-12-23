@@ -6,39 +6,43 @@ using System.Text;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// What a GIF file says about its animation: each frame's delay, how many times it loops, and whether it shows transparency.
-    /// ffprobe reports none of these reliably for a GIF, so the bake reads them from the file with <see cref="Read"/>.
+    /// Holds the frame delays, the loop count and the transparency of a GIF.
     /// </summary>
+    /// <remarks>
+    /// Read them from the file with <see cref="Read"/>, because ffprobe doesn't report any of them reliably for a GIF.
+    /// </remarks>
     public sealed class GifTiming
     {
-        /// <summary>The delay browsers and ffmpeg give a frame whose stored delay is 0 or 1 hundredths, in hundredths of a second.</summary>
+        /// <summary>The delay that browsers and ffmpeg give a frame that stores 0 or 1, in hundredths of a second.</summary>
         public const int DefaultDelay = 10;
 
         /// <summary>
-        /// The shortest frame time a bake uses, in hundredths of a second: 2, so a GIF bakes at 50 frames per second at most.
-        /// Without it, one odd delay among even ones, as in 3 and 10, would bake every hundredth of a second, 100 frames per second.
+        /// The shortest frame time that a bake uses, in hundredths of a second.
         /// </summary>
+        /// <remarks>
+        /// It limits a GIF to 50 frames per second. Without it, one odd delay among even ones (such as 3 and 10) would bake at 100.
+        /// </remarks>
         public const int ShortestFrameTime = 2;
 
-        /// <summary>Each frame's delay as the file stores it, in hundredths of a second. 0 when a frame has no Graphic Control Extension.</summary>
+        /// <summary>The stored delay of each frame, in hundredths of a second. 0 without a Graphic Control Extension.</summary>
         public readonly List<int> delays = new List<int>();
 
         /// <summary>
-        /// The loop count of the NETSCAPE2.0 block: 0 loops forever, and N plays N more times after the first. Null when the file has no such block,
-        /// so it plays once.
+        /// How many more times the animation plays, where 0 means forever. Null without a loop block, which plays once.
         /// </summary>
         public int? loopCount;
 
         /// <summary>
-        /// True when the animation can show transparent pixels: the first frame marks a transparent color, or the file marks one and either a frame
-        /// clears its area to the background or the first frame leaves part of the canvas uncovered. Without a transparent color, decoders fill
-        /// uncovered pixels with the opaque background. A later frame that marks a transparent color over the frame before it only leaves those
-        /// pixels unchanged, as optimized GIFs do.
+        /// True when the animation can show transparent pixels.
         /// </summary>
+        /// <remarks>
+        /// Either the first frame has a transparent color, or a later one has. The later one only counts when a frame clears its area
+        /// to the background, or when the first frame doesn't cover the whole canvas.
+        /// </remarks>
         public bool hasTransparency;
 
         /// <summary>
-        /// Returns <paramref name="delay"/>, in hundredths of a second, as browsers and ffmpeg play it: 0 and 1 play as <see cref="DefaultDelay"/>.
+        /// Returns the delay that browsers and ffmpeg play, where 0 and 1 become <see cref="DefaultDelay"/>.
         /// </summary>
         public static int PlayedDelay(int delay)
         {
@@ -49,11 +53,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the frame time a bake uses for <paramref name="delays"/>, in hundredths of a second: the greatest common divisor of the played delays,
-        /// so each frame shows for exactly its delay, but never under <see cref="ShortestFrameTime"/>. When the divisor is 1, ffmpeg's fps filter
-        /// rounds each frame's start time to the nearest multiple of 2, so a frame shows for its delay to within a hundredth.
-        /// A frame whose start rounds to the same time as the next one's would merge into it, but no played delay is short enough for that.
+        /// Returns the frame time that a bake uses for <paramref name="delays"/>, in hundredths of a second.
         /// </summary>
+        /// <remarks>
+        /// It is the greatest common divisor of the played delays, so each frame shows for exactly its delay.
+        /// A divisor of 1 becomes <see cref="ShortestFrameTime"/>. Then ffmpeg rounds each start time to a multiple of 2,
+        /// so a frame can show for a hundredth more or less.
+        /// </remarks>
         public static int FrameTime(IReadOnlyList<int> delays)
         {
             if (delays == null || delays.Count == 0)
@@ -65,24 +71,24 @@ namespace Brian.FrameVideo
                 divisor = GreatestCommonDivisor(divisor, PlayedDelay(delays[i]));
             }
 
+            // This can't merge two frames, because the shortest played delay is 2.
             return Math.Max(divisor, ShortestFrameTime);
         }
 
-        /// <summary>The frame rate that shows every frame of <paramref name="delays"/> for its played delay, as the fraction ffmpeg reads, such as 100/3.</summary>
+        /// <summary>Returns the frame rate that <see cref="FrameTime"/> gives, as a fraction for ffmpeg, such as 100/3.</summary>
         public static string FrameRate(IReadOnlyList<int> delays)
         {
             return "100/" + FrameTime(delays).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        /// <summary>The frame rate that shows every frame of <paramref name="delays"/> for its played delay, in frames per second.</summary>
+        /// <summary>Returns the frame rate that <see cref="FrameTime"/> gives, in frames per second.</summary>
         public static float FramesPerSecond(IReadOnlyList<int> delays)
         {
             return 100f / FrameTime(delays);
         }
 
         /// <summary>
-        /// Returns the frame video wrap that matches a GIF's <paramref name="loopCount"/>: Loop for a GIF that loops at least once, forever or a set
-        /// number of times, and Hold for one without a NETSCAPE2.0 block, which plays once.
+        /// Returns Loop for a GIF with a loop count (even a finite one), and Hold for one without.
         /// </summary>
         public static FrameVideoWrap Wrap(int? loopCount)
         {
@@ -93,9 +99,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads the frames' delays, the loop count and the transparency of the GIF file in <paramref name="stream"/>, without decoding its pixels.
-        /// Throws <see cref="InvalidDataException"/> when it isn't a GIF, or holds no frame. A file cut short after its first frame reads up to the cut.
+        /// Reads the delays, the loop count and the transparency of a GIF, without decoding its pixels.
         /// </summary>
+        /// <remarks>
+        /// Throws <see cref="InvalidDataException"/> or <see cref="EndOfStreamException"/> when it isn't a GIF, or has no complete frame.
+        /// A file that is cut later keeps the frames before the cut.
+        /// </remarks>
         public static GifTiming Read(Stream stream)
         {
             BinaryReader reader = new BinaryReader(stream);
@@ -156,7 +165,7 @@ namespace Brian.FrameVideo
 
                     if (block != 0x2C)
                     {
-                        // Bytes after the frames, such as padding in place of the trailer, end the file as decoders read it.
+                        // Stop at unknown bytes after the frames, as decoders do.
                         if (timing.delays.Count > 0)
                             break;
 
@@ -180,6 +189,7 @@ namespace Brian.FrameVideo
                             timing.hasTransparency = true;
                     }
 
+                    // A later transparent color isn't enough, because optimized GIFs use it to keep the previous pixels.
                     marksTransparentColor |= pendingTransparent;
                     clearsToBackground |= pendingDisposal == 2;
 
@@ -191,19 +201,20 @@ namespace Brian.FrameVideo
             }
             catch (EndOfStreamException) when (timing.delays.Count > 0)
             {
-                // A file cut short keeps the frames read before the cut, as decoders show them.
+                // Keep the frames before the cut, because decoders show them too.
             }
 
             if (timing.delays.Count == 0)
                 throw new InvalidDataException("The GIF holds no frame.");
 
+            // Uncovered pixels need a transparent color too, or decoders fill them with the opaque background.
             if (marksTransparentColor && (clearsToBackground || firstLeavesGaps))
                 timing.hasTransparency = true;
 
             return timing;
         }
 
-        /// <summary>Reads an Application Extension, and the loop count when it is NETSCAPE2.0 or ANIMEXTS1.0.</summary>
+        /// <summary>Reads an Application Extension, and its loop count when it is NETSCAPE2.0 or ANIMEXTS1.0.</summary>
         static void ReadApplication(BinaryReader reader, GifTiming timing)
         {
             int size = reader.ReadByte();
@@ -243,7 +254,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Skips the color table that <paramref name="flags"/>, a screen or image descriptor's packed byte, announces.</summary>
+        /// <summary>Skips the color table after a descriptor, if any. <paramref name="flags"/> is the descriptor's packed byte.</summary>
         static void SkipColorTable(BinaryReader reader, byte flags)
         {
             bool hasTable = (flags & 0x80) != 0;

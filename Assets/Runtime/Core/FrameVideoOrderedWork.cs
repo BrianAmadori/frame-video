@@ -8,22 +8,22 @@ using System.Threading.Tasks;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Runs one piece of work per item on several threads, and finishes the items in the order they were added, on the thread that adds them.
-    /// The bake packs frames with it: each frame packs on any thread, and the frames go into the file in order, so the file is the same byte for byte
-    /// whatever the thread count.
+    /// Runs the work of several items on several threads, and finishes the items in the order they were added.
     /// </summary>
     /// <remarks>
-    /// At most <see cref="threadCount"/> items are in flight. <see cref="Add"/> waits for the oldest one when that many are, which holds the caller
-    /// to the pace of the work and bounds the memory the items hold. With one thread, <see cref="Add"/> works and finishes each item at once.
-    /// The work must touch only its item and what no other work changes.
+    /// Items finish on the thread that adds them, so the output is the same with any number of threads.
+    /// At most <see cref="threadCount"/> items are in flight. When that many are, <see cref="Add"/> waits for the oldest one,
+    /// which limits the memory that the items take.
+    /// With one thread, <see cref="Add"/> runs the work and finishes the item right away.
+    /// The work must touch only its own item, and data that no other work changes.
     /// </remarks>
-    /// <typeparam name="T">An item: the input of its work and the output its finish reads.</typeparam>
+    /// <typeparam name="T">An item, with the input of its work and the output that the finish step reads.</typeparam>
     public sealed class FrameVideoOrderedWork<T> : IDisposable
     {
-        /// <summary>The most items in flight at once, and so the most threads working.</summary>
+        /// <summary>The most items in flight at once, and so the most threads that work.</summary>
         public readonly int threadCount;
 
-        /// <summary>Time the adding thread spent waiting for work to end, in <see cref="Add"/> and <see cref="FinishAll"/>.</summary>
+        /// <summary>How long the adding thread waited for work to end, in <see cref="Add"/> and <see cref="FinishAll"/>.</summary>
         public readonly Stopwatch waitTime = new Stopwatch();
 
         readonly Action<T> work;
@@ -37,9 +37,9 @@ namespace Brian.FrameVideo
             public Task task;
         }
 
-        /// <param name="threadCount">The most items in flight at once. 1 or less runs every item's work on the adding thread.</param>
+        /// <param name="threadCount">The most items in flight at once. With 1 or less, all the work runs on the adding thread.</param>
         /// <param name="work">The work, which may run on any thread.</param>
-        /// <param name="finish">Runs on the adding thread once an item's work ended, in the order the items were added.</param>
+        /// <param name="finish">Runs on the adding thread after an item's work ends, in the order that the items were added.</param>
         public FrameVideoOrderedWork(int threadCount, Action<T> work, Action<T> finish)
         {
             this.threadCount = Math.Max(1, threadCount);
@@ -47,13 +47,14 @@ namespace Brian.FrameVideo
             this.finish = finish;
         }
 
-        /// <summary>The time all work took, summed over the threads.</summary>
+        /// <summary>How long all the work took, added up over the threads.</summary>
         public TimeSpan workTime => TimeSpan.FromSeconds((double)Interlocked.Read(ref workTicks) / Stopwatch.Frequency);
 
-        /// <summary>
-        /// Starts the item's work, and finishes the items whose work ended, oldest first. Waits for the oldest item first while
-        /// <see cref="threadCount"/> are in flight. Throws what an item's work threw, once that item is the oldest.
-        /// </summary>
+        /// <summary>Starts the item's work, and finishes the oldest items whose work has ended.</summary>
+        /// <remarks>
+        /// Waits for the oldest item first while <see cref="threadCount"/> are in flight.
+        /// Throws the exception of an item's work when it is that item's turn to finish.
+        /// </remarks>
         public void Add(T item)
         {
             if (threadCount == 1)
@@ -76,7 +77,8 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Waits for every item's work, and finishes the items in order. Throws what an item's work threw.</summary>
+        /// <summary>Waits for all the work, and finishes the items in order.</summary>
+        /// <remarks>Throws the exception that an item's work threw.</remarks>
         public void FinishAll()
         {
             while (inFlight.Count > 0)
@@ -85,7 +87,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Waits for the work still running, and drops its items unfinished. Throws nothing.</summary>
+        /// <summary>Waits for the running work, and drops every item without finishing it. Doesn't throw.</summary>
         public void Dispose()
         {
             while (inFlight.Count > 0)
@@ -97,7 +99,7 @@ namespace Brian.FrameVideo
                 }
                 catch (AggregateException)
                 {
-                    // The item is dropped, so what its work threw no longer matters.
+                    // Ignore what the work threw, because its item is dropped.
                 }
             }
         }
@@ -128,7 +130,7 @@ namespace Brian.FrameVideo
                 }
                 catch (AggregateException)
                 {
-                    // Thrown below, unwrapped.
+                    // Thrown below, without the AggregateException.
                 }
                 finally
                 {
@@ -136,7 +138,7 @@ namespace Brian.FrameVideo
                 }
             }
 
-            // The work's own exception, not an AggregateException around it, so a caller's filters for IOException and the like still catch it.
+            // Throw the inner exception, or callers that catch IOException would miss it.
             if (oldest.task.IsFaulted)
             {
                 Exception thrown = oldest.task.Exception.InnerExceptions.Count == 1 ? oldest.task.Exception.InnerException : oldest.task.Exception;
