@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Runs the core tests from Assets/Tests/Core without Unity. -->
+  <!-- Runs the core tests from Assets/Tests/Core without Unity, plus the tests in this folder, which check files of the repo that the package leaves out. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>9.0</LangVersion>
@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="../../Assets/Tests/Core/**/*.cs" />
+    <Compile Include="*.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -5,6 +5,7 @@ Issues and pull requests are welcome. This package is developed for one game fir
 ## Pull requests
 
 - Keep each pull request to one change.
+- Use the words in the [glossary](GLOSSARY.md). When your change brings a new term, add its row in the same pull request.
 - Run the core tests: `dotnet test dotnet/Core.Tests/FrameVideo.Core.Tests.csproj`.
 - Code that doesn't need Unity goes under `Assets/Runtime/Core/`, with its tests under `Assets/Tests/Core/`, so the tests run without Unity.
 
