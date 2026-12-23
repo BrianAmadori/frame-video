@@ -6,20 +6,17 @@ using UnityEngine;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>How a <see cref="FrameVideoReader"/> hands over each frame.</summary>
+    /// <summary>How a <see cref="FrameVideoReader"/> returns each frame.</summary>
     public enum FrameVideoFrameLayout
     {
-        /// <summary>The full compressed frame a texture expects, rebuilt by <see cref="FrameVideoBlockMap.Expand"/>. <see cref="FrameVideoReader.Take"/> returns it.</summary>
+        /// <summary>The full compressed frame that a texture needs. <see cref="FrameVideoReader.Take"/> returns it.</summary>
         Expanded,
 
-        /// <summary>
-        /// The frame's stored blocks as the stream file stores them, with a list of where each run of them goes,
-        /// for <see cref="FrameVideoGpuScatter"/> to place on the GPU. <see cref="FrameVideoReader.TakeStored"/> returns it.
-        /// </summary>
+        /// <summary>Only the frame's stored blocks and their runs, unpacked. <see cref="FrameVideoReader.TakeStored"/> returns them.</summary>
         StoredRuns,
     }
 
-    /// <summary>One frame as a <see cref="FrameVideoFrameLayout.StoredRuns"/> reader hands it over. Valid until the reader's next take.</summary>
+    /// <summary>A frame's stored blocks and their runs. Valid until the reader's next take.</summary>
     public struct FrameVideoStoredFrame
     {
         /// <summary>The frame's unpacked data: its block map, then its stored blocks.</summary>
@@ -28,34 +25,34 @@ namespace Brian.FrameVideo
         /// <summary>Where the stored blocks start in <see cref="data"/>.</summary>
         public int storedStart;
 
-        /// <summary>The bytes of the stored blocks.</summary>
+        /// <summary>The size of the stored blocks, in bytes.</summary>
         public int storedLength;
 
-        /// <summary>The stored runs, <see cref="FrameVideoBlockMap.IntsPerRun"/> ints each, as <see cref="FrameVideoBlockMap.GetStoredRuns"/> lists them.</summary>
+        /// <summary>
+        /// The runs, <see cref="FrameVideoBlockMap.IntsPerRun"/> ints each, as <see cref="FrameVideoBlockMap.GetStoredRuns"/> lists them.
+        /// </summary>
         public int[] runs;
 
-        /// <summary>The number of stored runs in <see cref="runs"/>.</summary>
+        /// <summary>How many runs <see cref="runs"/> holds.</summary>
         public int runCount;
     }
 
     /// <summary>
-    /// Reads one surface's frames from a frame video's stream file.
-    /// It keeps a ring of 4 frame buffers: the shown frame and the 3 frames after it in the playing direction,
-    /// which the shared background worker reads while the video plays forward or backward.
-    /// The reader tells the direction from the frames it is asked for, so callers pass only the frame.
-    /// Call it from the main thread only, and dispose it when the surface stops showing frames.
+    /// Reads one surface's frames from a stream file, ahead of time and off the main thread.
     /// </summary>
+    /// <remarks>
+    /// Keeps the shown frame and the 3 that come next in the direction the video plays. A shared background worker reads those 3.
+    /// The reader finds the direction from the frames it is asked for.
+    /// Call it from the main thread only, and dispose it when the surface stops showing frames.
+    /// </remarks>
     public sealed class FrameVideoReader : IDisposable
     {
-        /// <summary>The number of frame buffers a reader keeps: the shown frame plus the frames read ahead.</summary>
+        /// <summary>How many frames a reader keeps: the shown one, and the ones read ahead.</summary>
         public const int RingSize = 4;
 
         const int ReadAheadCount = RingSize - 1;
 
-        /// <summary>
-        /// The ring plus one spare buffer, used only in a motion stream: it holds the frame after the shown one, which the shader blends toward,
-        /// whichever way the video plays or scrubs.
-        /// </summary>
+        /// <summary>The ring plus a spare buffer for the next stored frame, which only a video with motion uses.</summary>
         const int SlotCount = RingSize + 1;
 
         enum SlotState
@@ -73,26 +70,26 @@ namespace Brian.FrameVideo
             public int generation;
             public bool isReading;
 
-            /// <summary>The expanded frame, or for <see cref="FrameVideoFrameLayout.StoredRuns"/> the frame's unpacked data.</summary>
+            /// <summary>The full frame, or its unpacked data for <see cref="FrameVideoFrameLayout.StoredRuns"/>.</summary>
             public byte[] pixels;
 
-            // For FrameVideoFrameLayout.StoredRuns only, written by the read that fills the slot.
+            // Each read sets these, for StoredRuns only.
             public int[] runs;
             public int runCount;
             public int storedStart;
             public int storedLength;
 
-            /// <summary>In a motion stream, the field from this slot's frame to the next, unpacked, read with the frame.</summary>
+            /// <summary>The unpacked motion field from this frame to the next. Null without motion.</summary>
             public byte[] motion;
 
-            /// <summary>True when <see cref="motion"/> holds a field: the stream has motion and a pair starts at this slot's frame.</summary>
+            /// <summary>True when a motion pair starts at this slot's frame, so <see cref="motion"/> holds its field.</summary>
             public bool hasMotion;
         }
 
-        /// <summary>Guards the slots, which the worker and the main thread both change.</summary>
+        /// <summary>Guards the state of the slots, which the worker and the main thread both change.</summary>
         readonly object gate = new object();
 
-        /// <summary>Guards the open file and the packed and frame data buffers, which one read at a time uses.</summary>
+        /// <summary>Guards the open stream file and the buffers that every read shares.</summary>
         readonly object fileGate = new object();
 
         readonly Slot[] slots = new Slot[SlotCount];
@@ -103,27 +100,27 @@ namespace Brian.FrameVideo
         Stream stream;
         FrameVideoStreamHeader headerValue;
 
-        /// <summary>Receives a frame's data as the file stores it. It is <see cref="frameData"/> itself for a stream with no compression.</summary>
+        /// <summary>Receives a frame as the stream file stores it. Is <see cref="frameData"/> itself when the frames aren't packed.</summary>
         byte[] packedData;
 
-        /// <summary>Receives a frame's unpacked data, with the decoder's slack past the largest frame.</summary>
+        /// <summary>Receives an unpacked frame, plus <see cref="FrameVideoLz4Decoder.Slack"/> spare bytes for the decoder.</summary>
         byte[] frameData;
 
-        /// <summary>Receives a motion field's stored bytes, in a motion stream.</summary>
+        /// <summary>Receives a motion field as the stream file stores it. Null without motion.</summary>
         byte[] packedMotion;
         string openPath;
 
-        /// <summary>True when the last try to open a stream file failed, at <see cref="failedPath"/> as last written at <see cref="failedWriteTime"/>.</summary>
+        /// <summary>True when the file at <see cref="failedPath"/>, last written at <see cref="failedWriteTime"/>, failed to open.</summary>
         bool hasOpenFailed;
 
         string failedPath;
         DateTime failedWriteTime;
         bool isDisposed;
 
-        /// <summary>The frame the last take asked for, or -1 before the first one on the open stream.</summary>
+        /// <summary>The last frame that a take asked for, or -1 before the first one.</summary>
         int lastFrame = -1;
 
-        /// <summary>The direction the video last played in: <see cref="FrameVideoReadAhead.Forward"/> or <see cref="FrameVideoReadAhead.Backward"/>.</summary>
+        /// <summary>The video's last direction, <see cref="FrameVideoReadAhead.Forward"/> or <see cref="FrameVideoReadAhead.Backward"/>.</summary>
         int direction = FrameVideoReadAhead.Forward;
 
         int missCountValue;
@@ -131,26 +128,26 @@ namespace Brian.FrameVideo
 
         static FrameVideoReader()
         {
-            // The cache can't log from Core, which has no engine references.
+            // Log the cache's warnings here because Core has no engine references.
             FrameVideoStreamCache.warning += message => Debug.LogWarning(message);
         }
 
         /// <summary>
-        /// Loads the stream file into memory when this reader opens it, whatever the video's Load Type in <see cref="FrameVideoSettings"/>.
-        /// A surface sets it from its own Compressed In Memory. It takes effect the next time the reader opens a file.
+        /// Loads the stream file into memory, whatever the video's own Load Type is. Applies the next time the reader opens a file.
         /// </summary>
         public bool compressedInMemory { get; set; }
 
-        /// <summary>The load type this reader opens its file with: Compressed In Memory when <see cref="compressedInMemory"/> is set, otherwise the video's.</summary>
+        /// <summary>Returns the load type to open <paramref name="video"/> with.</summary>
         FrameVideoLoadType LoadTypeOf(FrameVideo video)
         {
             return compressedInMemory ? FrameVideoLoadType.CompressedInMemory : FrameVideoSettings.Current.LoadTypeOf(video.streamId);
         }
 
         /// <summary>
-        /// Opens <paramref name="video"/>'s stream file now, without reading a frame, so loading it into memory starts before the first <see cref="Take"/>.
-        /// Returns false when the file can't be opened. Call it on the thread that calls Take.
+        /// Opens <paramref name="video"/>'s stream file before the first take, so it can start loading into memory.
+        /// Returns false when it can't be opened.
         /// </summary>
+        /// <remarks>Call it on the thread that takes the frames.</remarks>
         public bool Prepare(FrameVideo video)
         {
             if (isDisposed)
@@ -160,9 +157,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Starts a reader with no file open. The first take opens the video's stream file.
+        /// Creates a reader with no file open. <see cref="Prepare"/> or the first take opens one.
         /// </summary>
-        /// <param name="layout">How the reader hands over each frame: through <see cref="Take"/> for Expanded, or <see cref="TakeStored"/> for StoredRuns.</param>
+        /// <param name="layout">How the reader returns each frame: through <see cref="Take"/> or <see cref="TakeStored"/>.</param>
         public FrameVideoReader(FrameVideoFrameLayout layout = FrameVideoFrameLayout.Expanded)
         {
             this.layout = layout;
@@ -175,28 +172,30 @@ namespace Brian.FrameVideo
             FrameVideoWorker.AddReader();
         }
 
-        /// <summary>How this reader hands over each frame.</summary>
+        /// <summary>How this reader returns each frame.</summary>
         public FrameVideoFrameLayout layout { get; }
 
-        /// <summary>The header of the open stream file, or null before a <see cref="Take"/> opens one.</summary>
+        /// <summary>The header of the open stream file, or null while no file is open.</summary>
         public FrameVideoStreamHeader header => headerValue;
 
         /// <summary>
-        /// The number of <see cref="Take"/> and <see cref="TakeStored"/> calls that had to wait for their frame, because the read-ahead hadn't read it yet, and got it.
-        /// The first frame and a jump always do. Playing steadily forward or backward shouldn't. A frame that fails to read doesn't count.
+        /// How many frames were read late, so their take had to wait.
         /// </summary>
+        /// <remarks>
+        /// The first frame and a jump always count. Playing steadily forward or backward shouldn't. A frame that fails to read doesn't count.
+        /// </remarks>
         public int missCount => missCountValue;
 
-        /// <summary>Why the last failed <see cref="Take"/> got no frame: the stream file couldn't be opened or a frame couldn't be read. Null before any failure.</summary>
+        /// <summary>Why the reader last failed to open a stream file or to read a frame. Null before any failure.</summary>
         public string lastError => lastErrorValue;
 
         /// <summary>
-        /// Returns frame <paramref name="frame"/> of <paramref name="video"/>, rebuilt into the full compressed frame its texture expects,
-        /// and asks the worker to read the frames after it.
-        /// Waits only when the frame isn't read yet, as after a seek.
-        /// Returns null when the video's stream file can't be read.
-        /// The returned buffer stays valid until the next call. Call it on an <see cref="FrameVideoFrameLayout.Expanded"/> reader only.
+        /// Returns a frame of <paramref name="video"/> as the full compressed frame that its texture needs, or null when it can't be read.
         /// </summary>
+        /// <remarks>
+        /// Waits only when the frame isn't read yet, as after a seek. Asks the worker to read the frames that come next.
+        /// The returned buffer stays valid until the next take. Call it on an <see cref="FrameVideoFrameLayout.Expanded"/> reader only.
+        /// </remarks>
         public byte[] Take(FrameVideo video, int frame)
         {
             if (layout != FrameVideoFrameLayout.Expanded)
@@ -207,10 +206,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Gets frame <paramref name="frame"/> of <paramref name="video"/> as its stored blocks and their runs, as <see cref="Take"/> does for an expanded frame.
-        /// Returns false when the video's stream file can't be read.
-        /// The frame stays valid until the next take. Call it on a <see cref="FrameVideoFrameLayout.StoredRuns"/> reader only.
+        /// Gets a frame of <paramref name="video"/> as its stored blocks and their runs. Returns false when it can't be read.
         /// </summary>
+        /// <remarks>
+        /// Waits and reads ahead like <see cref="Take"/>. <paramref name="stored"/> stays valid until the next take.
+        /// Call it on a <see cref="FrameVideoFrameLayout.StoredRuns"/> reader only.
+        /// </remarks>
         public bool TakeStored(FrameVideo video, int frame, out FrameVideoStoredFrame stored)
         {
             if (layout != FrameVideoFrameLayout.StoredRuns)
@@ -220,7 +221,7 @@ namespace Brian.FrameVideo
             return ToStored(shown, out stored);
         }
 
-        /// <summary>Takes the slot that holds <paramref name="frame"/>, read and ready, or returns null when it can't be read.</summary>
+        /// <summary>Returns the slot that holds <paramref name="frame"/>, or null when the frame can't be read.</summary>
         Slot TakeSlot(FrameVideo video, int frame)
         {
             if (isDisposed)
@@ -252,7 +253,7 @@ namespace Brian.FrameVideo
 
                 FrameVideoReadAhead.Plan(frame, frameCount, video.wrap, ReadAheadCount, direction, heldFrames, framesToDrop, framesToRequest);
 
-                // A motion stream keeps the frame after the shown one too, which the shader blends toward, even while playing or scrubbing backward.
+                // Keep the next stored frame in both directions, because the shader blends toward it.
                 int following = FollowingFrame(headerValue, frame);
                 if (following >= 0)
                 {
@@ -272,7 +273,6 @@ namespace Brian.FrameVideo
 
                 shown = FindHeld(frame);
 
-                // Counted only once the frame is read, so a frame that fails is an error, not a late frame.
                 isMissed = shown == null || shown.state != SlotState.Ready;
 
                 if (shown == null)
@@ -283,7 +283,7 @@ namespace Brian.FrameVideo
                     Monitor.Wait(gate);
                 }
 
-                // A frame the worker hasn't started yet is read here, so the main thread never waits behind other readers' queues.
+                // Read a queued frame here, or the main thread would wait behind other readers.
                 if (shown.state == SlotState.Requested)
                 {
                     shown.generation++;
@@ -315,6 +315,7 @@ namespace Brian.FrameVideo
                     return null;
                 }
 
+                // A failed read is an error, not a late frame.
                 if (isMissed)
                     missCountValue++;
 
@@ -323,10 +324,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the motion field from <paramref name="frame"/> to the frame after it, unpacked as <see cref="FrameVideoMotion.PackField"/> lays it out,
-        /// when the stream has motion and the reader holds that frame, as right after <see cref="Take"/> returned it. Returns null otherwise,
-        /// as for the last frame of a video without a loop pair. The returned buffer stays valid until the next <see cref="Take"/>.
+        /// Returns the motion field from <paramref name="frame"/> to the next stored frame, or null when there is none.
         /// </summary>
+        /// <remarks>
+        /// The last frame has no field. Call it right after taking the frame, because it also returns null for a frame that isn't buffered.
+        /// The field is unpacked, in the layout of <see cref="FrameVideoMotion.PackField"/>. The returned buffer stays valid until the next take.
+        /// </remarks>
         public byte[] TakeMotionField(int frame)
         {
             lock (gate)
@@ -338,10 +341,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns <paramref name="frame"/>'s pixels when the reader has read it, as the frame after the shown one, or null.
-        /// When the reader doesn't hold it yet, asks the worker to read it into a free buffer, so a later call gets it. Never waits.
-        /// The returned buffer stays valid until the next <see cref="Take"/>. Call it on an <see cref="FrameVideoFrameLayout.Expanded"/> reader only.
+        /// Returns the full compressed frame if it is already read, or null. Never waits.
         /// </summary>
+        /// <remarks>
+        /// Asks the worker to read a frame that isn't buffered, if a buffer is free, so a later call can return it.
+        /// The returned buffer stays valid until the next take. Call it on an <see cref="FrameVideoFrameLayout.Expanded"/> reader only.
+        /// </remarks>
         public byte[] PeekOrRequestFrame(int frame)
         {
             if (layout != FrameVideoFrameLayout.Expanded)
@@ -351,10 +356,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Gets <paramref name="frame"/> as its stored blocks and their runs when the reader has read it, as <see cref="PeekOrRequestFrame"/> does
-        /// for an expanded frame, and returns false otherwise. Never waits.
-        /// The frame stays valid until the next take. Call it on a <see cref="FrameVideoFrameLayout.StoredRuns"/> reader only.
+        /// Gets the stored blocks and runs of a frame that is already read, or returns false. Never waits.
         /// </summary>
+        /// <remarks>
+        /// Asks the worker for the frame like <see cref="PeekOrRequestFrame"/>. <paramref name="stored"/> stays valid until the next take.
+        /// Call it on a <see cref="FrameVideoFrameLayout.StoredRuns"/> reader only.
+        /// </remarks>
         public bool PeekOrRequestStored(int frame, out FrameVideoStoredFrame stored)
         {
             if (layout != FrameVideoFrameLayout.StoredRuns)
@@ -363,7 +370,9 @@ namespace Brian.FrameVideo
             return ToStored(PeekOrRequestSlot(frame), out stored);
         }
 
-        /// <summary>Returns the ready slot that holds <paramref name="frame"/>, or null after asking the worker to read it.</summary>
+        /// <summary>
+        /// Returns the ready slot that holds <paramref name="frame"/>, or null. Requests a frame that isn't buffered, if a slot is free.
+        /// </summary>
         Slot PeekOrRequestSlot(int frame)
         {
             lock (gate)
@@ -386,7 +395,9 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Copies a ready slot's stored blocks and runs into <paramref name="stored"/>. Returns false for no slot.</summary>
+        /// <summary>
+        /// Points <paramref name="stored"/> at a slot's stored blocks and runs, without copying them. Returns false for a null slot.
+        /// </summary>
         static bool ToStored(Slot slot, out FrameVideoStoredFrame stored)
         {
             stored = default;
@@ -401,7 +412,9 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        /// <summary>The frame a motion stream blends toward from <paramref name="frame"/>, or -1 when it has none, as without motion.</summary>
+        /// <summary>
+        /// Returns the stored frame that the shader blends toward, or -1 for the last frame or a video without motion.
+        /// </summary>
         static int FollowingFrame(FrameVideoStreamHeader header, int frame)
         {
             if (header == null || !header.hasMotion)
@@ -411,7 +424,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Closes the stream file and drops every buffered frame. Waits for a read the worker is in the middle of.
+        /// Closes the stream file and drops every buffered frame. Waits for a read that has already started.
         /// </summary>
         public void Dispose()
         {
@@ -424,7 +437,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads a requested frame into its slot, unless the slot moved on to another frame since. Runs on the worker thread.
+        /// Reads a requested frame into its slot, unless the slot's <paramref name="generation"/> has changed. Runs on the worker thread.
         /// </summary>
         internal void ReadRequestedFrame(int slotIndex, int generation)
         {
@@ -433,6 +446,7 @@ namespace Brian.FrameVideo
 
             lock (gate)
             {
+                // Skip a slot that was dropped or reused, or that the main thread took.
                 bool isStillWanted = !isDisposed && slot.generation == generation && slot.state == SlotState.Requested;
                 if (!isStillWanted)
                     return;
@@ -446,14 +460,14 @@ namespace Brian.FrameVideo
 
         bool Open(FrameVideo video)
         {
-            // A new import of the video writes its new frames to a new stream file, so the path tells when the open file is out of date.
+            // Compare the paths, because a new import writes a new stream file.
             string path = video.streamPath;
 
             bool isOpen = stream != null && path == openPath;
             if (isOpen)
                 return true;
 
-            // A failure stands until the path changes, as when an import bakes the video again, or until the file at the path is written again.
+            // Don't retry a failed file until it changes, or every frame would log a warning.
             DateTime writeTime = LastWriteTimeOf(path);
             bool hasFailedBefore = hasOpenFailed && path == failedPath && writeTime == failedWriteTime;
             if (hasFailedBefore)
@@ -477,21 +491,21 @@ namespace Brian.FrameVideo
                     headerValue = openedHeader;
                     bool isPacked = openedHeader.compression != FrameVideoStreamFormat.CompressionNone;
 
-                    // A reader of stored runs unpacks straight into its slots, so it needs frameData only to read an unpacked stream into.
+                    // Packed frames with stored runs unpack straight into the slots.
                     bool needsFrameData = layout == FrameVideoFrameLayout.Expanded || !isPacked;
                     frameData = needsFrameData ? new byte[openedHeader.largestFrameSize + FrameVideoLz4Decoder.Slack] : null;
                     packedData = isPacked ? new byte[openedHeader.packedBufferSize] : frameData;
                     packedMotion = openedHeader.hasMotion ? new byte[openedHeader.motionFieldSize] : null;
                 }
 
-                // A slot of stored runs holds a frame's unpacked data, with the decoder's slack, which for a sparse video is much smaller than the full frame.
+                // With stored runs, the slots don't need space for the empty blocks.
                 int slotSize = layout == FrameVideoFrameLayout.Expanded ? openedHeader.expandedFrameSize : openedHeader.largestFrameSize + FrameVideoLz4Decoder.Slack;
 
                 lock (gate)
                 {
                     for (int i = 0; i < slots.Length; i++)
                     {
-                        // The spare buffer is for motion streams only.
+                        // Only a video with motion uses the spare buffer.
                         bool isUsed = i < RingSize || openedHeader.hasMotion;
                         if (!isUsed)
                         {
@@ -568,7 +582,7 @@ namespace Brian.FrameVideo
             direction = FrameVideoReadAhead.Forward;
         }
 
-        /// <summary>The open stream, or null before a <see cref="Take"/> opens one, for tests.</summary>
+        /// <summary>The open stream, or null while no file is open. For tests.</summary>
         internal Stream openStream
         {
             get
@@ -580,7 +594,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The frames the reader's buffers hold or are reading, for tests.</summary>
+        /// <summary>Returns the frame of every buffer in use, read or not. For tests.</summary>
         internal List<int> GetHeldFrames()
         {
             List<int> held = new List<int>(RingSize);
@@ -597,7 +611,7 @@ namespace Brian.FrameVideo
             return held;
         }
 
-        /// <summary>True when <paramref name="frame"/> is read and ready to show, for tests.</summary>
+        /// <summary>Returns true when <paramref name="frame"/> is read and ready to show. For tests.</summary>
         internal bool IsReady(int frame)
         {
             lock (gate)
@@ -608,13 +622,15 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads one frame, unpacks it and rebuilds it into a slot's buffer, then marks the slot ready or failed and no longer reading.
-        /// Mark the slot as reading first, so no other read and no reuse of the slot touches the buffer meanwhile.
+        /// Reads a frame and its motion field into a slot, then marks the slot as ready or failed.
         /// </summary>
+        /// <remarks>
+        /// Set <see cref="Slot.isReading"/> before the call, or another read could use the buffer at the same time. The call clears it.
+        /// </remarks>
         /// <param name="slot">The slot that receives the frame.</param>
         /// <param name="pixels">The slot's buffer.</param>
         /// <param name="frame">The frame to read.</param>
-        /// <param name="generation">The slot's generation when the read started. A slot that moved on since keeps its new state.</param>
+        /// <param name="generation">The slot's generation when the read started. A slot that has changed since keeps its state.</param>
         void ReadIntoSlot(Slot slot, byte[] pixels, int frame, int generation)
         {
             bool isRead = false;
@@ -634,14 +650,14 @@ namespace Brian.FrameVideo
                         }
                         else
                         {
-                            // The stored blocks stay where the frame's data holds them. Only the block map is read, into runs.
+                            // Only read the block map, because the stored blocks stay in place.
                             int size = FrameVideoFrameUnpacker.Unpack(headerValue, frame, packedData, packedSize, pixels);
                             slot.runCount = FrameVideoBlockMap.GetStoredRuns(pixels, size, headerValue.blockCount, headerValue.blockSize, ref slot.runs, out int storedStart);
                             slot.storedStart = storedStart;
                             slot.storedLength = size - storedStart;
                         }
 
-                        // The field from this frame to the next comes from the same stream, read with the frame, so the shader gets both at once.
+                        // Read the field with its frame, so the shader gets both together.
                         int pair = MotionPairFrom(headerValue, frame);
                         slot.hasMotion = pair >= 0;
                         if (slot.hasMotion)
@@ -657,7 +673,7 @@ namespace Brian.FrameVideo
             }
             finally
             {
-                // Clearing the flag even when the read throws keeps Close from waiting on it forever.
+                // Clear the flag even after an exception, or Close would wait forever.
                 lock (gate)
                 {
                     slot.isReading = false;
@@ -670,7 +686,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The motion pair that starts at <paramref name="frame"/>, or -1 when the stream has none there.</summary>
+        /// <summary>Returns the motion pair that starts at <paramref name="frame"/>, or -1 when there is none.</summary>
         static int MotionPairFrom(FrameVideoStreamHeader header, int frame)
         {
             if (!header.hasMotion)
@@ -679,7 +695,7 @@ namespace Brian.FrameVideo
             return frame < header.frameCount - 1 ? frame : -1;
         }
 
-        // Call the methods below while holding the gate.
+        // Hold the gate when calling the methods below.
 
         Slot FindHeld(int frame)
         {
@@ -696,9 +712,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns a free slot whose buffer no read is using, or null when there is none.
+        /// Returns a free slot that isn't being read into, or null when there is none.
         /// </summary>
-        /// <param name="waitForRead">True to wait for a read into a free slot's buffer to finish, rather than return null.</param>
+        /// <param name="waitForRead">True to wait for a free slot's unfinished read, instead of returning null.</param>
         Slot FindFreeSlot(bool waitForRead)
         {
             while (true)
@@ -717,8 +733,7 @@ namespace Brian.FrameVideo
                     readingSlot = slot;
                 }
 
-                // A dropped slot can still be in the middle of a worker read into its buffer.
-                // Waiting for that read is only worth it for the shown frame.
+                // Only wait for a read when the frame has to show now.
                 bool canWait = waitForRead && readingSlot != null;
                 if (!canWait)
                     return null;

@@ -1,5 +1,4 @@
-// Shows a Frame Video baked with Interpolate Motion on a mesh, blending toward the next stored frame along the motion field.
-// Unlit, with no pipeline include and no LightMode tag, so it draws in the built-in pipeline and in URP.
+// Shows a frame video with motion on a mesh.
 Shader "Frame Video/Unlit Motion"
 {
     Properties
@@ -27,6 +26,7 @@ Shader "Frame Video/Unlit Motion"
         Cull [_Cull]
 
         Pass
+        // Don't add a LightMode tag or a pipeline include, so both built-in and URP draw this.
         {
             CGPROGRAM
             #pragma vertex Vertex

@@ -1,6 +1,6 @@
 namespace Brian.FrameVideo
 {
-    /// <summary>The longest motion a motion bake looks for between two stored frames.</summary>
+    /// <summary>The longest motion that a bake looks for between two stored frames.</summary>
     public enum FrameVideoMotionSearchRange
     {
         /// <summary>Up to 16 pixels each way. Enough for most smoke, liquid and filmed motion.</summary>
@@ -10,13 +10,13 @@ namespace Brian.FrameVideo
         Pixels32 = 32,
     }
 
-    /// <summary>The size of the blocks a motion field stores one vector for.</summary>
+    /// <summary>The size of a motion block. The motion field stores one vector for each.</summary>
     public enum FrameVideoMotionBlockSize
     {
-        /// <summary>8x8 pixel blocks, which follow motion closely.</summary>
+        /// <summary>8x8 pixels, which follows motion closely.</summary>
         Pixels8 = 8,
 
-        /// <summary>16x16 pixel blocks: a field a quarter the size, which follows motion less closely.</summary>
+        /// <summary>16x16 pixels. The motion field is a quarter of the size, but follows motion less closely.</summary>
         Pixels16 = 16,
     }
 }

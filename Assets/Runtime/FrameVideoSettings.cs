@@ -4,11 +4,11 @@ using UnityEngine;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// The project's Frame Video settings, which Project Settings > Frame Video edits, and each video's Load Type, which the video's inspector edits.
-    /// They live in a FrameVideoSettings asset in a Resources folder, so they ship with builds and every teammate shares them.
-    /// With no asset, <see cref="Current"/> holds the defaults, where every video is Auto.
-    /// </summary>
+    /// <summary>Holds the project's Frame Video settings and the Load Type of each video, in an asset in a Resources folder.</summary>
+    /// <remarks>
+    /// Edit the settings in Project Settings > Frame Video, and a Load Type in the video's inspector.
+    /// Builds include the asset, and the whole team shares it. Without it, <see cref="Current"/> returns the defaults, where every video is Auto.
+    /// </remarks>
     public class FrameVideoSettings : ScriptableObject
     {
         /// <summary>The asset's name in a Resources folder.</summary>
@@ -35,7 +35,7 @@ namespace Brian.FrameVideo
 
         static FrameVideoSettings current;
 
-        /// <summary>The project's settings: the asset in a Resources folder, or the defaults when there is none.</summary>
+        /// <summary>Returns the project's settings, or the defaults when there isn't an asset.</summary>
         public static FrameVideoSettings Current
         {
             get
@@ -47,7 +47,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Loads the asset from Resources, or makes an instance with the defaults when there is none.</summary>
+        /// <summary>Loads the asset from Resources, or creates an instance with the defaults.</summary>
         internal static FrameVideoSettings Load()
         {
             FrameVideoSettings asset = Resources.Load<FrameVideoSettings>(ResourceName);
@@ -60,13 +60,13 @@ namespace Brian.FrameVideo
             return defaults;
         }
 
-        /// <summary>Makes <paramref name="settings"/> the current settings, as the settings page does when it creates the asset.</summary>
+        /// <summary>Makes <paramref name="settings"/> the current settings.</summary>
         internal static void SetCurrent(FrameVideoSettings settings)
         {
             current = settings;
         }
 
-        /// <summary>The Load Type of the video whose GUID is <paramref name="streamId"/>: its entry's, or Auto with no entry.</summary>
+        /// <summary>Returns the Load Type of the video with this <paramref name="streamId"/>, or Auto when it has no entry.</summary>
         public FrameVideoLoadType LoadTypeOf(string streamId)
         {
             int index = IndexOf(streamId);
@@ -74,9 +74,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets the Load Type of the video whose GUID is <paramref name="streamId"/>. Auto removes its entry, so the asset lists only the videos
-        /// set otherwise. Returns whether anything changed. Saving the asset is the caller's job.
+        /// Sets the Load Type of the video with this <paramref name="streamId"/>. Returns true when it changed. The caller has to save the asset.
         /// </summary>
+        /// <remarks>Auto removes the video's entry, because a video without one is Auto.</remarks>
         public bool SetLoadType(string streamId, FrameVideoLoadType loadType)
         {
             if (string.IsNullOrEmpty(streamId))
@@ -113,10 +113,11 @@ namespace Brian.FrameVideo
             return -1;
         }
 
-        /// <summary>
-        /// Sets the stream cache's per-file limit and budget from these settings. It runs before the first scene loads in a player and in play mode,
-        /// and after each script reload and settings edit in the editor. Code that sets <see cref="FrameVideoStreamCache"/>'s limits afterwards wins.
-        /// </summary>
+        /// <summary>Sets the limits of <see cref="FrameVideoStreamCache"/> from these settings.</summary>
+        /// <remarks>
+        /// It runs before the first scene loads, in a player and in play mode. In the editor, it also runs after a script reload or a settings edit.
+        /// To use other limits, set them from code after that.
+        /// </remarks>
         public void Apply()
         {
             FrameVideoStreamCache.maxStreamSize = maxAutoFileMegabytes * Megabyte;
@@ -132,13 +133,13 @@ namespace Brian.FrameVideo
 
         void OnValidate()
         {
-            // An edit in the asset's own inspector applies at once, as one in the settings page does.
+            // Apply edits from the asset's own inspector at once.
             if (this == current)
                 Apply();
         }
     }
 
-    /// <summary>One video's Load Type in <see cref="FrameVideoSettings"/>, keyed by the video's GUID, its <see cref="FrameVideo.streamId"/>.</summary>
+    /// <summary>The Load Type of one video, the one with the same <see cref="FrameVideo.streamId"/>.</summary>
     [Serializable]
     public struct FrameVideoLoadTypeEntry
     {

@@ -5,28 +5,28 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Draws a <see cref="FrameVideoSurface"/>'s frames in a UI canvas, tinted by the graphic's color.
-    /// The surface hands it the frame texture, which is never serialized.
-    /// It draws nothing until it has a frame.
-    /// For a video baked with motion, it draws with the Frame Video/UI Motion shader by itself, through a material it makes at runtime and never saves,
-    /// which blends toward the next stored frame. An image given its own material keeps it, and shows the stored frames.
     /// </summary>
+    /// <remarks>
+    /// Stays empty until it has a frame. The frame texture is never serialized.
+    /// A video with motion draws with the Frame Video/UI Motion shader, through a material that is created at runtime and never saved.
+    /// An image with its own material keeps it, and shows only the stored frames.
+    /// </remarks>
     [AddComponentMenu("UI/Frame Video Image")]
     [RequireComponent(typeof(CanvasRenderer))]
     public class FrameVideoImage : MaskableGraphic
     {
-        /// <summary>The name of the shader a motion video draws with.</summary>
+        /// <summary>The name of the shader that draws a video with motion.</summary>
         public const string MotionShaderName = "Frame Video/UI Motion";
 
         /// <summary>
-        /// The motion shader's path under the package's Resources folder. A build always includes Resources, so the shader loads there
-        /// even when no scene or material references it, as for an image added at runtime.
+        /// The motion shader's path in the Resources folder, so a build includes it even when no material references it.
         /// </summary>
         const string MotionShaderResource = "FrameVideoUIMotion";
 
-        /// <summary>The motion shader once loaded, shared by every image, or null before the first look.</summary>
+        /// <summary>The motion shader, shared by every image. Null until an image loads it.</summary>
         static Shader loadedMotionShader;
 
-        /// <summary>True once a look for the motion shader found nothing, so later images don't look again.</summary>
+        /// <summary>True when the motion shader failed to load, so other images don't try again.</summary>
         static bool isMotionShaderMissing;
 
         Texture frameTexture;
@@ -42,10 +42,10 @@ namespace Brian.FrameVideo
         public override Texture mainTexture => frameTexture;
 
         /// <summary>
-        /// Shows <paramref name="texture"/>, cropped to <paramref name="uv"/>. A null texture draws nothing.
+        /// Shows <paramref name="texture"/>, cropped to <paramref name="uv"/>.
         /// </summary>
-        /// <param name="texture">The frame texture, or null to draw nothing.</param>
-        /// <param name="uv">The part of the texture to show, which crops the padding a bake adds to reach a multiple of 4.</param>
+        /// <param name="texture">The frame texture, or null to leave the image empty.</param>
+        /// <param name="uv">The part of the texture to show, without the padding that a bake adds to reach a multiple of 4 pixels.</param>
         public void SetTexture(Texture texture, Rect uv)
         {
             bool isNewTexture = texture != frameTexture;
@@ -62,13 +62,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Draws with the motion shader, blending from the frame toward <paramref name="next"/> along <paramref name="motion"/>'s vectors.
-        /// The surface calls it on every frame it shows from a video baked with motion.
+        /// Draws with the motion shader, which blends toward <paramref name="next"/>. Call it again when a value changes.
         /// </summary>
         /// <param name="next">The next stored frame's texture.</param>
         /// <param name="motion">The motion field's texture.</param>
-        /// <param name="parameters">(t, 0, 0, 0), t being how far playback is toward the next frame.</param>
-        /// <param name="scale">(frame uv to field uv x, y, pixels to frame uv x, y).</param>
+        /// <param name="parameters">(t, 0, 0, 0), where t is how far playback is toward the next frame, from 0 to below 1.</param>
+        /// <param name="scale">x and y turn a frame uv into a field uv. z and w turn pixels into frame uv.</param>
         public void SetMotion(Texture next, Texture motion, Vector4 parameters, Vector4 scale)
         {
             nextTexture = next;
@@ -95,7 +94,7 @@ namespace Brian.FrameVideo
             SetMaterialDirty();
         }
 
-        /// <summary>True while the image draws with its runtime motion material, for tests.</summary>
+        /// <summary>True while the image draws with its runtime motion material. For tests.</summary>
         internal bool isDrawingMotion => usesMotion && m_Material == null && MotionMaterial() != null;
 
         /// <inheritdoc />
@@ -128,7 +127,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets the motion values on the runtime material and on the material the canvas draws with, which a mask replaces with a stencil copy.
+        /// Sets the motion values on the motion material, and on the stencil copy that a mask draws with.
         /// </summary>
         void ApplyMotion()
         {
@@ -151,13 +150,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Destroys the runtime motion material. Unity disables the image before a script reload, which skips OnDestroy, so the material
-        /// goes here, and the image makes a new one when it draws again.
+        /// Destroys the motion material. The image creates a new one when it draws again.
         /// </summary>
         protected override void OnDisable()
         {
             base.OnDisable();
 
+            // Destroy it here, because a script reload skips OnDestroy.
             if (motionMaterial == null)
                 return;
 
@@ -174,7 +173,7 @@ namespace Brian.FrameVideo
         {
             vh.Clear();
 
-            // Without a frame, draw nothing rather than Unity's white fallback texture.
+            // Draw nothing without a frame, or Unity shows its white fallback texture.
             if (frameTexture == null)
                 return;
 

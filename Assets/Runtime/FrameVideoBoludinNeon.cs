@@ -5,23 +5,19 @@ using static Unity.Burst.Intrinsics.Arm.Neon;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> one code byte at a time with NEON on 64-bit ARM, two BC1 blocks or one BC7 block,
-    /// as <see cref="FrameVideoBoludinSsse3"/> does with SSSE3 on x86. Other CPUs and managed code take the scalar loop.
-    /// </summary>
+    /// <summary>Unpacks <see cref="FrameVideoBoludin"/> frames with NEON on 64-bit ARM, one code byte at a time.</summary>
     /// <remarks>
-    /// It has its own class because Burst compiles every Burst entry of a class as one group. In an x86 editor, Burst rejected NEON calls that
-    /// sat in a loop inside a test of <c>IsNeonSupported</c>, and that error dropped every entry of the class to managed code.
-    /// Apart, a NEON error can't take the SSSE3, LZ4 or scalar entries with it.
+    /// <see cref="FrameVideoBoludinSsse3"/> does the same with SSSE3 on x86. Other CPUs and managed code use the scalar loop.
+    /// Keep it in its own class, or a NEON error takes the SSSE3, LZ4 and scalar entries down with it.
+    /// Burst compiles all the entries of a class as one group, and one error drops the whole group to managed code.
+    /// That happened in an x86 editor, where Burst rejected NEON calls in a loop inside a test of <c>IsNeonSupported</c>.
     /// </remarks>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
 #endif
     public static unsafe class FrameVideoBoludinNeon
     {
-        /// <summary>
-        /// Unpacks one packed frame through Burst, as <see cref="FrameVideoBoludinSsse3.Unpack"/> does, with NEON where the CPU has it.
-        /// </summary>
+        /// <summary>Unpacks one packed frame like <see cref="FrameVideoBoludinSsse3.Unpack"/>, but with NEON where the CPU has it.</summary>
         /// <param name="lookup">The table from <see cref="FrameVideoBoludinSsse3.Lookup"/>.</param>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
@@ -39,8 +35,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets <paramref name="path"/> to <see cref="FrameVideoBoludinSsse3.NeonPath"/> when <see cref="Unpack"/> takes NEON,
-        /// else to <see cref="FrameVideoBoludinSsse3.ScalarPath"/>. Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code.
+        /// Sets <paramref name="path"/> to the path that <see cref="Unpack"/> takes, and <paramref name="isBurst"/> to 1 in Burst
+        /// or 0 in managed code.
         /// </summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
@@ -56,7 +52,7 @@ namespace Brian.FrameVideo
             MarkManaged(ref isBurst);
         }
 
-        /// <summary>Clears the flag. Burst removes calls to a <c>[BurstDiscard]</c> method, so only managed code runs it.</summary>
+        /// <summary>Clears the flag in managed code only, because Burst removes calls to a <c>[BurstDiscard]</c> method.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstDiscard]
 #endif
@@ -66,9 +62,11 @@ namespace Brian.FrameVideo
         }
 
 #if FRAME_VIDEO_BURST
-        /// <summary>
-        /// The NEON loop for BC1. Burst accepts a NEON intrinsic only inside a test of <c>IsNeonSupported</c> in the same method, so the whole body sits in that test.
-        /// </summary>
+        /// <summary>Unpacks a BC1 frame with NEON, two blocks per code byte.</summary>
+        /// <remarks>
+        /// Keep the whole body inside the test of <c>IsNeonSupported</c>, because Burst only accepts a NEON intrinsic inside that test
+        /// in the same method. The second test, in the loop, costs nothing because Burst folds it to a constant.
+        /// </remarks>
         static int DecodeBc1(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
         {
             if (IsNeonSupported)
@@ -93,7 +91,7 @@ namespace Brian.FrameVideo
 
                 for (int pair = 0; pair < pairCount; pair++)
                 {
-                    // The editor's Burst rejected NEON calls in this loop when only the test above guarded them, so the body tests again. Burst folds the test to a constant.
+                    // Test again here, because the editor's Burst rejected these NEON calls without it.
                     if (IsNeonSupported)
                     {
                         int codeByte = codes[pair];
@@ -119,7 +117,7 @@ namespace Brian.FrameVideo
                     }
                 }
 
-                // An odd count leaves one block, which the scalar loop finishes from the carried words.
+                // An odd count leaves one block for the scalar loop.
                 if ((storedCount & 1) != 0)
                     FrameVideoBoludin.DecodeBc1Blocks(codes, data, (uint*)output, storedCount - 1, storedCount, tables, carry.UInt0, carry.UInt1);
 
@@ -129,9 +127,8 @@ namespace Brian.FrameVideo
             return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables);
         }
 
-        /// <summary>
-        /// The NEON loop for BC7: one code byte, one block, its four positions in four lanes. The feature tests sit as in <see cref="DecodeBc1"/>.
-        /// </summary>
+        /// <summary>Unpacks a BC7 frame with NEON, one block per code byte.</summary>
+        /// <remarks>Keep both tests, like in <see cref="DecodeBc1"/>.</remarks>
         static int DecodeBc7(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
         {
             if (IsNeonSupported)
@@ -157,7 +154,7 @@ namespace Brian.FrameVideo
 
                 for (int block = 0; block < storedCount; block++)
                 {
-                    // The editor's Burst rejected NEON calls in a loop when only the test above guarded them, so the body tests again. Burst folds the test to a constant.
+                    // Test again here, or the editor's Burst may reject the NEON calls.
                     if (IsNeonSupported)
                     {
                         int codeByte = codes[block];
@@ -172,8 +169,8 @@ namespace Brian.FrameVideo
                         v128 tableWords = new v128(table0[vgetq_lane_u32(positions, 0)], table1[vgetq_lane_u32(positions, 1)],
                             table2[vgetq_lane_u32(positions, 2)], table3[vgetq_lane_u32(positions, 3)]);
 
-                        // Code 0 takes the previous block's word at the same position: the same lane of the previous result.
                         v128 words = vbslq_u8(isRaw, values, tableWords);
+                        // Code 0 repeats the same lane of the block before.
                         previous = vbslq_u8(isPrevious, previous, words);
                         vst1q_u8(output + block * 16, previous);
                     }

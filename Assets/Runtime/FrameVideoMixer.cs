@@ -4,17 +4,14 @@ using UnityEngine.Timeline;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The mixer of a <see cref="FrameVideoTrack"/>. Each frame it shows, on the bound surface, the frame the track has
-    /// at the current timeline time, whatever time it showed before, so scrubbing back and forth gives the same frames.
-    /// When clips overlap, the later one shows. When no clip plays, the surface shows the last frame of the latest clip
-    /// that ended, or nothing before the track's first clip.
+    /// Shows a <see cref="FrameVideoTrack"/>'s clips on the bound surface. The frame depends only on the timeline time.
     /// </summary>
     sealed class FrameVideoMixer : PlayableBehaviour
     {
         /// <summary>
-        /// Where one clip of the track sits on the timeline and what it shows at its end, so the mixer can show the frame a clip
-        /// left behind without reading a playable that no longer plays, whose time can be stale.
+        /// Where a clip sits on the timeline, and what it shows at its end.
         /// </summary>
+        /// <remarks>Don't read the time of an ended clip from its playable, because it can be stale.</remarks>
         internal struct ClipSpan
         {
             /// <summary>The clip's start on the timeline, in seconds.</summary>
@@ -23,16 +20,16 @@ namespace Brian.FrameVideo
             /// <summary>The clip's end on the timeline, in seconds.</summary>
             public double end;
 
-            /// <summary>The clip's local time at its end: its clip-in offset plus its duration at its speed multiplier.</summary>
+            /// <summary>The clip's local time at its end, in seconds, with its clip-in offset and speed multiplier.</summary>
             public double endClipTime;
 
-            /// <summary>The clip's video, which may be missing or not baked.</summary>
+            /// <summary>The clip's video. It can be null or unbaked.</summary>
             public FrameVideo video;
 
             /// <summary>Whether the clip plays its video backward.</summary>
             public bool reverse;
 
-            /// <summary>The span of <paramref name="clip"/>, whose asset is <paramref name="asset"/>.</summary>
+            /// <summary>Returns the span of <paramref name="clip"/>, whose asset is <paramref name="asset"/>.</summary>
             public static ClipSpan Of(TimelineClip clip, FrameVideoClip asset)
             {
                 return new ClipSpan
@@ -46,13 +43,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The track's clips, set by <see cref="FrameVideoTrack.CreateTrackMixer"/>. Empty for a track with no clips.</summary>
+        /// <summary>The track's clips. Empty for a track with no clips.</summary>
         internal ClipSpan[] clipSpans = new ClipSpan[0];
 
-        /// <summary>The surface this mixer told it drives, until a rebind, a cleared binding or the playable's destruction.</summary>
+        /// <summary>The surface that this mixer drives, or null while the track has no surface bound.</summary>
         FrameVideoSurface drivenSurface;
 
-        /// <summary>The graph the mixer named when it took <see cref="drivenSurface"/>.</summary>
+        /// <summary>The graph that drives <see cref="drivenSurface"/>. <see cref="FrameVideoSurface.RemoveDriver"/> needs the same one.</summary>
         PlayableGraph drivenGraph;
 
         public override void ProcessFrame(Playable playable, FrameData info, object playerData)
@@ -86,29 +83,27 @@ namespace Brian.FrameVideo
                 return;
             }
 
-            // Before the track's first clip. Showing nothing keeps the surface driven, so its own video stays off too.
+            // Clear the surface, or scrubbing back leaves a clip's frame on it.
             surface.Show(null, 0);
         }
 
         public override void OnPlayableDestroy(Playable playable)
         {
-            // Unity calls this in play mode, as when a shot is destroyed while its director plays. It doesn't when a graph
-            // that is only evaluated stops, such as a Timeline preview, so the surface also checks the graph's validity itself.
+            // Unity skips this for evaluate-only graphs (Timeline previews), so the surface checks the graph too.
             Release();
         }
 
         /// <summary>
-        /// Finds the clip a track mixer shows now: the last input, by clip start, that plays and has a baked video.
-        /// Timeline sorts a track's clips by start before it connects them, so a later input is a later clip.
-        /// A clip plays inside its span, and outside it when its extrapolation, such as Hold or Loop, gives it weight.
+        /// Finds the last clip, by start time, that plays now and has a baked video.
         /// </summary>
+        /// <remarks>A clip also plays outside its span while its extrapolation (Hold or Loop, for instance) gives it weight.</remarks>
         /// <param name="mixer">The track's mixer playable.</param>
-        /// <param name="video">The shown clip's video.</param>
-        /// <param name="time">The shown video time in seconds: the clip's local time with its clip-in offset and speed multiplier applied,
-        /// counted back from the video's end for a reversed clip.</param>
-        /// <returns>True when a clip plays, false when the track is between clips.</returns>
+        /// <param name="video">The video of that clip.</param>
+        /// <param name="time">The video time to show, in seconds. A reversed clip counts it back from the video's end.</param>
+        /// <returns>True when a clip with a baked video plays.</returns>
         internal static bool TryFindShownClip(Playable mixer, out FrameVideo video, out double time)
         {
+            // Go backward for the latest clip, because Timeline sorts them by start.
             for (int i = mixer.GetInputCount() - 1; i >= 0; i--)
             {
                 if (mixer.GetInputWeight(i) <= 0)
@@ -121,7 +116,7 @@ namespace Brian.FrameVideo
 
                 FrameVideoClipBehaviour clip = ((ScriptPlayable<FrameVideoClipBehaviour>)input).GetBehaviour();
 
-                // A clip with no video, or one not baked yet, does nothing, as if it weren't there.
+                // Skip a clip with no baked video.
                 bool hasFrames = clip.video != null && clip.video.isBaked;
                 if (!hasFrames)
                     continue;
@@ -137,15 +132,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Finds the frame a track shows when no clip plays at <paramref name="timelineTime"/>: the last frame of the clip with
-        /// a baked video that ended latest at or before that time, as the clip showed it just before its end.
-        /// Of two clips that end together, the one that starts later counts.
+        /// Finds the last frame of the latest clip with a baked video that has ended by <paramref name="timelineTime"/>.
         /// </summary>
+        /// <remarks>When two clips end together, picks the one that starts later.</remarks>
         /// <param name="spans">The track's clips.</param>
         /// <param name="timelineTime">The timeline time in seconds.</param>
         /// <param name="video">The ended clip's video.</param>
-        /// <param name="time">The video time in the middle of the clip's last frame, counted back from the video's end for a reversed clip.</param>
-        /// <returns>True when a clip ended, false before the track's first clip.</returns>
+        /// <param name="time">The middle of that frame, in video seconds. A reversed clip counts it back from the video's end.</param>
+        /// <returns>True when a clip with a baked video has ended.</returns>
         internal static bool TryFindEndedClip(ClipSpan[] spans, double timelineTime, out FrameVideo video, out double time)
         {
             bool isFound = false;
@@ -179,8 +173,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The time of the timeline that owns <paramref name="mixer"/>: its director's time, or the graph's root playable time
-        /// when the graph has no director. The mixer's own time isn't used, since Timeline doesn't keep it in step.
+        /// Returns the timeline's time in seconds. Don't use the mixer's own time, because Timeline doesn't keep it in step.
         /// </summary>
         static double TimelineTime(Playable mixer)
         {

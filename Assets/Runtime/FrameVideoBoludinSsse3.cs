@@ -6,43 +6,44 @@ using static Unity.Burst.Intrinsics.X86;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Unpacks a frame packed with <see cref="FrameVideoBoludin"/> one code byte at a time with SSSE3 vector instructions on x86: two BC1 blocks, or one BC7 block.
-    /// <see cref="FrameVideoBoludinNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code take the scalar loop in <see cref="FrameVideoBoludin"/>.
-    /// </summary>
+    /// <summary>Unpacks <see cref="FrameVideoBoludin"/> frames with SSSE3 on x86, one code byte at a time.</summary>
     /// <remarks>
-    /// One code byte covers four words and at most 16 data bytes. A table indexed by the code byte gives a byte shuffle that spreads
-    /// those data bytes into four 32-bit lanes, the code of each lane, and the bytes the code byte consumes. So one 16-byte load and one shuffle
-    /// replace the scalar loop's four serial reads, and the four table reads are independent loads. The table is the same for BC1 and BC7.
-    /// In BC1, the lanes are two blocks' endpoint and selector words, so code 0 takes two lane selects: block 0 from the carried words, then block 1
-    /// from block 0. In BC7, the lanes are one block's four positions, so code 0 takes one select from the previous block's lanes.
-    /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code.
-    /// So <see cref="Unpack"/> and <see cref="ReadPath"/> sit apart from <see cref="FrameVideoFrameUnpacker"/>, and the NEON loop sits in its own class.
+    /// <see cref="FrameVideoBoludinNeon"/> does the same with NEON on 64-bit ARM. Other CPUs and managed code use the scalar loop.
+    /// One code byte covers four words and at most 16 data bytes. A lookup table gives three things for each code byte: a byte shuffle that spreads
+    /// those data bytes into four 32-bit lanes, the code of each lane, and how many data bytes the code byte takes.
+    /// So one 16-byte load and one shuffle replace the four serial reads of the scalar loop, and the four table reads don't depend on each other.
+    /// The lookup table is the same for BC1 and BC7.
+    /// In BC1, the lanes are the endpoint and selector words of two blocks, so code 0 takes two selects: block 0 from the carried words, then block 1
+    /// from block 0. In BC7, the lanes are the four words of one block, so code 0 takes one select from the lanes of the block before.
+    /// Keep <see cref="Unpack"/> and <see cref="ReadPath"/> apart from <see cref="FrameVideoFrameUnpacker"/>, and the NEON loop in its own class.
+    /// Burst compiles all the entries of a class as one group, and one error drops the whole group to managed code.
     /// </remarks>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
 #endif
     public static unsafe class FrameVideoBoludinSsse3
     {
-        /// <summary>A <see cref="Path"/> value: the scalar loop.</summary>
+        /// <summary>The <see cref="Path"/> value of the scalar loop.</summary>
         public const int ScalarPath = 0;
 
-        /// <summary>A <see cref="Path"/> value: SSSE3, from this class.</summary>
+        /// <summary>The <see cref="Path"/> value of the SSSE3 loops in this class.</summary>
         public const int Ssse3Path = 1;
 
-        /// <summary>A path value: NEON, from <see cref="FrameVideoBoludinNeon"/>.</summary>
+        /// <summary>The path value of the NEON loops in <see cref="FrameVideoBoludinNeon"/>.</summary>
         public const int NeonPath = 2;
 
-        /// <summary>The bytes of one code byte's entry in <see cref="Lookup"/>.</summary>
+        /// <summary>The bytes that <see cref="Lookup"/> holds for one code byte, without its data length.</summary>
         internal const int EntrySize = 32;
 
         /// <summary>Where the data lengths start in <see cref="Lookup"/>.</summary>
         internal const int LengthsOffset = 256 * EntrySize;
 
-        /// <summary>
-        /// The table the vector loop reads, in unmanaged memory so Burst code can read it through a pointer. Per code byte, 32 bytes: the 16-byte shuffle,
-        /// then the 4 lanes' codes as 32-bit integers. Then 256 bytes: the data bytes each code byte consumes. Built once, and kept for the process's life.
-        /// </summary>
+        /// <summary>The lookup table of the vector loops, created on first use and never freed.</summary>
+        /// <remarks>
+        /// It is in unmanaged memory, so Burst code can read it through a pointer.
+        /// It holds 32 bytes per code byte: the 16-byte shuffle, then the codes of the 4 lanes as 32-bit integers.
+        /// After those come 256 bytes, one per code byte: how many data bytes it takes.
+        /// </remarks>
         public static byte* Lookup
         {
             get
@@ -60,7 +61,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Holds the table outside the class Burst compiles, so that class has no static fields or static constructor for Burst to look at.</summary>
+        /// <summary>Keeps the static fields and their constructor out of the class that Burst compiles.</summary>
         static class LookupStore
         {
             public static byte* lookup;
@@ -77,14 +78,14 @@ namespace Brian.FrameVideo
                 uint* laneCodes = (uint*)(shuffle + 16);
                 int offset = 0;
 
-                // Lanes in data order: four consecutive words of the frame, whatever block or position each is.
+                // The lanes are four words in a row, whatever their kind.
                 for (int lane = 0; lane < 4; lane++)
                 {
                     int code = (codeByte >> (2 * lane)) & 3;
                     int length = code == 3 ? 4 : code;
                     laneCodes[lane] = (uint)code;
 
-                    // An index with its high bit set gives 0 in SSSE3's shuffle, and any index of 16 or more gives 0 in NEON's.
+                    // Both shuffles turn 0x80 into 0: SSSE3 by the high bit, NEON because it passes 15.
                     for (int i = 0; i < 4; i++)
                     {
                         shuffle[4 * lane + i] = i < length ? (byte)(offset + i) : (byte)0x80;
@@ -99,10 +100,8 @@ namespace Brian.FrameVideo
             return table;
         }
 
-        /// <summary>
-        /// Unpacks one packed frame, as <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, int, uint*)"/> does.
-        /// Needs <see cref="FrameVideoBoludin.Slack"/> readable bytes after the packed frame.
-        /// </summary>
+        /// <summary>Unpacks one packed frame like <see cref="FrameVideoBoludin.Decode(byte*, int, byte*, int, int, int, uint*)"/>.</summary>
+        /// <remarks>The <see cref="FrameVideoBoludin.Slack"/> bytes after the packed frame must be readable.</remarks>
         /// <param name="lookup">The table from <see cref="Lookup"/>.</param>
         public static int Decode(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, int blockSize, uint* tables, byte* lookup)
         {
@@ -117,9 +116,11 @@ namespace Brian.FrameVideo
         }
 
 #if FRAME_VIDEO_BURST
-        /// <summary>
-        /// The SSSE3 loop for BC1. Burst accepts a SSSE3 intrinsic only inside a test of Ssse3.IsSsse3Supported in the same method, so the whole body sits in that test.
-        /// </summary>
+        /// <summary>Unpacks a BC1 frame with SSSE3, two blocks per code byte.</summary>
+        /// <remarks>
+        /// Keep the whole body inside the test of Ssse3.IsSsse3Supported, because Burst only accepts an SSSE3 intrinsic inside that test
+        /// in the same method.
+        /// </remarks>
         static int DecodeBc1(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
         {
             if (Ssse3.IsSsse3Supported)
@@ -153,7 +154,7 @@ namespace Brian.FrameVideo
                     v128 isRaw = Sse2.cmpeq_epi32(laneCodes, three);
                     v128 isPrevious = Sse2.cmpeq_epi32(laneCodes, zero);
 
-                    // A position for codes 1 and 2, past the 256 1-byte positions for code 2, and 0 for codes 0 and 3, so no lane reads outside the tables.
+                    // Codes 0 and 3 read position 0, so every lane stays inside the tables.
                     v128 positions = Sse2.add_epi32(Sse2.andnot_si128(isRaw, values), Sse2.and_si128(Sse2.cmpeq_epi32(laneCodes, two), secondPart));
                     ulong low = (ulong)Sse2.cvtsi128_si64(positions);
                     ulong high = (ulong)Sse2.cvtsi128_si64(Sse2.unpackhi_epi64(positions, positions));
@@ -161,7 +162,7 @@ namespace Brian.FrameVideo
 
                     v128 words = Sse2.or_si128(Sse2.and_si128(isRaw, values), Sse2.andnot_si128(isRaw, tableWords));
 
-                    // Code 0 takes the previous block's word: block 0 from the carry, then block 1 from block 0's result.
+                    // Code 0 repeats the block before: the carry for block 0, block 0 for block 1.
                     v128 first = Sse2.or_si128(Sse2.and_si128(isPrevious, carry), Sse2.andnot_si128(isPrevious, words));
                     v128 firstTwice = Sse2.shuffle_epi32(first, 0x44);
                     v128 result = Sse2.or_si128(Sse2.and_si128(isPrevious, firstTwice), Sse2.andnot_si128(isPrevious, words));
@@ -170,7 +171,7 @@ namespace Brian.FrameVideo
                     carry = Sse2.shuffle_epi32(result, 0xEE);
                 }
 
-                // An odd count leaves one block, which the scalar loop finishes from the carried words.
+                // An odd count leaves one block for the scalar loop.
                 if ((storedCount & 1) != 0)
                     FrameVideoBoludin.DecodeBc1Blocks(codes, data, (uint*)output, storedCount - 1, storedCount, tables, carry.UInt0, carry.UInt1);
 
@@ -180,9 +181,8 @@ namespace Brian.FrameVideo
             return FrameVideoBoludin.Decode(source, sourceLength, destination, frameSize, blockCount, FrameVideoBoludin.Bc1BlockSize, tables);
         }
 
-        /// <summary>
-        /// The SSSE3 loop for BC7: one code byte, one block, its four positions in four lanes. The whole body sits in the feature test, as in <see cref="DecodeBc1"/>.
-        /// </summary>
+        /// <summary>Unpacks a BC7 frame with SSSE3, one block per code byte.</summary>
+        /// <remarks>Keep the whole body inside the test, like in <see cref="DecodeBc1"/>.</remarks>
         static int DecodeBc7(byte* source, int sourceLength, byte* destination, int frameSize, int blockCount, uint* tables, byte* lookup)
         {
             if (Ssse3.IsSsse3Supported)
@@ -223,7 +223,7 @@ namespace Brian.FrameVideo
 
                     v128 words = Sse2.or_si128(Sse2.and_si128(isRaw, values), Sse2.andnot_si128(isRaw, tableWords));
 
-                    // Code 0 takes the previous block's word at the same position: the same lane of the previous result.
+                    // Code 0 repeats the same lane of the block before.
                     previous = Sse2.or_si128(Sse2.and_si128(isPrevious, previous), Sse2.andnot_si128(isPrevious, words));
                     Sse2.storeu_si128(output + block * 16, previous);
                 }
@@ -235,9 +235,7 @@ namespace Brian.FrameVideo
         }
 #endif
 
-        /// <summary>
-        /// Unpacks one packed frame through Burst, as <see cref="Decode"/> does: the Burst-compiled entry point.
-        /// </summary>
+        /// <summary>Unpacks one packed frame like <see cref="Decode"/>, but through Burst when it is installed.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -246,10 +244,7 @@ namespace Brian.FrameVideo
             return Decode(source, sourceLength, destination, frameSize, blockCount, blockSize, tables, lookup);
         }
 
-        /// <summary>
-        /// Sets <paramref name="path"/> to the path <see cref="Unpack"/> takes: <see cref="Ssse3Path"/> or <see cref="ScalarPath"/>.
-        /// Managed code always reports the scalar path.
-        /// </summary>
+        /// <summary>Sets <paramref name="path"/> to the path that <see cref="Unpack"/> takes. Managed code always gives the scalar path.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -258,7 +253,7 @@ namespace Brian.FrameVideo
             path = Path();
         }
 
-        /// <summary>Returns the path <see cref="Decode"/> takes where it runs: <see cref="Ssse3Path"/> or <see cref="ScalarPath"/>.</summary>
+        /// <summary>Returns the path that <see cref="Decode"/> takes where it runs: <see cref="Ssse3Path"/> or <see cref="ScalarPath"/>.</summary>
         public static int Path()
         {
 #if FRAME_VIDEO_BURST
