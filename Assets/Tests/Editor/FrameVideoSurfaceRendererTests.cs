@@ -51,7 +51,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Show_CropsThePaddingOnTopOfTheMaterialsTilingAndOffset()
         {
-            // Tiling (1, 1) and offset (0.25, 0.5) scaled by the crop (0.9375, 0.9): (0.9375, 0.9, 0.234375, 0.45).
+            // Tiling (1, 1) and offset (0.25, 0.5) times the crop (0.9375, 0.9) give (0.9375, 0.9, 0.234375, 0.45).
             material.SetTextureScale("_MainTex", new Vector2(1, 1));
             material.SetTextureOffset("_MainTex", new Vector2(0.25f, 0.5f));
 
@@ -91,7 +91,7 @@ namespace Brian.FrameVideo.Tests
             Assert.IsTrue(BlockAt(0).isEmpty);
             Assert.IsFalse(meshRenderer.HasPropertyBlock());
 
-            // With no override left, a texture set on the material afterwards is what the renderer uses.
+            // The override is off, so the renderer uses the material's own texture.
             material.mainTexture = otherTexture;
             Assert.IsFalse(BlockAt(0).HasTexture("_MainTex"));
         }
@@ -120,12 +120,12 @@ namespace Brian.FrameVideo.Tests
         {
             ShowVideo();
 
-            // A hit flash another script sets on the video's slot after the first frame, read first so the frame stays.
+            // Another script reads the block first, so the frame stays.
             MaterialPropertyBlock flash = BlockAt(0);
             flash.SetColor("_Color", Color.red);
             meshRenderer.SetPropertyBlock(flash, 0);
 
-            // 3 frames at 10 fps: 0.15 s is frame 1.
+            // 0.15 s at 10 fps is frame 1.
             surface.time = 0.15f;
             InvokeLateUpdate();
 
@@ -164,7 +164,7 @@ namespace Brian.FrameVideo.Tests
             Object.DestroyImmediate(surface);
             surface = owner.AddComponent<FrameVideoSurface>();
 
-            // Reset runs only from the inspector's menu or on an editor add, so call it as Unity does.
+            // Call Reset by hand, because only the editor's menus run it.
             typeof(FrameVideoSurface).GetMethod("Reset", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(surface, null);
 
             Assert.AreEqual("_MainTex", surface.textureProperty);

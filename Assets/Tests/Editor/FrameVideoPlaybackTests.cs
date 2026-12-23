@@ -11,11 +11,11 @@ using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Drives a surface's playback with explicit time steps through <see cref="FrameVideoSurface.PlayFor"/>, on a 10-frame video
-    /// at 10 fps (1 s long), as play mode would, and records its events. A position's tenths digit is its forward frame.
-    /// Each step's events come in this order: wraps, the state change, the seek, then the frame.
-    /// </summary>
+    /// <summary>Plays a 10-frame video at 10 fps in explicit time steps, and records the surface's events.</summary>
+    /// <remarks>
+    /// Steps through <see cref="FrameVideoSurface.PlayFor"/>, as play mode would. Playing forward, the tenths digit of a position is its frame.
+    /// The events of each step come in this order: loops, the state change, the seek, then the frame.
+    /// </remarks>
     public class FrameVideoPlaybackTests
     {
         string folder;
@@ -73,12 +73,13 @@ namespace Brian.FrameVideo.Tests
             AssertEvents("state Stopped>Playing", "started", "frame 0");
             Assert.AreEqual(0, lateFrames[0], "the first frame always waits for its read");
 
-            // 0.25, 0.5 and 0.75 s: frames 2, 5 and 7. 1.0 s is the end: frame 9, and the video finishes.
+            // 0.25, 0.5 and 0.75 s are frames 2, 5 and 7.
             surface.PlayFor(0.25f);
             surface.PlayFor(0.25f);
             surface.PlayFor(0.25f);
             AssertEvents("frame 2", "frame 5", "frame 7");
 
+            // 1 s is the end, so the video finishes on frame 9.
             surface.PlayFor(0.25f);
             AssertEvents("state Playing>Finished", "finished", "frame 9");
             Assert.AreEqual(FrameVideoPlaybackState.Finished, surface.state);
@@ -98,7 +99,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Loop_OneStepOverTwoWraps_LoopsTwiceAndNeverFinishes()
         {
-            // 2.5 s passes the end at 1 s and 2 s, and lands on 0.5 s: frame 5.
+            // 2.5 s passes the end twice and lands on 0.5 s, which is frame 5.
             tenFrames.wrap = FrameVideoWrap.Loop;
             surface.Play();
             events.Clear();
@@ -114,7 +115,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Loop_AtNegativeSpeed_LoopsPastFrameZero()
         {
-            // Backward from 1 s, 1.25 s down passes 0 once and lands on 0.75 s: ceil(7.5) - 1 = frame 7.
+            // Backward, 1.25 s passes 0 once and lands on 0.75 s: ceil(7.5) - 1 = frame 7.
             tenFrames.wrap = FrameVideoWrap.Loop;
             surface.speed = -1;
             surface.Play();
@@ -129,7 +130,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Hold_AtNegativeSpeed_StartsOnTheLastFrameAndFinishesOnFrameZero()
         {
-            // Backward from 1 s: 0.5 s is ceil(5) - 1 = frame 4, and 0 s is the end, frame 0.
+            // Backward, 0.5 s is ceil(5) - 1 = frame 4, and 0 s is frame 0.
             tenFrames.wrap = FrameVideoWrap.Hold;
             surface.speed = -1;
 
@@ -160,7 +161,7 @@ namespace Brian.FrameVideo.Tests
             AssertEvents();
             Assert.AreEqual(0.25, surface.playbackTime, 1e-6, "paused, the clock doesn't move");
 
-            // The frame is already on screen, so resuming shows no new one.
+            // Resuming doesn't report the frame, because it is already on screen.
             surface.Play();
             AssertEvents("state Paused>Playing", "resumed");
             Assert.AreEqual(0.25, surface.playbackTime, 1e-6);
@@ -173,7 +174,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(-1f, 4, 9)]
         public void Stop_GoesBackToTheStartFrame(float speed, int playedFrame, int startFrame)
         {
-            // Forward, 0.5 s is frame 5 and the start frame 0. Backward, 0.5 s down from 1 s is frame 4 and the start frame 9.
+            // Forward, 0.5 s is frame 5, and backward frame 4.
             surface.speed = speed;
             surface.Play();
             surface.PlayFor(0.5f);
@@ -182,6 +183,7 @@ namespace Brian.FrameVideo.Tests
 
             surface.Stop();
 
+            // The start is frame 0 forward, and frame 9 backward.
             AssertEvents("state Playing>Stopped", "stopped", $"frame {startFrame}");
             Assert.AreEqual(startFrame, surface.showingFrame);
             Assert.AreEqual(FrameVideoPlaybackState.Stopped, surface.state);
@@ -190,7 +192,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void SettingFrame_ShowsItAndSeeksToItsStart()
         {
-            // Frame 4 starts at 4 / 10 = 0.4 s. A stopped surface becomes paused there, so Play continues from it.
+            // Frame 4 starts at 4 / 10 = 0.4 s. A stopped surface pauses there.
             surface.frame = 4;
 
             AssertEvents("state Stopped>Paused", "paused", "seeked", "frame 4");
@@ -198,7 +200,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(4, surface.frame);
             Assert.AreEqual(0.4, surface.playbackTime, 1e-9);
 
-            // 0.4 + 0.25 = 0.65 s: frame 6.
+            // 0.4 + 0.25 = 0.65 s is frame 6.
             surface.Play();
             surface.PlayFor(0.25f);
             AssertEvents("state Paused>Playing", "resumed", "frame 6");
@@ -220,7 +222,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void SettingPlaybackTime_WhileFinished_PausesAtTheNewTime()
         {
-            // The video is no longer at its end, so it pauses at 0.35 s, frame 3. Play then continues: 0.35 + 0.25 = 0.6 s, frame 6.
+            // The surface leaves its end, so it pauses. 0.35 s is frame 3.
             tenFrames.wrap = FrameVideoWrap.Hold;
             surface.Play();
             surface.PlayFor(1f);
@@ -233,6 +235,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(FrameVideoPlaybackState.Paused, surface.state);
             Assert.AreEqual(0.35, surface.playbackTime, 1e-12);
 
+            // 0.35 + 0.25 = 0.6 s: frame 6.
             surface.Play();
             surface.PlayFor(0.25f);
             AssertEvents("state Paused>Playing", "resumed", "frame 6");
@@ -241,7 +244,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AnOnFinishedHandler_ThatCallsPlay_RestartsCleanly()
         {
-            // Frame 9 no longer shows once the handler restarts, so its event is dropped.
+            // The restart replaces frame 9 before its event.
             tenFrames.wrap = FrameVideoWrap.Hold;
             int restarts = 1;
             surface.OnFinished += s =>
@@ -267,7 +270,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AnOnFinishedHandler_ThatStopsThenPlays_ReportsBothChanges()
         {
-            // Every state change is reported in order. The stop shows frame 0, and the play finds it already showing.
+            // Every state change is reported in order, but frame 0 only once.
             tenFrames.wrap = FrameVideoWrap.Hold;
             bool hasRestarted = false;
             surface.OnFinished += s =>
@@ -290,7 +293,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AnOnStartedHandler_ThatPausesThenSeeks_ReportsBothChanges()
         {
-            // Frame 0 is replaced by frame 4 before its event, so only frame 4 is reported.
+            // Frame 4 replaces frame 0 before its event.
             surface.OnStarted += s =>
             {
                 s.Pause();
@@ -306,7 +309,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void HandlersThatSeekAwayAndBack_ReportTheFrameOnce()
         {
-            // Frame 0 shows, A seeks to 5 and B back to 0: only the last frame 0 is reported, after both seeks.
+            // Seeking to 5 and back to 0 reports frame 0 once.
             surface.OnStarted += s => s.frame = 5;
             surface.OnStarted += s => s.frame = 0;
 
@@ -332,7 +335,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AFrameHandler_ThatCallsStopAtTheEnd_StillSeesTheFinish()
         {
-            // The state events come before the frame's, so a frame handler can't swallow the finish.
+            // State events come first, so stopping here can't hide the finish.
             tenFrames.wrap = FrameVideoWrap.Hold;
             surface.OnFrameChanged += (s, shown) =>
             {
@@ -350,7 +353,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AnOnLoopedHandler_ThatStopsAfterTheFirstWrap_GetsOneLoop()
         {
-            // 2.5 s would wrap twice. The stop makes the second wrap and frame 5 stale, so both are dropped.
+            // The stop drops the second loop and frame 5.
             tenFrames.wrap = FrameVideoWrap.Loop;
             surface.OnLooped += s => s.Stop();
             surface.Play();
@@ -400,8 +403,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ANewVideoWhilePlaying_StartsFromItsStartWithNoWraps()
         {
-            // At 3.7 s into a 4 s Loop video, the surface switches to the 1 s Loop video. Counting wraps from the old clock
-            // would give three. The new video starts at its own start instead: frame 0.
+            // A new video starts without the loops of the old clock.
             FrameVideo forty = TestFrameVideos.BakeBlack(folder, "Forty", 40);
 
             try
@@ -410,6 +412,7 @@ namespace Brian.FrameVideo.Tests
                 tenFrames.wrap = FrameVideoWrap.Loop;
                 surface.video = forty;
                 surface.Play();
+                // 3.7 s would count as three loops of the 1 s video.
                 surface.PlayFor(3.7f);
                 Assert.AreEqual(37, surface.showingFrame);
                 events.Clear();
@@ -431,7 +434,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ANewVideoWhilePlayingBackward_StartsOnItsLastFrame()
         {
-            // Backward through a 4 s Loop video: 0.5 s down from 4 s is ceil(35) - 1 = frame 34. The 1 s video then starts at 1 s, frame 9.
+            // Backward, a new video starts at its own end.
             FrameVideo forty = TestFrameVideos.BakeBlack(folder, "Forty", 40);
 
             try
@@ -441,11 +444,13 @@ namespace Brian.FrameVideo.Tests
                 surface.speed = -1;
                 surface.video = forty;
                 surface.Play();
+                // 0.5 s down from 4 s is ceil(35) - 1 = frame 34.
                 surface.PlayFor(0.5f);
                 Assert.AreEqual(34, surface.showingFrame);
                 events.Clear();
 
                 surface.video = tenFrames;
+                // The 1 s video starts at 1 s, which is frame 9.
                 surface.PlayFor(0.1f);
 
                 AssertEvents("frame 9");
@@ -460,7 +465,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AnAnimatorKeyingTime_RaisesAFrameEventWithoutAState()
         {
-            // The Animator writes time and Unity sends OnDidApplyAnimationProperties: 0.45 s is frame 4.
+            // Unity sends this message after an Animator writes the time.
             surface.playOnEnable = false;
             surface.time = 0.45f;
 
@@ -492,7 +497,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void KeyedTime_WithPlayOnEnableOff_RaisesFrameEventsWithoutAState()
         {
-            // As an Animator keys it: 0 s is frame 0, 0.45 s frame 4, and 0.72 s frame 7.
+            // Write the time like an Animator does.
             surface.playOnEnable = false;
             surface.enabled = false;
             surface.enabled = true;
@@ -524,7 +529,7 @@ namespace Brian.FrameVideo.Tests
             StringAssert.Contains("missing.fvstream", errors[0]);
             Assert.IsNull(surface.showingVideo);
 
-            // A disable drops the reader, so playing again tries the file again and reports the failure that still stands.
+            // Disabling drops the reader, so the next Play tries the file again.
             LogAssert.Expect(LogType.Warning, new Regex("missing.fvstream"));
             surface.enabled = false;
             surface.enabled = true;
@@ -537,8 +542,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AFrameThatFailsToRead_IsAnError_NotALateFrame()
         {
-            // The 10 black frames share one stored frame, so this video's 10 frames each differ, and frame 5's bytes are its own.
-            // Its stored bytes are broken. The jump to it reads it on the main thread.
+            // Use frames that differ, because black frames share their bytes.
             FrameVideo flatColors = TestFrameVideos.BakeFlatColors(folder, "Flat", 10, 8, 8);
 
             try
@@ -547,6 +551,7 @@ namespace Brian.FrameVideo.Tests
                 CorruptFrame(flatColors, 5);
 
                 surface.Play();
+                // The jump passes the read-ahead, so the main thread reads frame 5.
                 surface.PlayFor(0.5f);
                 surface.PlayFor(0.25f);
                 surface.PlayFor(0.1f);
@@ -565,8 +570,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AHeldFrameThatFailsToRead_FailsItsWholeRun()
         {
-            // The 10 black frames share one stored frame, so breaking frame 5's bytes breaks all 10.
-            // The first frame read reports it, and since no frame shows again, no later frame reports another.
+            // The black frames share their bytes, so breaking one breaks them all.
             using (FileStream stream = File.OpenRead(tenFrames.streamPathOverride))
             {
                 long[] offsets = FrameVideoStreamFormat.ReadHeader(stream).frameOffsets;
@@ -580,6 +584,7 @@ namespace Brian.FrameVideo.Tests
             surface.PlayFor(0.25f);
             surface.PlayFor(0.1f);
 
+            // Only the first failed read is reported, until a frame shows again.
             Assert.AreEqual(1, errors.Count);
             StringAssert.Contains("can't read frame", errors[0]);
             Assert.IsFalse(events.Exists(e => e.StartsWith("frame ")), "no frame shows: " + string.Join(", ", events));
@@ -666,10 +671,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(0, surface.playbackTime, 1e-12);
         }
 
-        /// <summary>
-        /// Breaks the bytes <paramref name="frame"/> of <paramref name="video"/> stores. An unpacked frame's block map becomes a run of 127 blocks,
-        /// and a packed frame's LZ4 tokens ask for literals past the frame's end.
-        /// </summary>
+        /// <summary>Breaks the bytes of <paramref name="frame"/> in the stream file of <paramref name="video"/>.</summary>
         static void CorruptFrame(FrameVideo video, int frame)
         {
             string path = video.streamPathOverride;
@@ -688,6 +690,7 @@ namespace Brian.FrameVideo.Tests
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Write))
             {
                 stream.Position = offset;
+                // Too many literals for LZ4, or a run of 127 blocks.
                 for (int i = 0; i < packedSize; i++)
                 {
                     stream.WriteByte(isPacked ? (byte)0xFF : (byte)0x7F);

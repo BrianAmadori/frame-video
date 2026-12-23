@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>Boludin stream files: the pass choice, the packer, and reading version 3 and version 2 files.</summary>
+    /// <summary>Tests Boludin stream files: the pass choice, the packer, and reading versions 2 and 3.</summary>
     public class FrameVideoBoludinStreamTests
     {
         const int Width = 32;
@@ -14,8 +14,9 @@ namespace Brian.FrameVideo.Tests
         const int BlockCount = Width / 4 * (Height / 4);
         const int FrameCount = 10;
 
-        // The same rule holds for BC1 and BC7: on BC7's EmberAlpha, Boludin packed to 70.9% against LZ4's 78.9%, and on ShockingBG to 27.5% against 26.1%.
+        // EmberAlpha (BC7): 70.9% with Boludin, 78.9% with LZ4. The rule is the same for BC1.
         [TestCase(FrameVideoLosslessPass.Auto, 709, 789, FrameVideoLosslessPass.Boludin)]
+        // ShockingBG (BC7): 27.5% with Boludin, 26.1% with LZ4.
         [TestCase(FrameVideoLosslessPass.Auto, 275, 261, FrameVideoLosslessPass.Lz4)]
         [TestCase(FrameVideoLosslessPass.Auto, 500, 500, FrameVideoLosslessPass.Lz4)]
         [TestCase(FrameVideoLosslessPass.Boludin, 600, 500, FrameVideoLosslessPass.Boludin)]
@@ -43,8 +44,8 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Frames of <see cref="BlockCount"/> blocks, about four in five stored, whose words repeat often enough to earn table positions,
-        /// with some words used once.
+        /// Returns the block flags of random frames, and their stored blocks in <paramref name="blocks"/>.
+        /// Most words repeat enough for the word tables, but not all.
         /// </summary>
         internal static List<bool[]> StoredFlags(out List<byte[]> blocks, int blockSize = 8)
         {
@@ -78,7 +79,7 @@ namespace Brian.FrameVideo.Tests
             return flags;
         }
 
-        /// <summary>Writes the frames as an unpacked BC1 or BC7 stream file, in the current version.</summary>
+        /// <summary>Returns the frames as an unpacked BC1 or BC7 stream file, in version 3.</summary>
         internal static byte[] UnpackedStream(List<bool[]> flags, List<byte[]> blocks, int blockSize = 8)
         {
             FrameVideoStreamHeader header = new FrameVideoStreamHeader
@@ -107,7 +108,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Every frame of a stream file, unpacked.</summary>
+        /// <summary>Returns every frame of a stream file, unpacked.</summary>
         internal static List<byte[]> ReadAllFrames(Stream stream, FrameVideoStreamHeader header)
         {
             List<byte[]> frames = new List<byte[]>();
@@ -139,8 +140,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void PackThenRead_HeldFrames_ShareTheirBytesInTheBoludinStream()
         {
-            // Frames 3 and 4 repeat frame 2, and frame 8 repeats frame 7, so the writer stores each run once.
-            // The Boludin stream keeps them shared: 7 distinct offsets for 10 frames, and every frame reads back.
+            // Frames 3 and 4 repeat frame 2, and frame 8 repeats frame 7.
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
             int[] heldFrames = { 3, 4, 8 };
             foreach (int held in heldFrames)
@@ -165,6 +165,7 @@ namespace Brian.FrameVideo.Tests
                 FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
 
                 Assert.AreEqual(FrameVideoStreamFormat.CompressionBoludin, read.compression);
+                // The held frames still share their bytes.
                 Assert.AreEqual(FrameCount - heldFrames.Length, read.frameOffsets.Distinct().Count());
                 foreach (int held in heldFrames)
                 {
@@ -172,7 +173,7 @@ namespace Brian.FrameVideo.Tests
                     Assert.AreEqual(read.packedFrameSizes[held - 1], read.packedFrameSizes[held], $"frame {held}");
                 }
 
-                // Each stored frame is in the file once.
+                // The file holds each distinct frame once.
                 Assert.AreEqual(boludin.Length - read.frameDataStart, packer.packedBytes - read.boludinTables.storedSize);
 
                 List<byte[]> frames = ReadAllFrames(stream, read);
@@ -214,7 +215,7 @@ namespace Brian.FrameVideo.Tests
                 }
             }
 
-            // The packer reports what it compared: the unpacked source, and Boludin smaller than it.
+            // The source is unpacked, and Boludin makes it smaller.
             Assert.AreEqual(packer.unpackedBytes, packer.sourceBytes);
             Assert.Less(packer.packedBytes, packer.sourceBytes);
         }
@@ -237,7 +238,7 @@ namespace Brian.FrameVideo.Tests
                 FrameVideoStreamHeader read = FrameVideoStreamFormat.ReadHeader(stream);
                 long headerBytes = stream.bytesRead;
 
-                // A seek to frame 7 reads frame 7's bytes and nothing else, since the tables came with the header.
+                // The word tables came with the header, so only frame 7 is read.
                 byte[] packed = new byte[read.packedBufferSize];
                 byte[] frameData = new byte[read.largestFrameSize + FrameVideoLz4Decoder.Slack];
                 int packedSize = FrameVideoStreamFormat.ReadFrame(stream, read, 7, packed);
@@ -251,7 +252,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_Version2Stream_StillReads()
         {
-            // The version 2 layout is version 3's without Boludin, so an unpacked stream with its version set to 2 is a version 2 file.
+            // Without Boludin, version 2 has the same layout as version 3.
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
             byte[] source = UnpackedStream(flags, blocks);
             byte[] version2 = (byte[])source.Clone();
@@ -289,7 +290,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_NonZeroWordTableFlags_Throws()
         {
-            // The tables follow the 11 fixed fields (44 bytes) and the 8-byte empty block: the reserved flags field at 52, always 0.
+            // The word tables start at 44 + 8 = 52, with a reserved flags field.
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
             byte[] boludin = BoludinStream(UnpackedStream(flags, blocks), out FrameVideoBoludinPacker _);
             Assert.AreEqual(0, BitConverter.ToInt32(boludin, 52));
@@ -304,7 +305,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ReadHeader_WordTableCountPastTheFile_Throws()
         {
-            // The tables follow the 11 fixed fields (44 bytes) and the 8-byte empty block: the reserved flags field at 52, then the endpoint word count at 56.
+            // The first word count follows the reserved flags at 52.
             List<bool[]> flags = StoredFlags(out List<byte[]> blocks);
             byte[] boludin = BoludinStream(UnpackedStream(flags, blocks), out FrameVideoBoludinPacker _);
             BitConverter.GetBytes(60000).CopyTo(boludin, 56);

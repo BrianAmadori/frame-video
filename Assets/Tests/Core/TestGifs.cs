@@ -4,10 +4,8 @@ using System.Text;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Writes small GIF files byte by byte for tests, so each frame's delay, the loop count and the transparency are exactly what the test says.
-    /// Every GIF has a 4-color palette. A frame covers the whole canvas unless it gives its own size.
-    /// </summary>
+    /// <summary>Writes small GIF files byte by byte, with the exact delays, loop count and transparency that a test needs.</summary>
+    /// <remarks>Every GIF has a palette of 4 colors. A frame covers the whole canvas unless it has its own size.</remarks>
     public static class TestGifs
     {
         /// <summary>One frame of a test GIF.</summary>
@@ -25,16 +23,16 @@ namespace Brian.FrameVideo.Tests
             /// <summary>The disposal method: 0 or 1 leaves the frame in place, 2 clears it to the background.</summary>
             public int disposal;
 
-            /// <summary>The frame's width at the canvas's top-left corner, or 0 for the canvas's width.</summary>
+            /// <summary>The frame's width from the canvas's top-left corner, or 0 for the canvas's width.</summary>
             public int width;
 
-            /// <summary>The frame's height at the canvas's top-left corner, or 0 for the canvas's height.</summary>
+            /// <summary>The frame's height from the canvas's top-left corner, or 0 for the canvas's height.</summary>
             public int height;
         }
 
         /// <summary>
-        /// Returns a GIF of <paramref name="width"/> x <paramref name="height"/> with <paramref name="frames"/>, the 4 colors of <paramref name="palette"/>
-        /// (12 bytes of RGB), and a NETSCAPE2.0 block with <paramref name="loopCount"/>, or no such block when it is null.
+        /// Returns a GIF with <paramref name="frames"/> and the 4 RGB colors (12 bytes) of <paramref name="palette"/>.
+        /// A null <paramref name="loopCount"/> leaves out the NETSCAPE2.0 block.
         /// </summary>
         public static byte[] Write(int width, int height, byte[] palette, IReadOnlyList<Frame> frames, int? loopCount)
         {
@@ -98,7 +96,7 @@ namespace Brian.FrameVideo.Tests
             return stream.ToArray();
         }
 
-        /// <summary>Returns a frame of <paramref name="count"/> pixels, all palette index <paramref name="index"/>.</summary>
+        /// <summary>Returns <paramref name="count"/> pixels with palette index <paramref name="index"/>.</summary>
         public static byte[] Fill(int count, byte index)
         {
             byte[] pixels = new byte[count];
@@ -110,10 +108,7 @@ namespace Brian.FrameVideo.Tests
             return pixels;
         }
 
-        /// <summary>
-        /// Encodes palette indices as GIF LZW with 3-bit codes and no compression: a clear code before every two pixels keeps the table
-        /// from growing past 3 bits.
-        /// </summary>
+        /// <summary>Returns palette indices as uncompressed GIF LZW data with 3-bit codes.</summary>
         static byte[] Lzw(byte[] pixels)
         {
             const int Clear = 4;
@@ -136,6 +131,7 @@ namespace Brian.FrameVideo.Tests
 
             for (int i = 0; i < pixels.Length; i++)
             {
+                // A clear code every two pixels keeps the codes at 3 bits.
                 if (i % 2 == 0)
                     Put(Clear);
 

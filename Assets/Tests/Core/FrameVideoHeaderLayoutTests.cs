@@ -5,11 +5,11 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Checks that the header the writer sizes is the header it writes, for every shape of stream the bake writes:
-    /// BC1 and BC7, unpacked, LZ4 and Boludin, with and without motion. The writer places the frames at the size it computes,
-    /// and a reader finds them where the bytes it reads end, so the two must agree, or every frame offset is off.
-    /// </summary>
+    /// <summary>Tests that the writer sizes its header right, for every kind of stream that the bake writes.</summary>
+    /// <remarks>
+    /// The writer places the frames at the computed size, and the reader looks for them where the header ends,
+    /// so every frame offset is off when the two differ.
+    /// </remarks>
     public class FrameVideoHeaderLayoutTests
     {
         const int Bc1TextureFormat = 10;
@@ -36,7 +36,7 @@ namespace Brian.FrameVideo.Tests
         [TestCaseSource(nameof(Shapes))]
         public void WrittenHeader_EndsWhereTheWriterPlacedTheFrames_AndEveryFrameReadsBack(bool isBc7, Packing packing, bool hasMotion, bool isFrameCountKnown)
         {
-            // A 16x8 frame has 8 blocks. Frames store different blocks, and frame 2 repeats frame 1, so the stream holds a held frame too.
+            // Frame 2 repeats frame 1, so the stream has a held frame too.
             const int FrameCount = 4;
             int blockSize = isBc7 ? 16 : 8;
             bool[][] stored =
@@ -50,9 +50,10 @@ namespace Brian.FrameVideo.Tests
             byte[][] blocks = new byte[FrameCount][];
             for (int frame = 0; frame < FrameCount; frame++)
             {
-                // Blocks that repeat inside a frame give LZ4 and Boludin something to pack. Frame 2 copies frame 1's bytes.
+                // Frame 2 takes the bytes of frame 1.
                 int source = frame == 2 ? 1 : frame;
                 blocks[frame] = new byte[8 * blockSize];
+                // The blocks repeat, so LZ4 and Boludin have something to pack.
                 for (int i = 0; i < blocks[frame].Length; i++)
                 {
                     blocks[frame][i] = (byte)((i % blockSize) * 7 + source * 3);
@@ -95,7 +96,7 @@ namespace Brian.FrameVideo.Tests
                     writer.WriteFrame(stored[frame], blocks[frame], 0);
                 }
 
-                // A 16x8 frame has a 2x1 grid of 8 px motion blocks: x, y and one byte of bits, 5 bytes. One field is empty.
+                // 2 motion blocks take 2 + 2 + 1 bytes: x, y and the bits.
                 if (hasMotion)
                     writer.SetMotionFields(new List<byte[]> { new byte[] { 1, 2, 3, 4, 1 }, new byte[0], new byte[] { 0xFF, 0, 0, 1, 3 } });
 

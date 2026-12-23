@@ -5,8 +5,7 @@ using UnityEditor;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// The source's own frame rate and the stream file's size on disk, which every import records and the inspector shows.
-    /// Each test writes its clips with ffmpeg into a folder it deletes afterwards.
+    /// Checks the source's frame rate and the stream file's size, which every import records and the inspector shows.
     /// </summary>
     public class FrameVideoInspectorResultTests
     {
@@ -73,7 +72,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void RaisingCompressionStrength_LowersStreamBytes()
         {
-            // Film-like noise over a test pattern, which RDO at a high strength makes cheaper to pack.
+            // RDO at a high strength makes this film-like noise cheaper to pack.
             string assetPath = WriteMp4("Strength", "testsrc2=s=128x64:r=10:d=1,noise=alls=24:allf=t");
             FrameVideo plain = Import(assetPath);
             long plainBytes = plain.streamBytes;
@@ -118,7 +117,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Gif_ShowsTheRateOfItsDelays()
         {
-            // Delays of 4 and 6 hundredths: gcd 2, so 50 frames per second, not the rate ffprobe prints.
+            // gcd(4, 6) = 2 hundredths a frame, so 50 frames per second. ffprobe prints another rate.
             string assetPath = $"{AssetFolder}/Delays.gif";
             byte[] palette = { 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255 };
             File.WriteAllBytes(FrameVideoSources.PhysicalPath(assetPath), TestGifs.Write(8, 8, palette, new[]
@@ -135,7 +134,9 @@ namespace Brian.FrameVideo.Tests
             Assert.AreEqual(5, video.frameCount);
         }
 
-        /// <summary>Writes an .mp4 of the lavfi <paramref name="source"/> with a .meta that sets Frame Video, and returns its asset path, not yet imported.</summary>
+        /// <summary>
+        /// Writes an .mp4 of the lavfi <paramref name="source"/> that imports as a frame video. Returns its asset path, not imported yet.
+        /// </summary>
         string WriteMp4(string name, string source)
         {
             string assetPath = $"{AssetFolder}/{name}.mp4";

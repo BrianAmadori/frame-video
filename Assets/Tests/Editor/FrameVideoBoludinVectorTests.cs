@@ -8,10 +8,10 @@ namespace Brian.FrameVideo.Tests
 {
     public class FrameVideoBoludinVectorTests
     {
-        /// <summary>
-        /// Packs BC1 or BC7 frames of every small stored count, odd and even, and checks both vector decoders give the same bytes as the scalar one.
-        /// Through Burst, each takes its vector loop where the CPU has it, and the scalar loop elsewhere. Without Burst both take the scalar loop.
-        /// </summary>
+        /// <summary>Checks that both vector decoders give the scalar decoder's bytes, on frames with 1 to 40 stored blocks.</summary>
+        /// <remarks>
+        /// A decoder runs its vector loop only with Burst, on a CPU that supports it. Otherwise it runs the scalar loop.
+        /// </remarks>
         [TestCase(FrameVideoBoludin.Bc1BlockSize)]
         [TestCase(FrameVideoBoludin.Bc7BlockSize)]
         public unsafe void Decode_GivesTheScalarDecodersBytes(int blockSize)
@@ -34,7 +34,7 @@ namespace Brian.FrameVideo.Tests
                 byte[] previous = null;
                 for (int i = 0; i < storedCount; i++)
                 {
-                    // Mostly table words, some words used once, and some whole blocks that repeat the previous one.
+                    // Mostly table words, some words used once, and some repeated blocks.
                     byte[] block = new byte[blockSize];
                     for (int kind = 0; kind < kindCount; kind++)
                     {
@@ -52,7 +52,7 @@ namespace Brian.FrameVideo.Tests
                 frames.Add(frame.ToArray());
             }
 
-            // Every frame three times, so most words reach the 3 uses a 2-byte position needs.
+            // Three copies, because a 2-byte position needs 3 uses of its word.
             List<byte[]> bakeFrames = frames.Concat(frames).Concat(frames).ToList();
             FrameVideoBoludinTables tables = FrameVideoBoludinTables.Build(bakeFrames, bakeFrames.Select(frame => frame.Length).ToList(), blockCount, blockSize);
             Assert.AreEqual(kindCount, tables.kindCount);

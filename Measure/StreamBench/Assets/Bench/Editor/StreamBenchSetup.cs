@@ -5,9 +5,7 @@ using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-/// <summary>
-/// Writes the bench's scenes and builds its Windows player, from the menu or from the command line with -executeMethod.
-/// </summary>
+/// <summary>Creates the bench's scenes and builds its Windows player, from the menu or with -executeMethod.</summary>
 public static class StreamBenchSetup
 {
     const string Folder = "Assets/Bench/Generated";
@@ -61,11 +59,11 @@ public static class StreamBenchSetup
                 surface.playOnEnable = false;
                 surface.textureProperty = "_MainTex";
 
-                // The middle of the start frame, so rounding can't pick the frame before.
+                // Use the middle of the start frame, or rounding could pick the frame before.
                 surface.time = (step * k + 0.5f) / video.framesPerSecond;
                 surfaces[k] = surface;
 
-                // StreamBench enables the surfaces in its Start, which times their first frames.
+                // Keep it inactive, because StreamBench enables the surfaces to time their first frames.
                 quad.SetActive(false);
             }
 
@@ -133,7 +131,8 @@ public static class StreamBenchSetup
         camera.backgroundColor = Color.black;
     }
 
-    /// <summary>The video at <paramref name="videoPath"/>, baked first if its import didn't bake it.</summary>
+    /// <summary>Returns the video at <paramref name="videoPath"/>, and bakes it first when its import didn't.</summary>
+    /// <remarks>Throws when it still isn't baked or doesn't loop.</remarks>
     static FrameVideo BakedVideo(string videoPath)
     {
         FrameVideo video = AssetDatabase.LoadAssetAtPath<FrameVideo>(videoPath);

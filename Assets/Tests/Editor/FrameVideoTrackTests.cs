@@ -7,10 +7,7 @@ using UnityEngine.Timeline;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Plays an in-memory timeline with a Frame Video track through a real director and surface,
-    /// with two small frame videos baked into a temporary folder.
-    /// </summary>
+    /// <summary>Plays an in-memory timeline with a Frame Video track, through a real director and surface.</summary>
     public class FrameVideoTrackTests
     {
         string folder;
@@ -28,7 +25,7 @@ namespace Brian.FrameVideo.Tests
             folder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Directory.CreateDirectory(folder);
 
-            // 10 fps, so a time's tenths digit is its frame.
+            // At 10 fps, a time's frame is 10 x time, rounded down.
             tenFrames = TestFrameVideos.BakeBlack(folder, "Ten", 10);
             twentyFrames = TestFrameVideos.BakeBlack(folder, "Twenty", 20);
 
@@ -90,8 +87,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_ShowsTheFrameAtTheClipsLocalTime_WithClipInAndSpeed()
         {
-            // Start 1, clip-in 0.2, speed 1.2: timeline time 1.55 is clip time 0.2 + 0.55 x 1.2 = 0.86, frame 8.
-            // Without the clip-in it would be frame 6, at speed 1 frame 7.
+            // Clip time is 0.2 + 0.55 x 1.2 = 0.86, which is frame 8.
             TimelineClip clip = AddClip(tenFrames, 1, 2);
             clip.clipIn = 0.2;
             clip.timeScale = 1.2;
@@ -99,19 +95,21 @@ namespace Brian.FrameVideo.Tests
             EvaluateAt(1.55);
 
             Assert.AreSame(tenFrames, surface.showingVideo);
+            // Without the clip-in it would be frame 6, and at speed 1 frame 7.
             Assert.AreEqual(8, surface.showingFrame);
         }
 
         [Test]
         public void Track_ReversedClip_ShowsTheVideoBackward()
         {
-            // The 1 s video reversed: clip time 0.25 is video time 0.75, frame 7, and the clip's start shows the last frame.
+            // Reversed, clip time 0.25 is video time 0.75, which is frame 7.
             TimelineClip clip = AddClip(tenFrames, 0, 1);
             ((FrameVideoClip)clip.asset).reverse = true;
 
             EvaluateAt(0.25);
             Assert.AreEqual(7, surface.showingFrame);
 
+            // The start of the clip shows the last frame.
             EvaluateAt(0);
             Assert.AreEqual(9, surface.showingFrame);
         }
@@ -127,7 +125,7 @@ namespace Brian.FrameVideo.Tests
             Assert.AreSame(tenFrames, surface.showingVideo);
             Assert.AreEqual(3, surface.showingFrame);
 
-            // Past the later clip's end, only the earlier one plays.
+            // The later clip has ended, so the earlier one shows.
             EvaluateAt(1.95);
             Assert.AreSame(twentyFrames, surface.showingVideo);
             Assert.AreEqual(19, surface.showingFrame);
@@ -136,7 +134,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_BetweenClips_ShowsTheEarlierClipsLastFrame()
         {
-            // Frame 5 showed last, but the clip ended on frame 9, and that is what the gap shows.
+            // The gap must show frame 9, where the clip ended, not frame 5.
             AddClip(tenFrames, 0, 1);
             AddClip(twentyFrames, 3, 2);
 
@@ -150,7 +148,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_ScrubbedBackAndForth_ShowsTheFrameOfEachTimeOnly()
         {
-            // 10 fps, so a clip time's tenths digit is its frame. Ten plays 1 to 2, Twenty plays 3 to 5.
+            // Ten plays 1 to 2 s, and Twenty 3 to 5 s.
             AddClip(tenFrames, 1, 1);
             AddClip(twentyFrames, 3, 2);
 
@@ -159,22 +157,22 @@ namespace Brian.FrameVideo.Tests
             Assert.AreSame(twentyFrames, surface.showingVideo);
             Assert.AreEqual(12, surface.showingFrame);
 
-            // Before the first clip, nothing, rather than the frame the later clip left.
+            // The later clip's frame must not stay before the first clip.
             EvaluateAt(0.5);
             Assert.IsNull(surface.showingVideo);
 
-            // Between the clips, the earlier clip's last frame, not the later clip's frame 12.
+            // Between the clips, the earlier clip's last frame shows, not frame 12.
             EvaluateAt(4.25);
             EvaluateAt(2.5);
             Assert.AreSame(tenFrames, surface.showingVideo);
             Assert.AreEqual(9, surface.showingFrame);
 
-            // After the last clip, its last frame.
+            // After the last clip, its last frame shows.
             EvaluateAt(6);
             Assert.AreSame(twentyFrames, surface.showingVideo);
             Assert.AreEqual(19, surface.showingFrame);
 
-            // And back before the first clip, nothing again.
+            // Back before the first clip, the surface is empty again.
             EvaluateAt(0.5);
             Assert.IsNull(surface.showingVideo);
         }
@@ -182,7 +180,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_AfterAReversedClip_ShowsTheFrameItEndedOn()
         {
-            // The 1 s video reversed ends on frame 0, which shows after the clip whatever frame showed before.
+            // The reversed video ends on frame 0, which must show after the clip.
             TimelineClip clip = AddClip(tenFrames, 0, 1);
             ((FrameVideoClip)clip.asset).reverse = true;
 
@@ -196,7 +194,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_AfterAClipThatEndsMidVideo_ShowsTheClipsLastFrame()
         {
-            // Trimmed to 0.5 s, the clip's last frame is 4: frame 5 would start at its end, so it never shows.
+            // The clip ends where frame 5 would start, so frame 4 is last.
             AddClip(tenFrames, 0, 0.5);
 
             EvaluateAt(1);
@@ -208,7 +206,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_AfterAClipWithClipInAndSpeed_ShowsTheFrameItEndedOn()
         {
-            // Clip-in 0.2 and speed 0.5 over 1 s: the clip ends at clip time 0.2 + 1 x 0.5 = 0.7, so its last frame is 6.
+            // The clip ends at 0.2 + 1 x 0.5 = 0.7, so its last frame is 6.
             TimelineClip clip = AddClip(tenFrames, 0, 1);
             clip.clipIn = 0.2;
             clip.timeScale = 0.5;
@@ -222,7 +220,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_AfterALoopClip_ShowsItsLastFrameRatherThanWrapping()
         {
-            // The clip ends at clip time 1, which a Loop video wraps to frame 0, but the clip last showed frame 9.
+            // Loop wraps the clip's end to frame 0, but frame 9 showed last.
             tenFrames.wrap = FrameVideoWrap.Loop;
             AddClip(tenFrames, 0, 1);
 
@@ -234,8 +232,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_BeforeItsFirstClip_KeepsTheSurfaceFromShowingItsOwnVideo()
         {
-            // In the order of a running game: the surface is enabled and shows its own video, then the director evaluates
-            // before the track's first clip. The surface's own frame goes, rather than staying frozen while the track drives it.
+            // Like in a game, the surface shows its own video before the director evaluates.
             surface.video = twentyFrames;
             surface.enabled = false;
             surface.enabled = true;
@@ -244,14 +241,15 @@ namespace Brian.FrameVideo.Tests
             AddClip(tenFrames, 1, 1);
             EvaluateAt(0.5);
 
+            // Its own frame must not stay frozen while the track drives it.
             Assert.IsNull(surface.showingVideo);
 
-            // A re-enable mid-shot doesn't bring the surface's own video back either.
+            // Enabling the surface again doesn't bring its own video back either.
             surface.enabled = false;
             surface.enabled = true;
             Assert.IsNull(surface.showingVideo);
 
-            // Once the director stops, its graph is gone, nothing drives the surface, and it shows its own video again.
+            // Stopping the director destroys its graph, so the surface is free again.
             director.Stop();
             surface.enabled = false;
             surface.enabled = true;
@@ -273,8 +271,7 @@ namespace Brian.FrameVideo.Tests
                 EvaluateAt(0.55);
                 Assert.AreSame(tenFrames, surface.showingVideo);
 
-                // Rebound while the graph lives, the track drives the other surface, and the first one takes its own video back
-                // on its next update.
+                // Rebind while the graph lives, so the first surface is free.
                 director.SetGenericBinding(track, other);
                 EvaluateAt(0.55);
                 InvokeLateUpdate(surface);
@@ -293,8 +290,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void TwoTracksOnOneSurface_OneReboundElsewhere_StillDriveTheSurface()
         {
-            // Both tracks live in the same graph. When one lets go, the other still drives the surface,
-            // so a re-enable doesn't bring the surface's own video back.
+            // The second track still drives the surface, in the same graph.
             GameObject otherOwner = new GameObject("Other Surface");
             FrameVideoSurface other = otherOwner.AddComponent<FrameVideoSurface>();
             FrameVideoTrack secondTrack = timeline.CreateTrack<FrameVideoTrack>(null, "Second Frame Video");
@@ -334,7 +330,7 @@ namespace Brian.FrameVideo.Tests
                 AddClip(tenFrames, 0, 1);
                 AddClip(unbaked, 1, 1);
 
-                // The unbaked clip is as if it weren't there, so its span is a gap after the baked clip, which ended on frame 9.
+                // The unbaked clip is a gap, so the baked clip's end shows.
                 EvaluateAt(0.55);
                 EvaluateAt(1.5);
 
@@ -350,7 +346,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Track_ReversedLoopClip_StartsOnTheLastFrame()
         {
-            // Mirrored by frame, clip time 0 of a 10-frame Loop video is frame 9, never frame 0.
+            // Reversing mirrors the frames, so clip time 0 is frame 9, never frame 0.
             tenFrames.wrap = FrameVideoWrap.Loop;
             TimelineClip clip = AddClip(tenFrames, 0, 1);
             ((FrameVideoClip)clip.asset).reverse = true;

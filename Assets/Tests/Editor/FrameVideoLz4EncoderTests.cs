@@ -10,8 +10,7 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// Packs frames with the encoder the bake uses, the port of LZ4 1.9.4's high-compression encoder, and checks it against K4os.Compression.LZ4,
-    /// which packed the bake's frames before and stays here as the reference. Unpacks them with the package's own decoder, managed and through Burst.
+    /// Checks the bake's LZ4 encoder against K4os.Compression.LZ4, the reference, and unpacks its frames with the package's own decoder.
     /// </summary>
     public class FrameVideoLz4EncoderTests
     {
@@ -45,10 +44,10 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Pack_GivesTheBytesK4osGives()
         {
-            // The streams baked before were packed by K4os at level 9 HC. The port writes the same bytes, at one byte less than the frame
-            // (as the stream writer asks) and with room for any block.
+            // The port must write the same bytes as K4os at level 9 HC.
             foreach (byte[] frame in RandomFrames(50, 9012))
             {
+                // One byte less than the frame, then room for any block.
                 foreach (int capacity in new[] { frame.Length - 1, FrameVideoLz4Encoder.MaximumPackedSize(frame.Length) })
                 {
                     byte[] port = new byte[capacity];
@@ -72,7 +71,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Pack_SameFrameTwice_GivesTheSameBytes()
         {
-            // A frame that repeats the one before packs to the same bytes, whatever the destination held before.
+            // A held frame must pack to the same bytes as the frame before.
             Random random = new Random(42);
 
             foreach (byte[] frame in RandomFrames(50, 5678))
@@ -93,7 +92,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Pack_FrameThatDoesntShrink_DoesntFitOneByteLess()
         {
-            // FrameVideoStreamWriter gives the packer one byte less than the frame, and stores the frame unpacked when the block doesn't fit.
+            // A frame that doesn't shrink must not fit in one byte less.
             byte[] noise = new byte[4096];
             new Random(7).NextBytes(noise);
 
@@ -153,7 +152,7 @@ namespace Brian.FrameVideo.Tests
                     {
                         Assert.Less(header.packedFrameSizes[frame], header.frameSizes[frame], $"frame {frame} wasn't packed");
 
-                        // A flat color compresses every block alike, so the frame expands to one block repeated, unlike the frame before.
+                        // A flat color expands to one block repeated, unlike the frame before.
                         int size = TestFrameVideos.ReadUnpackedFrame(stream, header, frame, out byte[] frameData);
                         byte[] expanded = new byte[header.expandedFrameSize];
                         FrameVideoBlockMap.Expand(frameData, size, header.blockCount, header.emptyBlock, expanded);
@@ -181,10 +180,11 @@ namespace Brian.FrameVideo.Tests
             public bool unpackedTheFrame;
         }
 
-        /// <summary>
-        /// On a new thread, calls <see cref="FrameVideoFrameUnpacker.IsBurst"/> until it reports Burst-compiled code or runs out of tries,
-        /// 100 ms apart, while Burst may still be compiling, then unpacks one packed frame through <see cref="FrameVideoFrameUnpacker.Unpack"/>.
-        /// </summary>
+        /// <summary>Unpacks a packed frame on a new thread, and reports whether Burst ran the decoder.</summary>
+        /// <remarks>
+        /// Calls <see cref="FrameVideoFrameUnpacker.IsBurst"/> up to <paramref name="tries"/> times, 100 ms apart,
+        /// because Burst may still be compiling.
+        /// </remarks>
         static WorkerResult UnpackOnWorkerThread(int tries)
         {
             byte[] frame = RandomFrames(1, 3)[0];
@@ -231,10 +231,8 @@ namespace Brian.FrameVideo.Tests
             return result;
         }
 
-        /// <summary>
-        /// Frames as the bake writes them: a block map over random stored flags, then BC1-sized blocks of random bytes,
-        /// a third of them repeating an earlier block, so they pack.
-        /// </summary>
+        /// <summary>Returns frames like the bake writes them: a block map of random flags, then random blocks of BC1's size.</summary>
+        /// <remarks>A third of the blocks repeat an earlier one, so the frames pack.</remarks>
         static List<byte[]> RandomFrames(int count, int seed)
         {
             Random random = new Random(seed);

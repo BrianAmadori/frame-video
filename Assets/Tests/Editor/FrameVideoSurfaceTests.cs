@@ -35,9 +35,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(FrameVideoWrap.Loop)]
         public void PlayFor_NegativeSpeedSetAfterAdding_GivesTheLastFrameAFullFrameLength(FrameVideoWrap wrap)
         {
-            // Code adds the surface and plays it, as Play On Enable does, before it has a video, then sets the video and a negative speed.
-            // 10 frames at 10 fps played backward show frame 9 - floor(10 e) after e seconds, as a reversed clip does:
-            // frame 9 from 0 to 0.1 s, frame 8 from 0.1 to 0.2 s, and so on.
+            // Play On Enable plays before code can set the video and the speed.
             tenFrames.wrap = wrap;
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
             surface.playModeForTests = true;
@@ -45,6 +43,7 @@ namespace Brian.FrameVideo.Tests
             surface.video = tenFrames;
             surface.speed = -1;
 
+            // Backward, the frame after e seconds is 9 - floor(10 e).
             surface.PlayFor(0.1f);
             Assert.AreEqual(9, surface.showingFrame, "the first frame played is the start, e = 0: frame 9");
 
@@ -62,7 +61,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(FrameVideoWrap.Loop, 9)]
         public void PlayFor_NegativeSpeedPastFrameZero_HoldsOrLoopsToTheLastFrame(FrameVideoWrap wrap, int expectedFrame)
         {
-            // e = 1.05 s: 9 - floor(10.5) = -1, which Hold keeps at frame 0 and Loop wraps to frame 9.
+            // After 1.05 s, 9 - floor(10.5) = -1. Hold stays on frame 0, and Loop wraps to frame 9.
             tenFrames.wrap = wrap;
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
             surface.playModeForTests = true;
@@ -79,8 +78,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void RemoveDriver_OneOfTwoTracksInAGraph_KeepsTheSurfaceDriven()
         {
-            // Two tracks of one timeline add the same graph. When one lets go, the other still drives the surface:
-            // its own video stays off on a re-enable. When both have let go, it comes back.
+            // Two tracks add the same graph, so the surface stays driven until both let go.
             FrameVideoSurface surface = owner.AddComponent<FrameVideoSurface>();
             surface.video = tenFrames;
             PlayableGraph graph = PlayableGraph.Create();
@@ -90,11 +88,13 @@ namespace Brian.FrameVideo.Tests
                 surface.AddDriver(graph);
                 surface.AddDriver(graph);
                 surface.RemoveDriver(graph);
+                // The other track still drives the surface.
                 surface.enabled = false;
                 surface.enabled = true;
                 Assert.IsNull(surface.showingVideo);
 
                 surface.RemoveDriver(graph);
+                // Both tracks have let go, so its own video comes back.
                 surface.enabled = false;
                 surface.enabled = true;
                 Assert.AreSame(tenFrames, surface.showingVideo);

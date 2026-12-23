@@ -14,12 +14,12 @@ using UnityEngine;
 using UnityEngine.Profiling;
 using Debug = UnityEngine.Debug;
 
-/// <summary>
-/// Plays ten surfaces of one video, each a tenth of the video apart, for two loops, and writes what each frame cost.
-/// Runs first in every frame, so each row it writes describes the whole frame before.
-/// With -heapProbe it instead loads the video twenty times and records the managed heap after each load.
+/// <summary>Plays ten surfaces of one video for two loops, and writes what each frame cost.</summary>
+/// <remarks>
+/// The surfaces start a tenth of the video apart. Runs first in every frame, so each row describes the whole frame before it.
+/// With -heapProbe, loads the video twenty times instead and records the managed heap after each load.
 /// -heapDiagnose adds a full collection to each cycle and checks whether the earlier loads' bytes are still alive.
-/// </summary>
+/// </remarks>
 [DefaultExecutionOrder(-1000)]
 public class StreamBench : MonoBehaviour
 {
@@ -27,7 +27,7 @@ public class StreamBench : MonoBehaviour
     const int HeapCycles = 20;
     const int GarbageBytesPerFrame = 1024 * 1024;
 
-    /// <summary>The ten surfaces, inactive in the scene until <see cref="Start"/> enables them.</summary>
+    /// <summary>The ten surfaces, inactive in the scene until the bench enables them.</summary>
     public FrameVideoSurface[] surfaces;
 
     /// <summary>Surface k starts at frame step * k.</summary>
@@ -105,7 +105,7 @@ public class StreamBench : MonoBehaviour
             return;
         }
 
-        // Enabling a surface shows the frame at its serialized time at once: its start frame, read and uploaded here.
+        // Time this, because enabling a surface reads and uploads its start frame.
         Stopwatch watch = Stopwatch.StartNew();
         EnableSurfaces();
         firstFramesMs = watch.Elapsed.TotalMilliseconds;
@@ -127,7 +127,7 @@ public class StreamBench : MonoBehaviour
         {
             FrameVideoSurface surface = surfaces[k];
 
-            // The same time the surface already shows, so the seek reads nothing new.
+            // Seek to the frame that already shows, so the surface doesn't read a new one.
             surface.playbackTime = (k * step + 0.5) / surface.video.framesPerSecond;
             surface.Play();
         }
@@ -163,7 +163,7 @@ public class StreamBench : MonoBehaviour
         if (loadEndMs < 0 && FrameVideoStreamCache.loadedCount > loadedCountAtStart)
             loadEndMs = time * 1000;
 
-        // This frame's delta is the time the surfaces step this frame, so it goes with the late frames the next row counts.
+        // Use the previous delta, because the late frames come from that step.
         if (previousDeltaMs >= 0)
         {
             rows.Add(new Row
@@ -243,10 +243,11 @@ public class StreamBench : MonoBehaviour
         Debug.Log("StreamBench wrote bench-" + label);
     }
 
-    /// <summary>
-    /// Twenty cycles of: disable the ten surfaces, wait 10 frames, enable them, wait for the load to end. Allocates 1 MB of garbage
-    /// every frame throughout, and records the managed heap after each cycle.
-    /// </summary>
+    /// <summary>Loads the video twenty times, and records the managed heap after each load.</summary>
+    /// <remarks>
+    /// Each cycle disables the ten surfaces, waits 10 frames, enables them, and waits up to 600 frames for the load to end.
+    /// Allocates 1 MB of garbage every frame.
+    /// </remarks>
     IEnumerator ProbeHeap()
     {
         StartCoroutine(MakeGarbage());
@@ -320,7 +321,7 @@ public class StreamBench : MonoBehaviour
                 firstUsedAfterCollect = lastUsedAfterCollect;
             }
 
-            // Checks the earlier cycles' bytes first. Only then tracks this cycle's, which the open surfaces still hold.
+            // Check the earlier cycles first, because the open surfaces still use this cycle's bytes.
             HeapDiagnosis.Check check = diagnosis.CheckOld();
             text.AppendLine($"{cycle},{isLoaded},{lastHeap},{lastUsed},{lastHeapAfterCollect},{lastUsedAfterCollect},"
                 + $"{check.previousBytesAlive},{check.oldBytesAlive},{check.oldHandlesAlive},{check.entries},{FrameVideoStreamCache.heldBytes}");
@@ -377,10 +378,10 @@ public class StreamBench : MonoBehaviour
     }
 }
 
-/// <summary>
-/// For -heapDiagnose. Keeps a weak reference to each load's bytes and handle, and after a full collection counts the ones still alive.
-/// The cache's table and the shared bytes are internal to the package, so it reads them through reflection.
-/// </summary>
+/// <summary>Counts the loads whose bytes and handles are still alive after a full collection, for -heapDiagnose.</summary>
+/// <remarks>
+/// Keeps weak references to them. Reads the cache's table and the shared bytes through reflection, because they are internal to the package.
+/// </remarks>
 sealed class HeapDiagnosis
 {
     const BindingFlags InstanceFields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -388,10 +389,10 @@ sealed class HeapDiagnosis
 
     public struct Check
     {
-        public int previousBytesAlive;  // 1 if the cycle before's bytes are alive, 0 if not, -1 if unknown
-        public int oldBytesAlive;       // of every earlier cycle's bytes
-        public int oldHandlesAlive;     // of every earlier cycle's handle
-        public int entries;             // handles in the cache's table
+        public int previousBytesAlive;  // 1 if the previous cycle's bytes are alive, 0 if not, -1 if unknown
+        public int oldBytesAlive;       // earlier cycles whose bytes are alive, or -1
+        public int oldHandlesAlive;     // earlier cycles whose handle is alive, or -1
+        public int entries;             // handles in the cache's table, or -1
     }
 
     struct Tracked
@@ -415,10 +416,10 @@ sealed class HeapDiagnosis
     readonly FieldInfo readerStreamField;
     readonly FieldInfo sharedStreamHandleField;
 
-    /// <summary>The reflected members it couldn't find, or null when it sees them all.</summary>
+    /// <summary>The members that reflection couldn't find, or null when it found them all.</summary>
     public readonly string missing;
 
-    /// <summary>From the last <see cref="CheckOld"/>.</summary>
+    /// <summary>How many earlier cycles still had their bytes on the last <see cref="CheckOld"/>.</summary>
     public int lastOldBytesAlive;
 
     public HeapDiagnosis(string streamPath, FrameVideoSurface[] surfaces)
@@ -455,7 +456,7 @@ sealed class HeapDiagnosis
 
     bool canSeeCache => gate != null && entries != null && bytesField != null && pathProperty != null;
 
-    /// <summary>A full, blocking collection, run twice around the finalizers.</summary>
+    /// <summary>Runs a full, blocking collection, and another one after the finalizers.</summary>
     public static void CollectAll()
     {
         GC.Collect();
@@ -463,7 +464,7 @@ sealed class HeapDiagnosis
         GC.Collect();
     }
 
-    /// <summary>Counts which earlier cycles' bytes and handles are still alive. Call it after <see cref="CollectAll"/>.</summary>
+    /// <summary>Counts the earlier cycles whose bytes and handles are still alive. Call it after <see cref="CollectAll"/>.</summary>
     public Check CheckOld()
     {
         Check check = new Check { previousBytesAlive = -1, oldBytesAlive = -1, oldHandlesAlive = -1, entries = -1 };
@@ -485,10 +486,8 @@ sealed class HeapDiagnosis
         return check;
     }
 
-    /// <summary>
-    /// Weakly tracks the current load's handle and bytes. Never inlined, and keeps no strong reference past its return,
-    /// so the coroutine's own state can't keep them alive.
-    /// </summary>
+    /// <summary>Tracks the current load's handle and bytes with weak references.</summary>
+    /// <remarks>Must not be inlined, or its strong references could stay in the coroutine's state and keep them alive.</remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Track(int cycle)
     {
@@ -521,7 +520,7 @@ sealed class HeapDiagnosis
         return null;
     }
 
-    /// <summary>What might hold the earlier loads alive: the table's handles, the surfaces' open streams, and each live earlier load.</summary>
+    /// <summary>Describes what might keep the earlier loads alive: the table's handles, the surfaces' open streams, and the loads still alive.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public IEnumerable<string> DescribeHolders()
     {

@@ -9,7 +9,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(300, new byte[] { 0xAC, 0x02 })]
         public void Write_SplitsTheValueIntoSevenBitGroupsLowFirst(int value, byte[] expected)
         {
-            // 300 = 0b10_0101100: the low 7 bits 0x2C with the continue bit make 0xAC, then 0x02.
+            // 300 = 0b10_0101100: 0x2C with the continue bit is 0xAC, then 0x02.
             using (MemoryStream output = new MemoryStream())
             {
                 int size = VariableLengthInteger.Write(value, output);
@@ -34,7 +34,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Read_RejectsAValueAboveIntMaxValue()
         {
-            // Four full bytes then 0x08 sets bit 31, one past int.MaxValue.
+            // The fifth byte sets bit 31, above int.MaxValue.
             byte[] data = { 0xFF, 0xFF, 0xFF, 0xFF, 0x08 };
             int offset = 0;
 

@@ -9,13 +9,11 @@ using Pipeline = Brian.FrameVideo.FrameVideoMotionMaterial.Pipeline;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Which motion shader Create Motion Material picks for a pipeline, and the shipped sub-graph and sample graphs it relies on.
-    /// These run without a render pipeline or Shader Graph: the URP and HDRP graphs are checked as files.
-    /// </summary>
+    /// <summary>Checks which motion shader each pipeline gets, and the sub-graph and sample graphs that ship with the package.</summary>
+    /// <remarks>Runs without a render pipeline or Shader Graph, because it checks the URP and HDRP graphs as files.</remarks>
     public class FrameVideoMotionMaterialTests
     {
-        // The pipelines by name: the enum is internal, and a public test can't take it.
+        // Pass pipeline names, because a public test can't take an internal enum.
         [TestCase(null, "BuiltIn")]
         [TestCase("", "BuiltIn")]
         [TestCase("UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset", "Universal")]
@@ -45,7 +43,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ShaderFor_UrpOrHdrpWithoutTheSampleImported_IsNone()
         {
-            // The samples live in Samples~, which this project doesn't import.
+            // This project doesn't import the samples, which live in Samples~.
             Assert.IsNull(FrameVideoMotionMaterial.ShaderFor(Pipeline.Universal));
             Assert.IsNull(FrameVideoMotionMaterial.ShaderFor(Pipeline.HighDefinition));
             Assert.AreEqual(FrameVideoMotionMaterial.UniversalSample, FrameVideoMotionMaterial.SampleName(Pipeline.Universal));
@@ -100,7 +98,7 @@ namespace Brian.FrameVideo.Tests
                 StringAssert.Contains("\"m_OverrideReferenceName\": \"_BaseColor\"", graph);
                 StringAssert.IsMatch("\"useTilingAndOffset\": true", graph);
 
-                // The include declares the motion properties, so a graph that also had them on its Blackboard wouldn't compile.
+                // A graph doesn't compile when it declares the include's properties again.
                 Assert.IsFalse(Regex.IsMatch(graph, "\"m_OverrideReferenceName\": \"_FrameVideo"), graphName + " declares no motion property");
             }
         }
@@ -127,7 +125,7 @@ namespace Brian.FrameVideo.Tests
         public void Make_AlphaVideoForAPipelineThatIsNotInstalled_WarnsToSetTheSurfaceType(string pipelineName)
         {
             var pipeline = (Pipeline)System.Enum.Parse(typeof(Pipeline), pipelineName);
-            // This project has neither pipeline, so the pipeline's own material code isn't there to set the blend state.
+            // Neither pipeline is installed, so their code can't set the blend state.
             FrameVideo video = BakedVideo(TextureFormat.BC7);
             Material made = null;
             try
@@ -168,7 +166,7 @@ namespace Brian.FrameVideo.Tests
             return video;
         }
 
-        /// <summary>The package's root folder: Assets in the package's own project, Packages/com.brian.framevideo elsewhere.</summary>
+        /// <summary>Returns the package's root folder: Assets in its own project, Packages/com.brian.framevideo in other projects.</summary>
         static string PackageRoot()
         {
             string subGraphPath = AssetDatabase.GUIDToAssetPath(FrameVideoMotionMaterial.SubGraphGuid);

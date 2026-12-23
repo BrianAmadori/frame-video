@@ -38,7 +38,7 @@ namespace Brian.FrameVideo.Tests
 
             FrameVideoStreamHeader copy = source.Clone();
 
-            // Every field, by reflection, so a field added to the header later is checked too.
+            // By reflection, so a field added later is checked too.
             foreach (FieldInfo field in typeof(FrameVideoStreamHeader).GetFields(BindingFlags.Public | BindingFlags.Instance))
             {
                 object expected = field.GetValue(source);

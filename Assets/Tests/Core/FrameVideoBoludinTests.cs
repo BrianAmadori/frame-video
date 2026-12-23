@@ -9,13 +9,13 @@ namespace Brian.FrameVideo.Tests
 {
     public class FrameVideoBoludinTests
     {
-        /// <summary>Endpoint table words: 0xE0000000 + i at the 256 1-byte positions, then 0xE1000000 at 2-byte position 0.</summary>
+        /// <summary>Returns the endpoint table: 0xE0000000 + i at the 1-byte positions, then 0xE1000000 at 2-byte position 0.</summary>
         static uint[] EndpointWords()
         {
             return Enumerable.Range(0, 256).Select(i => 0xE0000000u + (uint)i).Concat(new[] { 0xE1000000u }).ToArray();
         }
 
-        /// <summary>Selector table words: 0x50000000 + i at the 256 1-byte positions, then 0x51000000 at 2-byte position 0.</summary>
+        /// <summary>Returns the selector table: 0x50000000 + i at the 1-byte positions, then 0x51000000 at 2-byte position 0.</summary>
         static uint[] SelectorWords()
         {
             return Enumerable.Range(0, 256).Select(i => 0x50000000u + (uint)i).Concat(new[] { 0x51000000u }).ToArray();
@@ -31,7 +31,7 @@ namespace Brian.FrameVideo.Tests
             return packed.Concat(new byte[FrameVideoBoludin.Slack]).ToArray();
         }
 
-        // A 4-block frame whose map stores blocks 0 to 2: runs 0 empty, 3 stored, 1 empty.
+        // A 4-block frame that stores blocks 0 to 2.
         static readonly byte[] Map = { 0x00, 0x03, 0x01 };
         const int BlockCount = 4;
         const int FrameSize = 3 + 3 * 8;
@@ -49,10 +49,9 @@ namespace Brian.FrameVideo.Tests
         {
             FrameVideoBoludinTables tables = new FrameVideoBoludinTables(EndpointWords(), SelectorWords());
 
-            // Block 0: endpoint code 1 (position 5), selector code 3 (the word itself).
-            // Block 1: endpoint code 0 (block 0's word), selector code 2 (2-byte position 0).
-            // Block 2: endpoint code 3, selector code 0 (block 1's word).
+            // Block 0: position 5, then the word itself. Block 1: a repeat, then 2-byte position 0.
             byte firstCodes = (1 | (3 << 2)) | ((0 | (2 << 2)) << 4);
+            // Block 2: the word itself, then a repeat.
             byte secondCodes = 3 | (0 << 2);
             byte[] packed = WithSlack(Map.Concat(new byte[] { firstCodes, secondCodes, 0x05, 0x78, 0x56, 0x34, 0x12, 0x00, 0x00, 0xBE, 0xBA, 0xFE, 0xCA }).ToArray());
 
@@ -76,22 +75,20 @@ namespace Brian.FrameVideo.Tests
             FrameVideoBoludinTables tables = new FrameVideoBoludinTables(EndpointWords(), SelectorWords());
             byte[] output = new byte[FrameSize];
 
-            // Codes that ask for 1 byte, followed by 2.
+            // The codes ask for 1 byte, but 2 follow.
             byte[] packed = WithSlack(Map.Concat(new byte[] { 0x01, 0x00, 0x05, 0x06 }).ToArray());
             Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length - FrameVideoBoludin.Slack, output, FrameSize, BlockCount, tables));
 
-            // An odd count's last code byte asks for data for a block that isn't there.
+            // The last code byte asks for data for a fourth block.
             packed = WithSlack(Map.Concat(new byte[] { 0x00, 0x10, 0x05 }).ToArray());
             Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length - FrameVideoBoludin.Slack, output, FrameSize, BlockCount, tables));
 
-            // No spare bytes after the frame.
+            // The packed frame has no spare bytes after it.
             packed = Map.Concat(new byte[] { 0x00, 0x00 }).ToArray();
             Assert.AreEqual(-1, FrameVideoBoludin.Decode(packed, packed.Length, output, FrameSize, BlockCount, tables));
         }
 
-        /// <summary>
-        /// Frames whose stored blocks repeat some words often and use others once, so the tables hold the frequent words and the rest are stored as themselves.
-        /// </summary>
+        /// <summary>Returns random frames. Some words are frequent enough for a table, and others are used once.</summary>
         static List<byte[]> MixedFrames(int frameCount, int blockCount, int seed, int blockSize = FrameVideoBoludin.Bc1BlockSize)
         {
             Random random = new Random(seed);
@@ -112,11 +109,12 @@ namespace Brian.FrameVideo.Tests
                     if (!stored[i])
                         continue;
 
-                    // Endpoints: 600 frequent words, so some fall past the 256 1-byte positions. Selectors: one word in four used once.
-                    // A BC7 block repeats the pair, with its third and fourth words drawn the same ways.
+                    // A BC7 block is two pairs, drawn the same way.
                     for (int pair = 0; pair < blockSize / 8; pair++)
                     {
+                        // 600 words, so some fall past the 1-byte positions.
                         uint endpoints = random.Next(8) == 0 ? (uint)random.Next() : 0xE0000000u + (uint)random.Next(600);
+                        // One word in four is used once.
                         uint selectors = random.Next(4) == 0 ? (uint)random.Next() : 0x50000000u + (uint)random.Next(40);
                         frame.Write(Block(endpoints, selectors), 0, 8);
                     }
@@ -157,7 +155,7 @@ namespace Brian.FrameVideo.Tests
             const int blockCount = 4;
             uint rare = 0x0BADF00D;
 
-            // Every endpoint word but the rare one is in the table; the rare one is used once, under the 3 uses that earn a 2-byte position.
+            // The table has every endpoint word but the rare one.
             MemoryStream frame = new MemoryStream();
             FrameVideoBlockMap.Write(new[] { true, true, true, true }, frame);
             foreach (uint endpoints in new[] { 0xE0000001u, rare, 0xE0000001u, 0xE0000002u })
@@ -172,8 +170,7 @@ namespace Brian.FrameVideo.Tests
             int size = FrameVideoBoludin.Encode(bytes, bytes.Length, blockCount, tables, ref packed);
             int mapLength = bytes.Length - 4 * 8;
 
-            // Block 0: endpoint code 1, selector code 1. Block 1: endpoint code 3, selector code 0.
-            // Block 2: endpoint code 1, selector code 0. Block 3: endpoint code 1, selector code 0.
+            // Endpoint codes 1, 3, 1, 1, and selector codes 1, 0, 0, 0.
             CollectionAssert.AreEqual(new byte[] { 0x5 | (0x3 << 4), 0x1 | (0x1 << 4) }, packed.Skip(mapLength).Take(2).ToArray());
             CollectionAssert.AreEqual(new byte[] { 0x00, 0x00, 0x0D, 0xF0, 0xAD, 0x0B, 0x00, 0x01 }, packed.Skip(mapLength + 2).Take(size - mapLength - 2).ToArray());
         }
@@ -185,7 +182,7 @@ namespace Brian.FrameVideo.Tests
             MemoryStream frame = new MemoryStream();
             FrameVideoBlockMap.Write(Enumerable.Repeat(true, blockCount).ToArray(), frame);
 
-            // Endpoint uses, a repeat of the word before not counting: 7 three times, 9 twice, 8 once.
+            // Endpoint 7 is used three times, 9 twice, 8 once.
             foreach (uint endpoints in new uint[] { 7, 9, 7, 9, 7, 8 })
             {
                 frame.Write(Block(endpoints, 1), 0, 8);
@@ -198,7 +195,10 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(new uint[] { 1 }, tables.words[1]);
         }
 
-        /// <summary>BC7 table words of kind <paramref name="kind"/>: 0xA0000000 + (kind &lt;&lt; 24) + i at the 256 1-byte positions, then 0xB0000000 + kind at 2-byte position 0.</summary>
+        /// <summary>
+        /// Returns the table of BC7 word kind <paramref name="kind"/>: 0xA0000000 + (kind &lt;&lt; 24) + i,
+        /// then 0xB0000000 + kind at 2-byte position 0.
+        /// </summary>
         static uint[] Bc7Words(int kind)
         {
             return Enumerable.Range(0, 256).Select(i => 0xA0000000u + ((uint)kind << 24) + (uint)i).Concat(new[] { 0xB0000000u + (uint)kind }).ToArray();
@@ -217,11 +217,11 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_Bc7_EachCodeAtEachPosition()
         {
-            // 4 blocks, map 00 02 02: blocks 0 and 1 stored, 2 and 3 empty. One code byte per BC7 block, positions 0 to 3 from its low bits up.
-            // Block 0: position 0 code 1 (3), position 1 code 3, position 2 code 2 (2-byte position 0), position 3 code 0 (0 before the first block).
-            // Block 1: positions 0 and 1 code 0 (block 0's words), position 2 code 1 (7), position 3 code 3.
+            // Blocks 0 and 1 are stored.
             byte[] map = { 0x00, 0x02, 0x02 };
+            // From kind 0: position 3, the word itself, 2-byte position 0, a repeat of 0.
             byte firstCodes = 1 | (3 << 2) | (2 << 4) | (0 << 6);
+            // Two repeats, position 7, then the word itself.
             byte secondCodes = 0 | (0 << 2) | (1 << 4) | (3 << 6);
             byte[] packed = WithSlack(map.Concat(new byte[] { firstCodes, secondCodes, 0x03, 0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x07, 0x88, 0x77, 0x66, 0x55 }).ToArray());
 
@@ -235,9 +235,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_Bc7_CodeZeroCarriesEachPositionsOwnWord()
         {
-            // 3 stored blocks, map 00 03 01. Block 0 stores four words as themselves. Block 1 changes positions 0 and 2 from the 1-byte table
-            // and keeps positions 1 and 3. Block 2 keeps all four, so it repeats block 1, not block 0.
+            // Blocks 0 to 2 are stored.
             byte[] map = { 0x00, 0x03, 0x01 };
+            // Block 1 changes kinds 0 and 2, and block 2 repeats block 1, not block 0.
             byte[] codes = { 0xFF, 1 | (0 << 2) | (1 << 4) | (0 << 6), 0x00 };
             byte[] data = Words(0x10101010, 0x20202020, 0x30303030, 0x40404040).Concat(new byte[] { 0x05, 0x06 }).ToArray();
             byte[] packed = WithSlack(map.Concat(codes).Concat(data).ToArray());
@@ -253,7 +253,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_Bc7_PicksEachPositionsCodeAgainstItsOwnTable()
         {
-            // The same word 0xA0000003 is position 0's 1-byte word 3, but no table word of position 1, so position 1 stores it as itself.
+            // Kind 1 stores 0xA0000003 as itself, because only kind 0 has it in its table.
             MemoryStream frame = new MemoryStream();
             FrameVideoBlockMap.Write(new[] { true }, frame);
             frame.Write(Words(0xA0000003, 0xA0000003, 0xB0000002, 0xA3000009), 0, 16);

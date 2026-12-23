@@ -6,11 +6,9 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>Boludin on several threads: the same tables and the same stream file as on one.</summary>
+    /// <summary>Tests that Boludin gives the same tables and stream file on any number of threads.</summary>
     public class FrameVideoBoludinThreadTests
     {
-        // 155 frames of 4,096 BC1 blocks, about 9 in 10 stored, draw about 480,000 words per kind from 120,000, about 4 uses each. So many words tie,
-        // and more than 256 + 65,536 are used at least 3 times: the table keeps only the most used, and the cut falls among tied words.
         [TestCase(1)]
         [TestCase(2)]
         [TestCase(3)]
@@ -18,6 +16,7 @@ namespace Brian.FrameVideo.Tests
         public void Build_Bc1OnAnyThreadCount_GivesTheTablesTheRulesGive(int threadCount)
         {
             const int blockCount = 4096;
+            // About 480,000 uses of 120,000 words per kind, so many words tie.
             List<byte[]> frames = Frames(155, blockCount, FrameVideoBoludin.Bc1BlockSize, 120000, 3);
             List<int> sizes = frames.Select(frame => frame.Length).ToList();
 
@@ -28,6 +27,7 @@ namespace Brian.FrameVideo.Tests
                 CollectionAssert.AreEqual(PlainTableByTheRules(frames, blockCount, FrameVideoBoludin.Bc1BlockSize, kind), tables.words[kind], $"kind {kind}");
             }
 
+            // More words than that have 3 uses, so the cut falls among tied words.
             Assert.AreEqual(256 + 65536, tables.words[0].Length);
         }
 
@@ -48,13 +48,14 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        // 7 frames is no multiple of 2, 3 or 4. Frame 4 shares frame 3's bytes in the source, as a held frame does.
         [TestCase(FrameVideoBoludin.Bc1BlockSize)]
         [TestCase(FrameVideoBoludin.Bc7BlockSize)]
         public void Pack_OnAnyThreadCount_WritesTheSameStreamAndPacksAHeldFrameOnce(int blockSize)
         {
             const int blockCount = 512;
+            // 7 frames don't split evenly on 2, 3 or 4 threads.
             List<byte[]> frames = Frames(7, blockCount, blockSize, 400, 21);
+            // A held frame shares the bytes of the one before.
             frames[4] = frames[3];
             byte[] source = StreamSharingFrame3(frames, blockCount, blockSize);
 
@@ -85,10 +86,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Pack_WithKernelsPassedIn_RunsThemAndWritesTheSameStream()
         {
-            // The bake passes Burst entry points as kernels. Kernels that count their calls and forward to the managed loops stand in for them:
-            // each loop runs, and the stream is the one the managed kernels write on 3 threads. On one thread, words drawn from 100,000 give
-            // the one count table per kind over 2,048 distinct words, so the table, 4,096 slots at first and never more than half full, grows.
+            // The bake passes Burst kernels. These count their calls and run the managed loops.
             const int blockCount = 512;
+            // On one thread, over 2,048 distinct words pass half the 4,096 slots, so the table grows.
             List<byte[]> frames = Frames(7, blockCount, FrameVideoBoludin.Bc7BlockSize, 100000, 33);
             byte[] source = StreamSharingFrame3(frames, blockCount, FrameVideoBoludin.Bc7BlockSize);
             int[] calls = new int[4];
@@ -150,10 +150,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>
-        /// Writes the frames as an unpacked stream file, then points frame 4's table entry at frame 3's bytes, as a held frame's is.
-        /// An unpacked stream's table starts after 11 32-bit fields and the empty block, 16 bytes per frame: the offset, the packed size, the size.
-        /// </summary>
+        /// <summary>Returns an unpacked stream file of the frames, where frame 4 shares frame 3's bytes.</summary>
         static byte[] StreamSharingFrame3(List<byte[]> frames, int blockCount, int blockSize)
         {
             FrameVideoStreamHeader header = new FrameVideoStreamHeader
@@ -185,16 +182,18 @@ namespace Brian.FrameVideo.Tests
                 bytes = stream.ToArray();
             }
 
+            // After 11 32-bit fields and the empty block. An entry starts with its 8-byte offset.
             int table = 11 * 4 + blockSize;
             Buffer.BlockCopy(bytes, table + 3 * 16, bytes, table + 4 * 16, 8);
             return bytes;
         }
 
-        /// <summary>
-        /// One kind's plain table as its rules say, counted the plain way: a use is a word that differs from the word of its kind in the block before,
-        /// in the same frame. Most used first, ties by smaller word. The 256 most used take the 1-byte positions. Of the next 65,536 words,
-        /// those used at least 3 times take the 2-byte positions, after the 1-byte ones padded with the first word.
-        /// </summary>
+        /// <summary>Returns the word table that the rules give for one kind.</summary>
+        /// <remarks>
+        /// A use is a word that differs from the word of its kind in the block before, in the same frame.
+        /// The most used words go first, and the smaller word wins a tie. The first 256 take the 1-byte positions.
+        /// Of the next 65,536, the words with at least 3 uses take the 2-byte positions.
+        /// </remarks>
         static uint[] PlainTableByTheRules(List<byte[]> frames, int blockCount, int blockSize, int kind)
         {
             Dictionary<uint, int> uses = new Dictionary<uint, int>();
@@ -217,6 +216,7 @@ namespace Brian.FrameVideo.Tests
             List<uint> warm = order.Skip(256).Take(65536).Where(word => uses[word] >= 3).ToList();
             if (warm.Count > 0)
             {
+                // Pad with the first word up to the 2-byte positions.
                 while (table.Count < 256)
                 {
                     table.Add(table[0]);
@@ -229,8 +229,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Frames of <paramref name="blockCount"/> blocks, about 9 in 10 stored. Each word comes from <paramref name="wordCount"/> words of its kind,
-        /// one in 9 repeats the block before's word of its kind, and one in 20 is a word used once.
+        /// Returns random frames, about 9 in 10 blocks stored, with words drawn from <paramref name="wordCount"/> words per kind.
         /// </summary>
         static List<byte[]> Frames(int frameCount, int blockCount, int blockSize, int wordCount, int seed)
         {
@@ -256,6 +255,7 @@ namespace Brian.FrameVideo.Tests
 
                     for (int kind = 0; kind < kinds; kind++)
                     {
+                        // One in 9 repeats the block before, and one in 20 is used once.
                         uint word;
                         int pick = random.Next(180);
                         if (pick < 20)

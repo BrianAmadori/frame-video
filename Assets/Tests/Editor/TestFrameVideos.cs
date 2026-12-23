@@ -6,15 +6,12 @@ using UnityEngine;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Makes small frame videos for tests, baked into a temporary folder rather than the project,
-    /// and read through <see cref="FrameVideo.streamPathOverride"/>.
-    /// </summary>
+    /// <summary>Bakes small frame videos for tests into a temporary folder, not into the project.</summary>
     static class TestFrameVideos
     {
         /// <summary>
-        /// Bakes <paramref name="frameCount"/> black frames of <paramref name="width"/> x <paramref name="height"/> at 10 fps
-        /// into <paramref name="folder"/>, as &lt;name&gt;.fvstream, with the stream ID &lt;name&gt;-id. Destroy the returned frame video when done.
+        /// Bakes black frames at 10 fps into <paramref name="folder"/>, as &lt;name&gt;.fvstream, with the stream ID &lt;name&gt;-id.
+        /// Destroy the returned frame video when done.
         /// </summary>
         public static FrameVideo BakeBlack(string folder, string name, int frameCount, int width = 8, int height = 8)
         {
@@ -41,10 +38,8 @@ namespace Brian.FrameVideo.Tests
             return video;
         }
 
-        /// <summary>
-        /// Bakes <paramref name="frames"/>, RGBA32 pixels with the bottom row first, at 10 fps into a new stream file at <paramref name="streamPath"/>,
-        /// and writes the bake result into <paramref name="video"/>.
-        /// </summary>
+        /// <summary>Bakes <paramref name="frames"/> at 10 fps into a new stream file. Writes the bake result into <paramref name="video"/>.</summary>
+        /// <remarks>The frames are RGBA32 pixels, from the bottom row up.</remarks>
         public static FrameVideoBakeResult Bake(FrameVideo video, IReadOnlyList<byte[]> frames, int width, int height, bool hasAlpha, string streamPath)
         {
             FrameVideoBaker.FrameSettings settings = new FrameVideoBaker.FrameSettings
@@ -72,11 +67,11 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Bakes <paramref name="frameCount"/> opaque frames of <paramref name="width"/> x <paramref name="height"/>, each one flat color that differs
-        /// from the other frames, at 10 fps into <paramref name="folder"/>, as &lt;name&gt;.fvstream. Every block of a frame compresses alike,
-        /// so each frame packs well. Destroy the returned frame video when done.
+        /// Bakes opaque frames of one flat color each at 10 fps into <paramref name="folder"/>, as &lt;name&gt;.fvstream.
+        /// Destroy the returned frame video when done.
         /// </summary>
-        /// <param name="losslessPass">The bake's lossless pass.</param>
+        /// <remarks>Each frame has its own color. All blocks of a frame compress alike, so it packs well.</remarks>
+        /// <param name="losslessPass">The video's Lossless Pass.</param>
         public static FrameVideo BakeFlatColors(string folder, string name, int frameCount, int width = 64, int height = 64, FrameVideoLosslessPass losslessPass = FrameVideoLosslessPass.Auto)
         {
             List<byte[]> frames = new List<byte[]>(frameCount);
@@ -108,9 +103,9 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Reads frame <paramref name="frame"/> from an open stream file and unpacks it into <paramref name="frameData"/>, which this allocates
-        /// with the decoder's slack. Returns the frame's size: its block map plus its stored blocks.
+        /// Reads <paramref name="frame"/> from an open stream file and unpacks it into a new <paramref name="frameData"/>. Returns its size.
         /// </summary>
+        /// <remarks>The buffer has room for the decoder's slack. The size counts the block map and the stored blocks.</remarks>
         public static int ReadUnpackedFrame(Stream stream, FrameVideoStreamHeader header, int frame, out byte[] frameData)
         {
             byte[] packed = new byte[header.packedBufferSize];

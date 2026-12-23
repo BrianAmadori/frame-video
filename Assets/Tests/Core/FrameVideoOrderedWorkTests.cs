@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>Packing frames on several threads: the ordered work, and stream files written through it.</summary>
+    /// <summary>Tests the ordered work, and the stream files written through it on several threads.</summary>
     public class FrameVideoOrderedWorkTests
     {
         [TestCase(1)]
@@ -14,7 +14,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(4)]
         public void Add_WorkEndingOutOfOrder_FinishesInTheOrderAdded(int threadCount)
         {
-            // Item i sleeps (10 - i) ms, so later items end first, yet 0 through 9 finish in order, and every one finishes.
+            // Later items sleep less and end first, but must finish in order.
             List<int> finished = new List<int>();
             using (FrameVideoOrderedWork<int[]> work = new FrameVideoOrderedWork<int[]>(threadCount, item => Thread.Sleep(10 - item[0]), item => finished.Add(item[0])))
             {
@@ -32,7 +32,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Add_NeverHasMoreThanTheThreadCountInFlight()
         {
-            // With 3 threads, the 4th Add waits for the 1st item, so at most 3 work at once over 20 items.
+            // The fourth Add waits for the first item.
             int running = 0;
             int mostRunning = 0;
             using (FrameVideoOrderedWork<object> work = new FrameVideoOrderedWork<object>(3, _ =>
@@ -57,7 +57,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FinishAll_WorkThatThrew_ThrowsItsOwnExceptionAfterFinishingTheItemsBefore()
         {
-            // Item 2's work throws IOException. Items 0 and 1 finish, then FinishAll throws the IOException itself, not an AggregateException.
+            // FinishAll throws item 2's own exception, not an AggregateException around it.
             List<int> finished = new List<int>();
             using (FrameVideoOrderedWork<int[]> work = new FrameVideoOrderedWork<int[]>(4, item =>
                    {
@@ -81,16 +81,14 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(new[] { 0, 1 }, finished);
         }
 
-        // 7 frames is no multiple of 2, 3, 4 or 8.
+        // 7 frames don't split evenly on any of these thread counts.
         [TestCase(2)]
         [TestCase(3)]
         [TestCase(4)]
         [TestCase(8)]
         public void PackOnThreads_WritesTheSameFileAsWritingFrameByFrame(int threadCount)
         {
-            // 7 BC1 frames of 16x8 (8 blocks), frame 4 the same as frame 3. The packer stands in for LZ4: it fits a frame of even size into size - 1 bytes,
-            // and fails an odd one, which is then stored unpacked. Packed with the ordered work, the file is the one WriteFrame writes, byte for byte,
-            // and frame 4, a held frame, shares frame 3's bytes on threads too.
+            // Frame 4 repeats frame 3, so it must share its bytes on threads too.
             List<bool[]> flags = Frames(out List<byte[]> blocks);
 
             byte[] oneByOne = WriteStream(flags, blocks, 0);
@@ -108,6 +106,7 @@ namespace Brian.FrameVideo.Tests
                 for (int i = 0; i < 7; i++)
                 {
                     int size = header.frameSizes[i];
+                    // An odd size doesn't pack, so that frame is stored unpacked.
                     int expectedPacked = size % 2 == 0 ? size - 1 : size;
                     Assert.AreEqual(expectedPacked, header.packedFrameSizes[i], $"frame {i}");
                     if (i == 4)
@@ -125,10 +124,10 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>Stands in for LZ4: fits a frame of even size into size - 1 bytes, each byte mixed with its position, and fails an odd one.</summary>
+        /// <summary>Stands in for LZ4: packs an even size into one byte less, and fails on an odd one.</summary>
         static int EvenSizePacker(byte[] source, int sourceLength, byte[] destination, int destinationLength)
         {
-            // The last byte decides how long the frame takes, so frames end out of order.
+            // Sleep by the last byte, so frames end out of order.
             Thread.Sleep(source[sourceLength - 1] % 4);
 
             if (sourceLength % 2 != 0 || destinationLength < sourceLength - 1)
@@ -175,7 +174,7 @@ namespace Brian.FrameVideo.Tests
             return flags;
         }
 
-        /// <summary>Writes the frames with <see cref="EvenSizePacker"/>: frame by frame with 0 threads, or through the ordered work.</summary>
+        /// <summary>Returns a stream file of the frames, written frame by frame with 0 threads, or through the ordered work.</summary>
         static byte[] WriteStream(List<bool[]> flags, List<byte[]> blocks, int threadCount)
         {
             FrameVideoStreamHeader header = new FrameVideoStreamHeader

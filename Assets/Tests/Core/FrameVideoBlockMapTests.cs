@@ -10,7 +10,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindStoredBlocks_Opaque_StoresOnlyTheBlockWithAColoredPixel()
         {
-            // An 8x8 black frame with pixel (1,1) red: only block 0 (x 0..3, y 0..3) holds content.
+            // Only pixel (1,1) is red, and it's in block 0.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
             SetPixel(pixels, 8, 1, 1, 255, 0, 0, 255);
             bool[] stored = new bool[4];
@@ -24,7 +24,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(8, new[] { false, false, false, false })]
         public void FindStoredBlocks_Opaque_TreatsChannelsAtOrBelowTheThresholdAsBlack(int blackThreshold, bool[] expected)
         {
-            // Pixel (1,1) at (5,5,5) is content with threshold 0 and black with threshold 8.
+            // 5 is above threshold 0, but counts as black at threshold 8.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
             SetPixel(pixels, 8, 1, 1, 5, 5, 5, 255);
             bool[] stored = new bool[4];
@@ -37,7 +37,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindStoredBlocks_Alpha_StoresOnlyBlocksWithAPixelAboveAlphaZero()
         {
-            // Rows count from the bottom, so pixel (6,5) sits in block row 1, block column 1: block 3.
+            // Rows count from the bottom, so pixel (6,5) is in block 3.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 0);
             SetPixel(pixels, 8, 6, 5, 0, 0, 0, 10);
             bool[] stored = new bool[4];
@@ -50,7 +50,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindStoredBlocks_Alpha_StoresAnOpaqueBlackPixel()
         {
-            // In an alpha video, black with alpha 255 is content: pixel (2,6) puts block 2 in the stream.
+            // Opaque black is something to show in a video with alpha.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 0);
             SetPixel(pixels, 8, 2, 6, 0, 0, 0, 255);
             bool[] stored = new bool[4];
@@ -66,10 +66,11 @@ namespace Brian.FrameVideo.Tests
         [TestCase(254)]
         public void FindStoredBlocks_Opaque_StoresOnlyAChannelAboveTheThreshold(int blackThreshold)
         {
-            // Block 0 holds a pixel whose blue is at the threshold, so it stays black. Block 3 holds one whose blue is one above, so it's stored.
-            // Thresholds up to 127 scan 8 bytes at a time, and higher ones one byte at a time: both give the same flags.
+            // Thresholds up to 127 scan 8 bytes at a time, and higher ones a single byte.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
+            // At the threshold, so still black.
             SetPixel(pixels, 8, 3, 3, 0, 0, (byte)blackThreshold, 255);
+            // One above the threshold, so stored.
             SetPixel(pixels, 8, 7, 7, 0, 0, (byte)(blackThreshold + 1), 255);
             bool[] stored = new bool[4];
 
@@ -81,8 +82,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindStoredBlocks_RandomFrames_MatchAPixelByPixelScan()
         {
-            // 200 random 32x32 frames, mostly black with a few random bytes anywhere, alpha included, at random thresholds and both modes.
-            // Each block is stored exactly when one of its pixels has a channel above the threshold, or, with alpha, a nonzero alpha.
+            // Compares random frames with a scan of every pixel.
             Random random = new Random(7);
 
             for (int trial = 0; trial < 200; trial++)
@@ -91,6 +91,7 @@ namespace Brian.FrameVideo.Tests
                 int blackThreshold = random.Next(0, 256);
                 byte[] pixels = new byte[32 * 32 * 4];
 
+                // Mostly black, with a few random bytes, alpha included.
                 for (int i = 0; i < 40; i++)
                 {
                     pixels[random.Next(pixels.Length)] = (byte)random.Next(256);
@@ -102,6 +103,7 @@ namespace Brian.FrameVideo.Tests
                     int block = (pixel / 32 / 4) * 8 + (pixel % 32) / 4;
                     int start = pixel * 4;
                     bool isContent = pixels[start] > blackThreshold || pixels[start + 1] > blackThreshold || pixels[start + 2] > blackThreshold;
+                    // With alpha, only a nonzero alpha counts.
                     if (hasAlpha)
                         isContent = pixels[start + 3] != 0;
 
@@ -118,8 +120,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindStoredBlocks_OneBlockRow_MarksOnlyThatRowsBlocks()
         {
-            // Pixels (1,1) and (6,5) put content in block 0 of block row 0 and block 3 of block row 1. Marking block row 1 alone
-            // flags block 3 and leaves block row 0's flags as they were, both false.
+            // Block 0 also has content, but only block row 1 is marked.
             byte[] pixels = MakeFrame(8, 8, 0, 0, 0, 255);
             SetPixel(pixels, 8, 1, 1, 255, 0, 0, 255);
             SetPixel(pixels, 8, 6, 5, 255, 0, 0, 255);
@@ -180,7 +181,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Expand_PutsStoredBlocksInPlaceAndTheEmptyBlockEverywhereElse()
         {
-            // Stored 1,0,1,0 with blocks A (0x11) and B (0x22) rebuilds to A, E, B, E.
+            // The map stores blocks 0 and 2.
             byte[] blockA = Filled(8, 0x11);
             byte[] blockB = Filled(8, 0x22);
             byte[] emptyBlock = Filled(8, 0x00);
@@ -202,7 +203,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Expand_RejectsAFrameLongerThanItsMapAndStoredBlocks()
         {
-            // The map 0,1,3 stores one 8-byte block, so 3 + 8 = 11 bytes, and a 12th byte means the runs don't match the frame.
+            // The map 0,1,3 and one block take 3 + 8 = 11 bytes, not 12.
             List<byte> frameData = new List<byte> { 0, 1, 3 };
             frameData.AddRange(Filled(8, 0x11));
             frameData.Add(0x00);
@@ -254,7 +255,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void GetStoredRuns_GrowsASmallRunArray()
         {
-            // Stored 1,0,1,0,1,0 gives 3 runs, more than an array of one run holds.
+            // Stored 1,0,1,0,1,0 has 3 runs, but the array holds one.
             List<byte> frameData = new List<byte> { 0, 1, 1, 1, 1, 1, 1 };
             frameData.AddRange(Filled(3 * 8, 0x55));
             int[] runs = new int[FrameVideoBlockMap.IntsPerRun];
@@ -279,7 +280,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void GetStoredRuns_PlacingEachRunInAnEmptyFrame_MatchesExpand()
         {
-            // The GPU path places the stored blocks by their runs. Doing the same on the CPU must rebuild what Expand rebuilds.
+            // Place the blocks by their runs, like the GPU scatter. It must match Expand.
             Random random = new Random(7);
             const int BlockCount = 300;
             const int BlockSize = 8;
