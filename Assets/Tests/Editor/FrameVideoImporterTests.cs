@@ -13,7 +13,7 @@ namespace Brian.FrameVideo.Tests
 
         string ffmpegPath;
 
-        /// <summary>Whether a cancel paused baking in the editor session before the test, which the test leaves as it found it.</summary>
+        /// <summary>Whether a cancel paused baking before the test, which restores it after.</summary>
         bool wasBakingPaused;
 
         [SetUp]
@@ -41,7 +41,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CompressionStrength_IsEnabledForBc1AndBc7()
         {
-            // The inspector greys the field out only for a format that no RDO pass rewrites, and both formats have one.
+            // The inspector greys the field only for formats without an RDO pass.
             Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc1));
             Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc7));
         }
@@ -49,7 +49,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ChangingASettingWhileBakingIsPaused_BakesWhenTheUserAskedForIt()
         {
-            // After a cancel, a settings change the user applies still bakes: Apply asks for that video's next import to bake.
+            // After a cancel, an applied settings change still bakes.
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             string assetPath = AssetDatabase.GetAssetPath(video);
             FrameVideoImports.isBakingPaused = true;
@@ -68,7 +68,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ChangingTheLoadType_LeavesTheImporterAsItIs()
         {
-            // Load Type lives in the Frame Video settings, not in the import settings, so changing it doesn't import or bake the video again.
+            // Load Type isn't an import setting, so changing it doesn't import again.
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             string assetPath = AssetDatabase.GetAssetPath(video);
             string guid = AssetDatabase.AssetPathToGUID(assetPath);
@@ -97,7 +97,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeThatThrows_StillImportsAnUnbakedFrameVideo()
         {
-            // An unexpected exception in the bake logs an import error, and the video file keeps a frame video, so references to it stay.
+            // A bake exception logs an import error, and the frame video stays.
             UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
             FrameVideoBaker.CancelsForTests = () => throw new System.InvalidOperationException("a bake bug");
 
@@ -111,7 +111,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ImportWithoutFfmpeg_BakesOnceFfmpegIsFoundAndTheUserAgrees()
         {
-            // Imported while ffmpeg is missing, the video stays unbaked, even after ffmpeg is found. The bake the offer runs on yes then bakes it.
+            // Imported without ffmpeg, the video stays unbaked until the offer's bake.
             FrameVideoFfmpeg.isHiddenForTests = true;
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             string assetPath = AssetDatabase.GetAssetPath(video);
@@ -129,7 +129,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CanceledBake_PausesLaterBakesUntilBakeIsClicked()
         {
-            // After a cancel, the next import stays unbaked without a bake. Bake on the first video still bakes it.
+            // After a cancel, imports stay unbaked, but Bake still bakes.
             FrameVideoBaker.CancelsForTests = () => true;
             FrameVideo first = ImportFrameVideo("White64x48", 64, 48);
             string firstPath = AssetDatabase.GetAssetPath(first);
@@ -148,7 +148,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void UnbakedImport_BakesInTheSessionCheck()
         {
-            // Unity keeps an unbaked import's result, so the session check imports the video again once baking may resume.
+            // The session check imports the video again once baking may resume.
             FrameVideoBaker.CancelsForTests = () => true;
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             string assetPath = AssetDatabase.GetAssetPath(video);
@@ -164,7 +164,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Build_StagesTheImportedStream()
         {
-            // The build check passes, and the staged copy, named by stream ID, holds the same bytes as the import's stream.
+            // The staged copy, named by stream ID, matches the import's stream.
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             string staging = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
 
@@ -212,7 +212,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void AddingAVideoToATrack_SwitchesItsImporterAndAddsItsFrameVideo()
         {
-            // A video imported as a VideoClip, added to a Frame Video track, becomes a frame video and plays in the new clip.
+            // A VideoClip on a Frame Video track becomes a frame video and plays.
             string assetPath = WriteVideo("White64x48", 64, 48, false);
             AssetDatabase.ImportAsset(assetPath);
             TimelineAsset timeline = ScriptableObject.CreateInstance<TimelineAsset>();
@@ -237,7 +237,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void SwitchingToTheImporter_BakesTheVideo()
         {
-            // A 1 s white video at 10 fps, 64x48, imported as a VideoClip first, then switched to the frame video importer.
+            // A 1 s white 64x48 video, first imported as a VideoClip.
             string assetPath = WriteVideo("White64x48", 64, 48, false);
             AssetDatabase.ImportAsset(assetPath);
 
@@ -269,7 +269,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ImportedStream_HoldsTheBakedFrames()
         {
-            // The stream file found among the import results has the header of the bake: 10 frames of 64x48.
+            // The stream among the import results has 10 frames of 64x48.
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
 
             string streamPath = video.streamPath;
@@ -308,7 +308,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CopiedVideo_BakesOnItsOwn()
         {
-            // The copy keeps the importer and bakes under its own GUID, though Unity may store both identical bakes in one file.
+            // The copy bakes under its own GUID, though Unity may share the file.
             FrameVideo original = ImportFrameVideo("White64x48", 64, 48);
             string originalPath = AssetDatabase.GetAssetPath(original);
             string copyPath = $"{AssetFolder}/Copy.mp4";
@@ -325,7 +325,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CanceledImport_LeavesNoStream()
         {
-            // A bake canceled after it started writing leaves the frame video unbaked, and no stream among the import results.
+            // A canceled bake leaves the video unbaked, with no stream file.
             int progressChecks = 0;
             FrameVideoBaker.CancelsForTests = () => ++progressChecks > 4;
 
@@ -335,10 +335,11 @@ namespace Brian.FrameVideo.Tests
             Assert.IsNull(FrameVideoArtifacts.StreamPathOf(video.streamId));
         }
 
-        /// <summary>
-        /// Writes a 1 s white video at 10 fps into the test folder, and, with <paramref name="importsAsFrameVideo"/>, a .meta that sets its importer
-        /// to <see cref="FrameVideoImporter"/>, as a clone of a project that uses it has. Returns its asset path, not yet imported.
-        /// </summary>
+        /// <summary>Writes a 1 s white video into the test folder, and returns its asset path.</summary>
+        /// <remarks>
+        /// The video runs at 10 fps, and isn't imported yet. With <paramref name="importsAsFrameVideo"/>, a .meta sets its importer
+        /// to <see cref="FrameVideoImporter"/>, as in a clone of a project that uses it.
+        /// </remarks>
         string WriteVideo(string name, int width, int height, bool importsAsFrameVideo)
         {
             string assetPath = $"{AssetFolder}/{name}.mp4";
@@ -359,7 +360,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Import_NewVideo_LosslessPassDefaultsToAuto()
         {
-            // Auto keeps the smaller of Boludin and LZ4 for this opaque BC1 video, and the bake result says which it kept.
+            // Auto keeps the smaller of Boludin and LZ4, and says which.
             FrameVideo video = ImportFrameVideo("White16x16", 16, 16);
             FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(video));
 
@@ -372,7 +373,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeSettings_CarryEveryImporterSetting()
         {
-            // The importer's settings reach the frame video through BakeSettings, so each must come out as it went in.
+            // Each setting must come through BakeSettings as it went in.
             FrameVideo video = ImportFrameVideo("White64x48", 64, 48);
             FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(video));
             FrameVideoBakeSettings sample = FrameVideoBakeSettingsTests.SampleSettings();

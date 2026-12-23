@@ -1,9 +1,6 @@
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Runs the BC7 rate-distortion pass, <see cref="FrameVideoBc7Rdo.Apply"/>, as Burst-compiled code when com.unity.burst is installed,
-    /// and as managed code otherwise.
-    /// </summary>
+    /// <summary>Runs the BC7 pass as Burst code when com.unity.burst is installed, or as managed code.</summary>
     /// <remarks>
     /// The pass keeps a class of its own, apart from the BC1 pass, Boludin and the LZ4 encoder. Burst compiles every Burst entry of a class
     /// as one group, and one error drops the whole group to managed code.
@@ -22,9 +19,7 @@ namespace Brian.FrameVideo
             return FrameVideoBc7Rdo.Apply(blocks, pixels, blockCount, lambda, scratch);
         }
 
-        /// <summary>
-        /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code.
-        /// </summary>
+        /// <summary>Sets <paramref name="isBurst"/> to 1 in Burst-compiled code, and to 0 in managed code.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -34,7 +29,7 @@ namespace Brian.FrameVideo
             MarkManaged(ref isBurst);
         }
 
-        /// <summary>Clears the flag. Burst removes calls to a <c>[BurstDiscard]</c> method, so only managed code runs it.</summary>
+        /// <summary>Clears the flag. Only managed code runs it, because Burst removes [BurstDiscard] calls.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstDiscard]
 #endif

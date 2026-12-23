@@ -27,7 +27,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(31)]
         public void For_Bc7AboveStrength0_IsTheBc7RdoPassAtItsLambda(int strength)
         {
-            // BC7 gets its own pass, never the BC1 one, which would read its 16-byte blocks as pairs of BC1 blocks.
+            // BC7 gets its own pass, because BC1's would read pairs of BC1 blocks.
             IFrameVideoBlockPass pass = FrameVideoBlockPasses.For(FrameVideoBlockFormat.Bc7, strength);
 
             Assert.IsInstanceOf<FrameVideoBc7RdoPass>(pass);

@@ -2,12 +2,13 @@ using System;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Runs a rate-distortion pass over one frame's BC7 blocks, after the encoder and before the lossless pass.
-    /// Each stored block may take the 16 bytes of one of the <see cref="Window"/> stored blocks before it, in stream order, when that costs less in
-    /// <c>error + lambda * estimated packed bytes</c>. A repeated block packs to almost nothing in LZ4 and Boludin, so a higher lambda trades picture for size.
-    /// </summary>
+    /// <summary>Lets each BC7 block copy an earlier block's bytes, when the bytes saved outweigh the error.</summary>
     /// <remarks>
+    /// <para>
+    /// The pass runs after the encoder and before the lossless pass. A block may take the 16 bytes of one of the <see cref="Window"/> stored blocks
+    /// before it, in stream order, when that costs less in <c>error + lambda * estimated packed bytes</c>.
+    /// A repeated block packs to almost nothing in LZ4 and Boludin, so a higher lambda trades picture for size.
+    /// </para>
     /// <para>
     /// The error compares a block's decode with the pixels that the encoder was given. It sums the squared differences of their alpha,
     /// and of their red, green and blue premultiplied by alpha as <c>(c * a + 127) / 255</c>. A pixel at alpha 0 adds no color error, because it shows nothing.
@@ -38,48 +39,43 @@ namespace Brian.FrameVideo
         /// <summary>The size of a BC7 block.</summary>
         public const int BlockBytes = FrameVideoBc7Decoder.BlockBytes;
 
-        /// <summary>The size of one block's pixels as <see cref="Apply"/> reads them: 16 RGBA32 pixels, 4 rows of 4.</summary>
+        /// <summary>One block's pixels: 16 RGBA32 pixels, 4 rows of 4.</summary>
         public const int BlockPixelBytes = FrameVideoBlockPacker.BlockPixelBytes;
 
         /// <summary>The block's own bytes, in half bytes: 16 literal bytes.</summary>
         public const int OwnHalfBytes = 32;
 
-        /// <summary>A copy of a block further back than the one just before, in half bytes: one LZ4 match, about 2 bytes.</summary>
+        /// <summary>A copy further back, in half bytes: one LZ4 match of about 2 bytes.</summary>
         public const int CopyHalfBytes = 4;
 
-        /// <summary>A copy of the block just before, in half bytes: about half a byte, as it usually extends the match before it.</summary>
+        /// <summary>A copy of the block just before, in half bytes, as it extends the match.</summary>
         public const int RunHalfBytes = 1;
 
-        /// <summary>Lambda counts in this many steps per unit, so lambda 16 weighs one byte saved as one unit of squared error.</summary>
+        /// <summary>Lambda steps per unit, so lambda 16 weighs one byte as one unit of error.</summary>
         public const int LambdaSteps = 16;
 
-        /// <summary>The weight of one unit of squared error in a cost. It is 2 x <see cref="LambdaSteps"/>, because lambda counts in sixteenths and the costs in half bytes.</summary>
+        /// <summary>The weight of squared error, because lambda counts sixteenths and costs count half bytes.</summary>
         const int ErrorWeight = 2 * LambdaSteps;
 
-        /// <summary>The ring of decoded blocks: a power of two above <see cref="Window"/>, so the window and the current block never share a slot.</summary>
+        /// <summary>The ring of decoded blocks, a power of two above <see cref="Window"/>, so slots never clash.</summary>
         const int Ring = 128;
 
-        /// <summary>A mask bit above the 16 pixels' bits, set for a block in the reserved mode, so a valid block's mask never equals it.</summary>
+        /// <summary>A mask bit for the reserved mode, so no valid block matches it.</summary>
         const uint ReservedMask = 1u << 16;
 
-        /// <summary>
-        /// The scratch that <see cref="Apply"/> needs: the premultiplied decodes and alpha-zero masks of the blocks in the window and of the block being chosen,
-        /// one block's plain decode, and its premultiplied target pixels.
-        /// </summary>
+        /// <summary>The scratch that <see cref="Apply"/> needs, for the decodes of the ring and of the current block.</summary>
         public const int ScratchBytes = Ring * BlockPixelBytes + Ring * sizeof(uint) + 2 * BlockPixelBytes;
 
-        /// <summary>
-        /// Returns the lambda, in sixteenths, for a video's Compression Strength. It is the strength itself, so strength 16 is lambda 1, and 0 or less skips the pass.
-        /// </summary>
+        /// <summary>Returns the lambda in sixteenths for a Compression Strength, which is the strength itself.</summary>
         public static int LambdaOf(int compressionStrength)
         {
             return Math.Max(0, compressionStrength);
         }
 
-        /// <summary>
-        /// Rewrites <paramref name="blocks"/> in place. Each block keeps its own bytes or takes the bytes of an earlier block as they are by then, whichever costs least.
-        /// A tie keeps the block's own bytes. Returns how many blocks changed their bytes.
-        /// </summary>
+        /// <summary>Rewrites <paramref name="blocks"/> in place, and returns how many changed their bytes.</summary>
+        /// <remarks>
+        /// Each block keeps its own bytes or takes an earlier block's bytes as they are by then, whichever costs least. A tie keeps the block's own bytes.
+        /// </remarks>
         /// <param name="blocks">The frame's stored BC7 blocks, back to back, in stream order.</param>
         /// <param name="pixels">The pixels that the encoder compressed each block from, <see cref="BlockPixelBytes"/> per block, in the same order.</param>
         /// <param name="blockCount">The number of stored blocks.</param>
@@ -123,7 +119,7 @@ namespace Brian.FrameVideo
                     if (masks[fromSlot] != ownMask)
                         continue;
 
-                    // Stop counting the error at this bound, because past it the copy can't cost less than best.
+                    // Stop counting at the bound, because past it the copy can't win.
                     int bound = (int)Math.Min(int.MaxValue, (best - floor + ErrorWeight - 1) / ErrorWeight);
                     int error = ErrorBelow(ring + fromSlot * BlockPixelBytes, target, bound);
                     long cost = (long)ErrorWeight * error + floor;
@@ -156,9 +152,7 @@ namespace Brian.FrameVideo
             return changed;
         }
 
-        /// <summary>
-        /// Premultiplies 16 RGBA32 pixels. Red, green and blue each become <c>(c * a + 127) / 255</c>, and alpha stays. Alpha 255 leaves a color as it is.
-        /// </summary>
+        /// <summary>Premultiplies 16 RGBA32 pixels as <c>(c * a + 127) / 255</c>, and keeps alpha.</summary>
         public static void Premultiply(byte* rgba, byte* result)
         {
             for (int i = 0; i < BlockPixelBytes; i += 4)
@@ -197,10 +191,8 @@ namespace Brian.FrameVideo
             return mask;
         }
 
-        /// <summary>
-        /// Returns <see cref="Error"/>, but may stop after any row of 4 pixels once the sum reaches <paramref name="bound"/>.
-        /// Then it returns that partial sum, which is at least <paramref name="bound"/>. Below the bound, it returns the whole error.
-        /// </summary>
+        /// <summary>Returns <see cref="Error"/>, but may stop once the sum reaches <paramref name="bound"/>.</summary>
+        /// <remarks>It stops only after a row of 4 pixels, and returns that partial sum, at least <paramref name="bound"/>. Below the bound, it returns the whole error.</remarks>
         static int ErrorBelow(byte* a, byte* b, int bound)
         {
             int sum = 0;

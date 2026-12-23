@@ -4,16 +4,16 @@ using UnityEngine.Rendering;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Tests <see cref="FrameVideoBc7Decoder"/> against Unity's own BC7 decode, on 1,024 pseudo-random blocks per mode.
-    /// Random blocks give every mode, partition, rotation and index selection, which Unity's encoder alone might never write.
+    /// <summary>Tests <see cref="FrameVideoBc7Decoder"/> against Unity's own BC7 decode, on random blocks.</summary>
+    /// <remarks>
+    /// 1,024 pseudo-random blocks per mode give every mode, partition, rotation and index selection, which Unity's encoder alone might never write.
     /// Modes 0 and 2 appeared in neither BC7 study clip.
-    /// </summary>
+    /// </remarks>
     public unsafe class FrameVideoBc7DecoderEditorTests
     {
         const int BlocksPerMode = 1024;
 
-        // One block per row of blocks, so block i covers rows 4i to 4i + 3.
+        // Block i covers pixel rows 4i to 4i + 3.
         const int Width = 4;
         const int Height = 4 * BlocksPerMode;
 
@@ -69,7 +69,7 @@ namespace Brian.FrameVideo.Tests
             return texture;
         }
 
-        /// <summary>Compares every block's 16 pixels, row by row, with Unity's, and names the first block that differs.</summary>
+        /// <summary>Compares every block's pixels with Unity's, and names the first that differs.</summary>
         static void AssertMatches(byte[] blocks, Color32[] unity, int mode)
         {
             Assert.AreEqual(Width * Height, unity.Length);

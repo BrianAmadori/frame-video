@@ -37,7 +37,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_OpaqueFrame_KeepsOnlyTheContentBlockAndRebuildsItInPlace()
         {
-            // A 16x8 black frame (4x2 blocks) with white only in block 1 (x 4..7, bottom row) bakes to BC1 with that one block stored.
+            // A 16x8 black frame with white only in block 1 stores just that block.
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             string streamPath = Path.Combine(folder, "Opaque.fvstream");
 
@@ -55,7 +55,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_FrameWithAlpha_BakesToBc7AndKeepsTheRestTransparent()
         {
-            // An 8x8 transparent frame with one opaque red block at the top right bakes to BC7 with only that block stored.
+            // An 8x8 clear frame with one opaque red block stores just that block.
             byte[] frame = Frame(8, 8, Transparent, 4, 4, 4, Red);
             string streamPath = Path.Combine(folder, "Alpha.fvstream");
 
@@ -86,7 +86,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
         {
-            // A 6x6 frame with a white top-right square pads to 8x8, and the repeated edges fill only block 3.
+            // A 6x6 frame pads to 8x8, and its repeated edges fill only block 3.
             byte[] frame = Frame(6, 6, Black, 4, 4, 2, White);
             string streamPath = Path.Combine(folder, "Padded.fvstream");
 
@@ -107,7 +107,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_StreamFileLockedForAMoment_WritesItOnceFreed()
         {
-            // Another process holds the first bake's stream for 300 ms, like an antivirus scan, and the second bake waits it out.
+            // Another process holds the stream for 300 ms, like an antivirus scan.
             string streamPath = Path.Combine(folder, "Locked.fvstream");
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
@@ -134,7 +134,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_Canceled_DeletesThePartialStreamAndKeepsTheEarlierBakeResult()
         {
-            // A cancel during a second bake deletes its stream file, and the frame video keeps the first bake result.
+            // A canceled second bake deletes its file and keeps the first result.
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, Path.Combine(folder, "Baked.fvstream")));
             Assert.AreEqual(1, video.frameCount);
@@ -160,7 +160,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_TestPattern_BakesEveryFrameAtTheVideosOwnRateAndSize()
         {
-            // A 2-second 32x16 test pattern at 10 fps, with frame rate 0, bakes to 20 opaque BC1 frames of 32x16 at 10 fps.
+            // A 2 s pattern at 10 fps, with frame rate 0, bakes 20 frames.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern.mkv");
             video.frameRate = 0;
@@ -178,7 +178,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_RequestedFrameRate_BakesAtThatRateInsteadOfTheVideos()
         {
-            // A 2-second test pattern at 25 fps, baked at frame rate 10, gives 2 x 10 = 20 frames at 10 fps, not 50.
+            // A 2 s pattern at 25 fps, baked at 10, gives 20 frames, not 50.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=25 -t 2", "pattern25.mkv");
             video.frameRate = 10;
@@ -193,7 +193,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_RateAboveTheSources_StoresEachRepeatedFrameOnce()
         {
-            // Baking 10 fps at 20 fps gives 40 frames with at most 20 stored, and ffmpeg's rounding picks the pairs.
+            // 10 fps baked at 20 gives 40 frames with at most 20 stored.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern10.mkv");
             string streamPath = Path.Combine(folder, "Pattern10.fvstream");
@@ -222,7 +222,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_WhiteTopRightQuarter_ReadsBackWithTheTopRowsOnTop()
         {
-            // ffmpeg draws the white top-right quarter from the top down, and it must read back on top in Unity's bottom-up rows.
+            // ffmpeg draws from the top down, so white must read back on top.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i color=c=black:s=32x16:r=10:d=1,drawbox=x=16:y=0:w=16:h=8:color=white:t=fill", "quarter.mkv");
             string streamPath = Path.Combine(folder, "Quarter.fvstream");
@@ -256,7 +256,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_PackedBlocks_CompressAsTheyWouldInTheirWholeFrame()
         {
-            // Blocks 0 and 3, packed into a chunk, compress byte for byte as in their whole frame.
+            // Packed blocks must compress as they would in their whole frame.
             byte[] frame = new byte[8 * 8 * 4];
             for (int y = 0; y < 8; y++)
             {
@@ -295,7 +295,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_DecodingInTheBackground_WritesTheSameStreamAsDecodingInline()
         {
-            // The 2-second 32x16 test pattern at 10 fps bakes to the same 20 frames, byte for byte, either way.
+            // The pattern bakes to the same 20 frames either way.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pipelined.mkv");
             string backgroundStream = Path.Combine(folder, "Background.fvstream");
@@ -308,7 +308,7 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(File.ReadAllBytes(inlineStream), File.ReadAllBytes(backgroundStream));
         }
 
-        // The BC1 frames run past one 262,144-block chunk, the frame counts aren't multiples of 4 threads, and frame 5 repeats frame 4.
+        // BC1 frames span two chunks, and frame 5 repeats frame 4.
         [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Lz4)]
         [TestCase(true, 256, 128, 7, FrameVideoLosslessPass.Lz4)]
         [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Boludin)]
@@ -332,7 +332,7 @@ namespace Brian.FrameVideo.Tests
                 Assert.AreEqual(expectedCompression, header.compression);
                 Assert.AreEqual(header.frameSizes[4], header.frameSizes[5]);
 
-                // The gradients compress, so packing shrinks at least one frame, and the comparison covers packed frames.
+                // The gradients compress, so at least one frame is packed.
                 bool hasPackedFrame = false;
                 for (int i = 0; i < frameCount; i++)
                 {
@@ -346,7 +346,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        // The 23 BC1 frames run past one chunk, so frames take blocks and pixels from two, and frame 5 repeats frame 4.
+        // 23 BC1 frames span two chunks, and frame 5 repeats frame 4.
         [Test]
         public unsafe void BakeFrames_CompressionStrength_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
         {
@@ -357,7 +357,7 @@ namespace Brian.FrameVideo.Tests
             Assert.Greater(changedBlocks, 0, "the pass changed no block, so the test compares nothing");
         }
 
-        // BC7 frames with alpha: the stream is the plain bake's blocks after the BC7 pass at the strength's lambda, on one thread or four.
+        // BC7 with alpha: the plain blocks after the BC7 pass, on one thread or four.
         [Test]
         public unsafe void BakeFrames_CompressionStrengthOnBc7_WritesThePlainBlocksAfterTheBc7PassOverTheirOwnPixels()
         {
@@ -371,11 +371,11 @@ namespace Brian.FrameVideo.Tests
 
         unsafe delegate int PassCall(byte* blocks, byte* pixels, int count, byte* scratch);
 
-        /// <summary>
-        /// Bakes the pattern frames plain, then at <paramref name="strength"/> on one thread and on four. Checks that the two RDO bakes are the same file,
-        /// smaller than the plain one, and that each frame is the plain frame's blocks after <paramref name="pass"/> over their own pixels.
-        /// Returns how many blocks the pass changed.
-        /// </summary>
+        /// <summary>Checks a bake at <paramref name="strength"/> against the plain bake after <paramref name="pass"/>. Returns how many blocks changed.</summary>
+        /// <remarks>
+        /// The RDO bake runs on one thread and on four. Both must be the same file, smaller than the plain one,
+        /// and each frame must be the plain frame's blocks after the pass over their own pixels.
+        /// </remarks>
         int AssertBakeIsPlainBlocksAfterPass(int width, int height, int frameCount, bool hasAlpha, int strength, PassCall pass, int scratchBytes)
         {
             List<byte[]> frames = PatternFrames(width, height, frameCount, hasAlpha);
@@ -406,7 +406,7 @@ namespace Brian.FrameVideo.Tests
                     int mapLength = FrameVideoBlockMap.Read(plainData, plainSize, plainHeader.blockCount, stored);
                     int storedCount = (plainSize - mapLength) / plainHeader.blockSize;
 
-                    // Each stored block's 16 pixels, in stream order, from the frame as baked: a whole number of blocks, so no padding.
+                    // Each stored block's 16 pixels, in stream order.
                     byte[] pixels = new byte[storedCount * FrameVideoBlockPacker.BlockPixelBytes];
                     int next = 0;
                     for (int block = 0; block < stored.Length; block++)
@@ -476,10 +476,8 @@ namespace Brian.FrameVideo.Tests
             return File.ReadAllBytes(streamPath);
         }
 
-        /// <summary>
-        /// Returns frames of diagonal gradients that move a pixel per frame, with a black band where no block is stored, and frame 5 a copy of frame 4.
-        /// With alpha, the gradient's alpha runs across each row.
-        /// </summary>
+        /// <summary>Returns diagonal gradient frames, with a black band and frame 5 a copy of frame 4.</summary>
+        /// <remarks>The gradients move a pixel per frame, and the band has no stored block. With alpha, the gradient's alpha runs across each row.</remarks>
         static List<byte[]> PatternFrames(int width, int height, int frameCount, bool hasAlpha)
         {
             List<byte[]> frames = new List<byte[]>(frameCount);
@@ -518,7 +516,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FfmpegProcess_DisposedWithFramesUnread_StopsReadingAhead()
         {
-            // After one frame, the read-ahead waits for a free buffer like a canceled bake, and Dispose must end that wait.
+            // Dispose must end the read-ahead's wait for a free buffer.
             string ffmpegPath = FindFfmpegOrIgnore(out string _);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=64x32:rate=30 -t 10", "long.mkv");
             byte[] frame = new byte[64 * 32 * 4];
@@ -534,7 +532,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FfmpegProcess_DecodingAMissingFile_EndsTheFramesAndReportsFfmpegsError()
         {
-            // ffmpeg exits without opening its frame output when the source doesn't exist. The frames end at once, and the exit code says why.
+            // ffmpeg exits at once for a missing source, and the exit code says why.
             string ffmpegPath = FindFfmpegOrIgnore(out string _);
             string missingPath = Path.Combine(folder, "missing.mkv");
             byte[] frame = new byte[64 * 32 * 4];
@@ -579,7 +577,7 @@ namespace Brian.FrameVideo.Tests
 
         string MakeVideo(string ffmpegPath, string inputArguments, string fileName)
         {
-            // FFV1 is lossless and built into ffmpeg, so the hard edges come back exact and no codec library is needed.
+            // FFV1 is lossless and built into ffmpeg, so hard edges come back exact.
             string videoPath = Path.Combine(folder, fileName);
             ProcessStartInfo startInfo = new ProcessStartInfo(ffmpegPath, $"-y -v error -nostdin {inputArguments} -c:v ffv1 \"{videoPath}\"")
             {

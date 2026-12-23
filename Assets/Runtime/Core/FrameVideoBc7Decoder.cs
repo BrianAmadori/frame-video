@@ -22,7 +22,7 @@ namespace Brian.FrameVideo
         /// <summary>The size of one decoded block: 16 RGBA32 pixels, 4 rows of 4.</summary>
         public const int BlockPixelBytes = 64;
 
-        // The layout of each mode, one value per mode 0 to 7 in each table.
+        // One value per mode 0 to 7 in each table.
         static readonly byte[] Subsets = { 3, 2, 3, 2, 1, 1, 1, 2 };
         static readonly byte[] PartitionBits = { 4, 6, 6, 6, 0, 0, 0, 6 };
         static readonly byte[] RotationBits = { 0, 0, 0, 0, 2, 2, 0, 0 };
@@ -34,7 +34,7 @@ namespace Brian.FrameVideo
         static readonly byte[] IndexBits = { 3, 3, 2, 2, 2, 2, 4, 2 };
         static readonly byte[] SecondIndexBits = { 0, 0, 0, 0, 3, 2, 0, 0 };
 
-        // The interpolation weights out of 64 for 2-, 3- and 4-bit indices, at offsets 0, 4 and 12.
+        // Weights out of 64 for 2-, 3- and 4-bit indices, at offsets 0, 4 and 12.
         static readonly byte[] Weights =
         {
             0, 21, 43, 64,
@@ -42,7 +42,7 @@ namespace Brian.FrameVideo
             0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64,
         };
 
-        // The subset of each pixel in the 64 two-subset partitions, 16 pixels each, row by row.
+        // Each pixel's subset in the 64 two-subset partitions, row by row.
         static readonly byte[] Partitions2 =
         {
             0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1,
@@ -219,10 +219,8 @@ namespace Brian.FrameVideo
             15, 15, 15, 15, 3, 15, 15, 8,
         };
 
-        /// <summary>
-        /// Decodes one BC7 block into 16 RGBA32 pixels, 4 rows of 4. Returns false for the reserved mode (a first byte of 0),
-        /// whose pixels come out (0, 0, 0, 0). Every other block decodes and returns true.
-        /// </summary>
+        /// <summary>Decodes one BC7 block into 16 RGBA32 pixels, and returns false for the reserved mode.</summary>
+        /// <remarks>The reserved mode has a first byte of 0, and its pixels come out (0, 0, 0, 0).</remarks>
         public static bool Decode(byte* block, byte* rgba)
         {
             int first = block[0];
@@ -251,7 +249,7 @@ namespace Brian.FrameVideo
             int rotation = (int)Bits(low, high, ref position, RotationBits[mode]);
             int indexSelection = (int)Bits(low, high, ref position, IndexSelectionBits[mode]);
 
-            // Up to 3 subsets x 2 endpoints x RGBA, endpoint e of subset s at (2 * s + e) * 4.
+            // Endpoint e of subset s starts at (2 * s + e) * 4, as RGBA.
             int* endpoints = stackalloc int[24];
             int endpointCount = 2 * subsets;
             int colorBits = ColorBits[mode];
@@ -326,7 +324,7 @@ namespace Brian.FrameVideo
                 secondIndices[pixel] = secondIndexBits > 0 ? (byte)Bits(low, high, ref position, pixel == 0 ? secondIndexBits - 1 : secondIndexBits) : (byte)0;
             }
 
-            // Pick the index and the bit count for colors and alpha. Mode 4's index selection swaps the two.
+            // Mode 4's index selection swaps the color and alpha indices.
             byte* colorIndices = indices;
             byte* alphaIndices = indices;
             int colorIndexBits = indexBits;
@@ -402,7 +400,7 @@ namespace Brian.FrameVideo
             return value;
         }
 
-        /// <summary>Reads <paramref name="count"/> bits, up to 8, from bit <paramref name="position"/> of the 128-bit block, and moves past them.</summary>
+        /// <summary>Reads up to 8 bits of the 128-bit block, and moves past them.</summary>
         static uint Bits(ulong low, ulong high, ref int position, int count)
         {
             if (count == 0)
@@ -421,7 +419,7 @@ namespace Brian.FrameVideo
             return (uint)(value & mask);
         }
 
-        /// <summary>Appends a P-bit below each channel's stored bits, and below alpha's when the mode stores alpha.</summary>
+        /// <summary>Appends a P-bit below each channel's stored bits, alpha's included when stored.</summary>
         static void AddPBit(int* color, int bit, int alphaBits)
         {
             color[0] = color[0] << 1 | bit;
