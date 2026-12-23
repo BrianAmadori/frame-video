@@ -11,13 +11,16 @@ using UnityEngine.Networking;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds the ffmpeg and ffprobe executables that encodes and bakes run, and installs a pinned ffmpeg build on Windows.
+    /// Finds ffmpeg and ffprobe, and installs a pinned ffmpeg build on Windows.
+    /// </summary>
+    /// <remarks>
     /// It looks at the path set in Preferences > Frame Video first, then at the install folder, then at the PATH.
     /// ffmpeg runs only in the editor and never ships with the game.
-    /// </summary>
+    /// </remarks>
     public static class FrameVideoFfmpeg
     {
-        /// <summary>The ffmpeg version that the installer downloads. Bakes made with the same version give the same frames on every machine.</summary>
+        /// <summary>The ffmpeg version that the installer downloads.</summary>
+        /// <remarks>Bakes made with the same version give the same frames on every machine.</remarks>
         public const string Version = "9.1";
 
         /// <summary>The official Windows release build by gyan.dev, as published on its GitHub release page.</summary>
@@ -32,16 +35,16 @@ namespace Brian.FrameVideo
         const string PreferencesPage = "Preferences/Frame Video";
         const string DialogTitle = "Frame Video needs ffmpeg";
 
-        /// <summary>Folders that Homebrew and most package managers install to. A Unity started from the macOS Dock doesn't have them on its PATH.</summary>
+        /// <summary>Folders that package managers install to, which a Unity started from the macOS Dock lacks on its PATH.</summary>
         static readonly string[] UnixFolders = { "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin" };
 
         /// <summary>Where <see cref="TryFind"/> found ffmpeg, or where its search stopped.</summary>
         public enum Location
         {
-            /// <summary>Not found. Preferences has no path set, and neither the install folder nor the PATH holds ffmpeg.</summary>
+            /// <summary>Not found in the install folder or on the PATH, with no Preferences path set.</summary>
             None,
 
-            /// <summary>The path set in Preferences > Frame Video. The search stops there even when the path has no ffmpeg.</summary>
+            /// <summary>The path set in Preferences, where the search stops even when it has no ffmpeg.</summary>
             Preferences,
 
             /// <summary>The folder that the installer puts ffmpeg in.</summary>
@@ -51,13 +54,13 @@ namespace Brian.FrameVideo
             Path,
         }
 
-        /// <summary>True once the user turned down the install in this editor session, so automatic bakes don't ask again.</summary>
+        /// <summary>True once the user turned down the install this session, so automatic bakes don't ask again.</summary>
         static bool IsInstallDeclined;
 
         /// <summary>
-        /// Finds ffmpeg or offers to install it like <see cref="FindOrOfferInstall"/>, even when the user turned the install down earlier in the session.
-        /// Call it when the user just asked for the install, as with an Install button.
+        /// Finds ffmpeg or offers to install it like <see cref="FindOrOfferInstall"/>, even after the user turned it down.
         /// </summary>
+        /// <remarks>Call it when the user just asked for the install, as with an Install button.</remarks>
         public static bool FindOrAskToInstall(out string ffmpegPath, out string ffprobePath)
         {
             IsInstallDeclined = false;
@@ -65,9 +68,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// The ffmpeg executable, or the folder that holds it, set in Preferences > Frame Video. Empty when the user set none.
-        /// Drops surrounding spaces and quotes, so a path pasted with Explorer's Copy as path works.
+        /// The ffmpeg executable, or its folder, set in Preferences > Frame Video. Empty when none is set.
         /// </summary>
+        /// <remarks>Drops surrounding spaces and quotes, so a path pasted with Explorer's Copy as path works.</remarks>
         public static string PreferencePath
         {
             get => Unquote(EditorPrefs.GetString(PathPreferenceKey, ""));
@@ -113,7 +116,7 @@ namespace Brian.FrameVideo
             string preference = PreferencePath;
             if (!string.IsNullOrEmpty(preference))
             {
-                // Stop at the Preferences path even when it has no ffmpeg, because a wrong path is a mistake to fix.
+                // Stop here even without ffmpeg, so the user fixes a wrong path.
                 location = Location.Preferences;
                 return TryFindIn(PreferenceFolder(preference), out ffmpegPath, out ffprobePath);
             }
@@ -151,9 +154,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Finds ffmpeg and ffprobe. When they're missing, asks the user to install them (on Windows) or explains how to (elsewhere).
-        /// Returns false when ffmpeg is still missing. Never asks in batch mode, or after the user turned the install down this session.
+        /// Finds ffmpeg and ffprobe, or asks the user to install them. Returns false when either is still missing.
         /// </summary>
+        /// <remarks>
+        /// On Windows it offers the install, and elsewhere it explains how to install them.
+        /// Never asks in batch mode, or after the user turned the install down this session.
+        /// </remarks>
         public static bool FindOrOfferInstall(out string ffmpegPath, out string ffprobePath)
         {
             if (TryFind(out ffmpegPath, out ffprobePath, out Location location))
@@ -204,17 +210,20 @@ namespace Brian.FrameVideo
             return TryFind(out ffmpegPath, out ffprobePath, out location);
         }
 
-        /// <summary>The answers of <see cref="HasFilter"/> by ffmpeg path and filter name, kept because each question runs ffmpeg.</summary>
+        /// <summary>The answers of <see cref="HasFilter"/> by path and filter, kept because each question runs ffmpeg.</summary>
         static readonly Dictionary<string, bool> FilterAnswers = new Dictionary<string, bool>();
 
-        /// <summary>When set, <see cref="HasFilter"/> answers with it instead of asking ffmpeg, so a test can play an ffmpeg that lacks a filter.</summary>
+        /// <summary>When set, <see cref="HasFilter"/> answers with it, so a test can play an ffmpeg that lacks a filter.</summary>
         internal static Func<string, string, bool> hasFilterForTests;
 
         /// <summary>
-        /// Returns true when the ffmpeg at <paramref name="ffmpegPath"/> has the filter <paramref name="filterName"/>, such as zscale (only builds with libzimg have it).
+        /// Returns true when the ffmpeg at <paramref name="ffmpegPath"/> has the filter <paramref name="filterName"/>, such as zscale.
+        /// </summary>
+        /// <remarks>
+        /// Only builds with libzimg have zscale.
         /// Reads ffmpeg's filter list once per path and filter, and keeps the answer for the editor session.
         /// Returns false when ffmpeg can't list its filters.
-        /// </summary>
+        /// </remarks>
         public static bool HasFilter(string ffmpegPath, string filterName)
         {
             if (hasFilterForTests != null)
@@ -242,9 +251,10 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns true when <paramref name="filterList"/>, the output of ffmpeg -filters, names <paramref name="filterName"/>.
-        /// A filter's line holds its flags, its name, its inputs and outputs (such as V->V), then its description, so the name is the second word.
-        /// The name must match whole, so scale isn't zscale.
         /// </summary>
+        /// <remarks>
+        /// The name is the second word of a filter's line, after its flags. It must match whole, so scale isn't zscale.
+        /// </remarks>
         internal static bool ListsFilter(string filterList, string filterName)
         {
             string[] lines = filterList.Split('\n');
@@ -253,7 +263,7 @@ namespace Brian.FrameVideo
             {
                 string[] words = lines[i].Split(new[] { ' ', '\t', '\r' }, StringSplitOptions.RemoveEmptyEntries);
 
-                // Skip the legend above the list, because it has no inputs and outputs such as V->V.
+                // Skip the legend, which lacks inputs and outputs such as V->V.
                 bool isFilterLine = words.Length >= 3 && words[2].Contains("->");
                 if (isFilterLine && words[1] == filterName)
                     return true;
@@ -263,10 +273,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Downloads the pinned ffmpeg build, checks its SHA-256, and extracts ffmpeg.exe and ffprobe.exe into <see cref="InstallFolder"/>.
-        /// Shows a progress bar that the user can cancel. Returns false when the install is canceled or fails, and says why in a dialog.
-        /// Windows only.
+        /// Downloads the pinned ffmpeg build, checks its SHA-256, and extracts ffmpeg and ffprobe into <see cref="InstallFolder"/>.
         /// </summary>
+        /// <remarks>
+        /// Windows only. Shows a progress bar that the user can cancel.
+        /// Returns false when the install is canceled or fails. A failure says why in a dialog.
+        /// </remarks>
         public static bool Install()
         {
             const string ProgressTitle = "Installing ffmpeg";
@@ -292,14 +304,14 @@ namespace Brian.FrameVideo
                 Directory.CreateDirectory(extractFolder);
                 ExtractExecutables(zipPath, extractFolder);
 
-                // Move the whole folder in at once, so TryFind never finds a half-written install.
+                // Move the folder in whole, so TryFind never finds a half-written install.
                 if (Directory.Exists(InstallFolder))
                     Directory.Delete(InstallFolder, true);
 
                 Directory.Move(extractFolder, InstallFolder);
                 Debug.Log($"Installed ffmpeg {Version} into {InstallFolder}.");
 
-                // Offer to bake the frame videos that were imported while ffmpeg was missing.
+                // Offer to bake the videos imported while ffmpeg was missing.
                 EditorApplication.delayCall += FrameVideoImports.OfferWhenIdle;
                 return true;
             }
@@ -438,9 +450,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the folder that a Preferences path names, which is the path itself or the folder of the ffmpeg executable.
-        /// Returns null for an empty path, or for one with characters that a path can't hold.
+        /// Returns the folder that a Preferences path names, which is the path itself or the ffmpeg executable's folder.
         /// </summary>
+        /// <returns>The folder, or null for an empty path or one with characters that a path can't hold.</returns>
         static string PreferenceFolder(string preference)
         {
             if (string.IsNullOrEmpty(preference))

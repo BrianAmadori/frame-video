@@ -8,32 +8,37 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Imports a video file as a frame video. The import bakes the video's frames, and the file's main object is a <see cref="FrameVideo"/>.
+    /// Imports a video file as a <see cref="FrameVideo"/>, and bakes its frames.
+    /// </summary>
+    /// <remarks>
     /// It imports every file in a format that Unity doesn't import, such as .mkv. Those bake on import unless they are over <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>.
     /// A file that Unity imports, such as an .mp4 or a .gif, uses it once its importer is set to Frame Video.
     /// Set it in the importer dropdown of the file's inspector, with Assets > Create > Frame Video, or with <see cref="AssetDatabase.SetImporterOverride{T}"/>.
     /// The bake settings live in the video's .meta file, and the stream file among Unity's import results.
-    /// </summary>
+    /// </remarks>
     // Leave out .ts, because TypeScript files use it.
-    // Rename an MPEG-TS video to .m2ts, or remux it with ffmpeg -i in.ts -c copy out.m2ts.
+    // Remux an MPEG-TS video with ffmpeg -i in.ts -c copy out.m2ts.
     [ScriptedImporter(ImporterVersion,
         new[] { "mkv", "flv", "m2ts", "mxf", "apng" },                          // Unity imports none of these
         new[] { "asf", "avi", "dv", "m4v", "mov", "mp4", "mpg", "mpeg",
                 "ogv", "vp8", "webm", "wmv", "gif" })]                          // Unity imports these: opt in per file
     public sealed class FrameVideoImporter : ScriptedImporter
     {
-        /// <summary>The extensions (without the dot) of the formats that Unity doesn't import. This importer imports their files by default.</summary>
+        /// <summary>The extensions (without the dot) that this importer imports by default, as Unity doesn't import them.</summary>
         internal static readonly string[] DefaultExtensions = typeof(FrameVideoImporter).GetCustomAttribute<ScriptedImporterAttribute>().fileExtensions ?? new string[0];
 
-        /// <summary>The extensions (without the dot) of the formats that Unity imports. This importer imports their files once it is set as their importer.</summary>
+        /// <summary>The extensions (without the dot) that Unity imports, which use this importer only once it is set.</summary>
         internal static readonly string[] OverrideExtensions = typeof(FrameVideoImporter).GetCustomAttribute<ScriptedImporterAttribute>().overrideFileExtensions ?? new string[0];
 
         /// <summary>
-        /// Must change whenever an import writes different frames from the same video and settings, because a new value makes Unity bake every frame video again.
+        /// Must change whenever an import writes different frames from the same video and settings.
+        /// </summary>
+        /// <remarks>
+        /// A new value makes Unity bake every frame video again.
         /// It follows the stream version without motion, so a new format for those streams re-bakes every video.
         /// It doesn't follow version 5, because that version only adds motion, which bakes only when a video's settings turn it on.
         /// Raise the last digits for a bake change within one format.
-        /// </summary>
+        /// </remarks>
         const int ImporterVersion = FrameVideoStreamFormat.VersionWithoutMotion * 1000 + 3;
 
         /// <summary>The identifier of the frame video among the import's objects.</summary>
@@ -131,9 +136,11 @@ namespace Brian.FrameVideo
         };
 
         /// <summary>
-        /// Returns true when the asset at <paramref name="assetPath"/> is a video file that imports as a frame video.
-        /// That is a file in a format that Unity doesn't import (unless another importer is set for it), or one whose importer is set to Frame Video.
+        /// Returns true when the file at <paramref name="assetPath"/> imports as a frame video.
         /// </summary>
+        /// <remarks>
+        /// That is a file in a format that Unity doesn't import (unless another importer is set for it), or one whose importer is set to Frame Video.
+        /// </remarks>
         public static bool IsImportedBy(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath))
@@ -146,7 +153,7 @@ namespace Brian.FrameVideo
             return HasDefaultExtension(assetPath);
         }
 
-        /// <summary>Returns true when <paramref name="path"/> names a file in a format that Unity doesn't import, which this importer imports by default.</summary>
+        /// <summary>Returns true when <paramref name="path"/> has an extension that this importer imports by default.</summary>
         public static bool HasDefaultExtension(string path)
         {
             string extension = Path.GetExtension(path ?? "").TrimStart('.').ToLowerInvariant();
@@ -154,8 +161,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns true when the video file at <paramref name="assetPath"/> is in a format that this importer imports by default,
-        /// and is larger than <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>.
+        /// Returns true when the video file at <paramref name="assetPath"/> has a default extension and is larger than <see cref="FrameVideoImports.bakeOnImportLimitBytes"/>.
         /// </summary>
         public static bool IsOverBakeOnImportLimit(string assetPath)
         {
@@ -167,10 +173,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns true when the import leaves the video file at <paramref name="assetPath"/> unbaked for its size.
+        /// Returns true when the import leaves the file at <paramref name="assetPath"/> unbaked for its size.
+        /// </summary>
+        /// <remarks>
         /// That is when the file is over the bake-on-import limit and the user hasn't asked for its bake yet.
         /// Clicking Bake in its inspector bakes it, and every import after that bakes it too.
-        /// </summary>
+        /// </remarks>
         public static bool IsHeldByBakeOnImportLimit(string assetPath)
         {
             bool isApproved = AssetImporter.GetAtPath(assetPath) is FrameVideoImporter importer && importer.bakeApproved;
@@ -178,9 +186,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Writes the .meta file of the video file at <paramref name="videoFile"/>, which isn't imported yet, so its first import uses this importer
-        /// instead of Unity's video importer. Returns the GUID that it gave the file.
+        /// Writes the .meta file of a video file that isn't imported yet, so its first import uses this importer.
         /// </summary>
+        /// <returns>The GUID that it gave the file.</returns>
         /// <param name="videoFile">The video file's full path, inside the project's Assets folder.</param>
         internal static string WriteMeta(string videoFile)
         {
@@ -196,7 +204,7 @@ namespace Brian.FrameVideo
             string guid = AssetDatabase.AssetPathToGUID(ctx.assetPath);
             bool hasFfmpeg = FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _);
 
-            // Probe on every import, so a video that doesn't bake (such as one over the bake-on-import limit) shows its rate too.
+            // Probe every import, so an unbaked video still shows its rate.
             float sourceFramesPerSecond = 0;
             if (hasFfmpeg)
                 sourceFramesPerSecond = ProbeFramesPerSecond(ffprobePath, ctx.assetPath);
@@ -218,12 +226,11 @@ namespace Brian.FrameVideo
             }
             else if (FrameVideoImports.NeedsWrapFromSource(ctx.assetPath, this))
             {
-                // Don't bake a GIF yet, because FrameVideoGifWrap sets its wrap right after this import.
-                // A bake that the user forced waits for the next import.
+                // Wait for FrameVideoGifWrap to set the wrap, and keep a forced bake for the next import.
             }
             else if (guid == FrameVideoImports.deferredBakeGuid)
             {
-                // Don't bake yet, because this new video's settings come next and the import that follows bakes it with them.
+                // Don't bake yet, because the next import brings this new video's settings and bakes it.
             }
             else if (!FrameVideoImports.CanBake(guid, out bool isForced))
             {
@@ -232,11 +239,10 @@ namespace Brian.FrameVideo
             else if (!isForced && !bakeApproved && IsOverBakeOnImportLimit(ctx.assetPath))
             {
                 // Leave a large file unbaked until the user clicks Bake.
-                // From then on, bakeApproved in the .meta makes every import bake it.
             }
             else
             {
-                // Bake to a temp file and copy it only once every frame is baked, so a canceled or failed bake leaves no stream file.
+                // Bake to a temp file first, so a canceled or failed bake leaves no stream file.
                 string tempPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
 
                 try
@@ -253,13 +259,13 @@ namespace Brian.FrameVideo
                         string outputPath = ctx.GetOutputArtifactFilePath(FrameVideoStreamFormat.FileExtension.TrimStart('.'));
                         FrameVideoFileRetry.WhileLocked(() => File.Copy(tempPath, outputPath, true));
 
-                        // Measure the file that the build copies, after every pass, so a pass added later can't make it stale.
+                        // Measure the copied file, so a new pass can't make it stale.
                         video.streamBytes = new FileInfo(outputPath).Length;
                     }
                 }
                 catch (Exception exception)
                 {
-                    // Keep an unbaked frame video, or the file would have no main object and its references would read Missing.
+                    // Keep an unbaked frame video, or references to the file read Missing.
                     ctx.LogImportError($"{ctx.assetPath} isn't baked: {exception.GetType().Name}: {exception.Message}");
                     DestroyImmediate(video);
                     video = MakeUnbaked();
@@ -275,8 +281,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the source's own frame rate, as the bake reads it, or 0 when ffprobe can't read the file. The bake that follows logs why.
+        /// Returns the source's own frame rate, or 0 when ffprobe can't read the file.
         /// </summary>
+        /// <remarks>Reads the rate as the bake does, and the bake that follows logs why a read failed.</remarks>
         static float ProbeFramesPerSecond(string ffprobePath, string assetPath)
         {
             try
@@ -291,9 +298,9 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// Forgets the stream files found for frame videos whenever assets import, because an import writes its stream file to a new path.
-    /// Edit-mode surfaces then read the new frames on their next update.
+    /// Forgets the stream files found for frame videos whenever assets import, because an import writes a new path.
     /// </summary>
+    /// <remarks>Edit-mode surfaces then read the new frames on their next update.</remarks>
     class FrameVideoImportWatcher : AssetPostprocessor
     {
         static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths)

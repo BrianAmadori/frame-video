@@ -6,10 +6,13 @@ using UnityEditor;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Finds and makes the frame videos of a source. A frame video is the main object of a video file once <see cref="FrameVideoImporter"/> imports it.
-    /// A video file is any file with an extension that <see cref="FrameVideoImporter"/> takes.
-    /// An image folder (PNG, JPG, TGA, TIFF or EXR images) counts as a source too, and is first encoded into a video file beside it.
+    /// Finds and makes the frame videos of a source, a video file or an image folder.
     /// </summary>
+    /// <remarks>
+    /// A frame video is the main object of a video file once <see cref="FrameVideoImporter"/> imports it.
+    /// A video file is any file with an extension that <see cref="FrameVideoImporter"/> takes.
+    /// An image folder is first encoded into a video file beside it.
+    /// </remarks>
     public static class FrameVideoSources
     {
         static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr" };
@@ -18,9 +21,11 @@ namespace Brian.FrameVideo
         static readonly string[] VideoExtensions = WithDots(FrameVideoImporter.DefaultExtensions, FrameVideoImporter.OverrideExtensions);
 
         /// <summary>
-        /// True when the asset at <paramref name="assetPath"/> is a video file, a file whose extension <see cref="FrameVideoImporter"/> takes (a GIF too).
-        /// A video that Unity fails to import counts too, such as one under 48x48 pixels on Windows, because ffmpeg decodes it for the bake.
+        /// True when the asset at <paramref name="assetPath"/> is a file with an extension that <see cref="FrameVideoImporter"/> takes.
         /// </summary>
+        /// <remarks>
+        /// A GIF counts too. So does a video that Unity fails to import, such as one under 48x48 pixels on Windows, because ffmpeg decodes it for the bake.
+        /// </remarks>
         public static bool IsVideoFile(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath))
@@ -47,7 +52,7 @@ namespace Brian.FrameVideo
             return extensions.ToArray();
         }
 
-        /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one PNG, JPG, TGA, TIFF or EXR image.</summary>
+        /// <summary>True when <paramref name="assetPath"/> is a folder that holds at least one image file.</summary>
         public static bool IsImageFolder(string assetPath)
         {
             bool isFolder = !string.IsNullOrEmpty(assetPath) && AssetDatabase.IsValidFolder(assetPath);
@@ -57,9 +62,7 @@ namespace Brian.FrameVideo
             return ListImages(assetPath).Count > 0;
         }
 
-        /// <summary>
-        /// True when a frame video can come from the asset at <paramref name="assetPath"/>: a video file, or a folder of images to encode first.
-        /// </summary>
+        /// <summary>True when a frame video can come from the asset at <paramref name="assetPath"/>, a video file or an image folder.</summary>
         public static bool IsSource(string assetPath)
         {
             return IsVideoFile(assetPath) || IsImageFolder(assetPath);
@@ -96,15 +99,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns what the pixels of <paramref name="images"/> (the images of one folder) hold, from the first image's extension.
-        /// That is <see cref="ImageColor.Linear"/> for EXR, which holds linear light in floats, and <see cref="ImageColor.Srgb"/> for the rest.
+        /// Returns <see cref="ImageColor.Linear"/> when the first of <paramref name="images"/> is an EXR, and <see cref="ImageColor.Srgb"/> otherwise.
         /// </summary>
         public static ImageColor ImageColorOf(IReadOnlyList<string> images)
         {
             if (images.Count == 0)
                 return ImageColor.Srgb;
 
-            // Check only the extension, because every EXR decodes to linear floats and the other image types never do.
+            // Check only the extension, as only EXR images hold linear floats.
             bool isExr = string.Equals(Path.GetExtension(images[0]), ".exr", StringComparison.OrdinalIgnoreCase);
             if (isExr)
                 return ImageColor.Linear;
@@ -113,7 +115,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the full file system path of the asset or folder at <paramref name="assetPath"/>, inside a package too.
+        /// Returns the full file system path of the asset or folder at <paramref name="assetPath"/>, packages included.
         /// </summary>
         public static string PhysicalPath(string assetPath)
         {
@@ -121,8 +123,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the frame video of every video file that <see cref="FrameVideoImporter"/> imports, in the project and its packages.
-        /// They come ordered by asset path.
+        /// Returns, by asset path, the frame video of every video file that <see cref="FrameVideoImporter"/> imports, packages included.
         /// </summary>
         public static List<FrameVideo> FindAll()
         {
@@ -150,8 +151,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the first frame video, by asset path, that was encoded from the image folder at <paramref name="folderPath"/>.
-        /// Returns null when there is none.
+        /// Returns the first frame video, by asset path, that was encoded from <paramref name="folderPath"/>, or null when there is none.
         /// </summary>
         public static FrameVideo FindEncodedFrom(string folderPath)
         {
@@ -171,12 +171,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Hands <paramref name="onReady"/> the frame video that comes from the source at <paramref name="sourcePath"/>.
+        /// Hands <paramref name="onReady"/> the frame video of the source at <paramref name="sourcePath"/>, and makes it when needed.
+        /// </summary>
+        /// <remarks>
         /// A video file is its own frame video. Its importer is set to <see cref="FrameVideoImporter"/> when needed, and it bakes at once unless it's baked.
-        /// An image folder hands over the frame video encoded from it. When there is none, it opens <see cref="FrameVideoEncodeWizard"/>,
+        /// An image folder without an encoded frame video opens <see cref="FrameVideoEncodeWizard"/>,
         /// which calls <paramref name="onReady"/> once the encode and the bake are done.
         /// A canceled or failed bake still hands over the frame video, unbaked. A canceled wizard never calls <paramref name="onReady"/>.
-        /// </summary>
+        /// </remarks>
         public static void FindOrCreate(string sourcePath, Action<FrameVideo> onReady)
         {
             if (AssetDatabase.IsValidFolder(sourcePath))
@@ -200,7 +202,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the asset path of the first source (a video file or an image folder) among <paramref name="objects"/>, or null when there is none.
+        /// Returns the asset path of the first source among <paramref name="objects"/>, or null when there is none.
         /// </summary>
         public static string FindSource(IReadOnlyList<UnityEngine.Object> objects)
         {

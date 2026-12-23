@@ -3,10 +3,12 @@ using UnityEngine;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Holds every bake setting of a frame video, to carry them from its importer's settings to the <see cref="FrameVideo"/>.
+    /// Carries every bake setting of a frame video from its importer to the <see cref="FrameVideo"/>.
+    /// </summary>
+    /// <remarks>
     /// It isn't serialized. The importer and the frame video keep fields with the same names, which the .meta file and the asset store.
     /// A new setting needs one field here and one on each side, and the tests fail until all three agree.
-    /// </summary>
+    /// </remarks>
     internal struct FrameVideoBakeSettings
     {
         public int maxSize;

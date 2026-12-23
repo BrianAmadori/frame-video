@@ -5,10 +5,11 @@ using UnityEngine;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Asks for the frame rate, the quality and (for EXR images) the exposure of an image folder's encode. Then encodes the folder into a video beside it,
-    /// bakes it, and opens <see cref="FrameVideoEncodeReviewWindow"/> to compare the frame video with the images when it is baked.
-    /// </summary>
+    /// <summary>Asks for an image folder's encode settings, then encodes the folder into a video beside it and bakes it.</summary>
+    /// <remarks>
+    /// The settings are the frame rate, the quality and, for EXR images, the exposure.
+    /// Once the video is baked, it opens <see cref="FrameVideoEncodeReviewWindow"/> to compare the frame video with the images.
+    /// </remarks>
     class FrameVideoEncodeWizard : ScriptableWizard
     {
         [Tooltip("The frames per second the images play at.")]
@@ -24,7 +25,7 @@ namespace Brian.FrameVideo
         [Range(-FrameVideoImageEncoder.MaxExposure, FrameVideoImageEncoder.MaxExposure)]
         public float exposure;
 
-        /// <summary>True when the folder holds EXR images, which are the only ones that the exposure applies to.</summary>
+        /// <summary>True when the folder holds EXR images, the only ones that the exposure applies to.</summary>
         bool isLinear;
 
         SerializedObject fields;
@@ -71,7 +72,7 @@ namespace Brian.FrameVideo
 
         void OnWizardCreate()
         {
-            // Encode and bake on the next editor update, because their progress bars can't run inside the wizard's GUI pass.
+            // Encode later, because progress bars can't run inside the wizard's GUI pass.
             string encodedFolder = folderPath;
             float encodedRate = frameRate;
             int encodedQuality = quality;

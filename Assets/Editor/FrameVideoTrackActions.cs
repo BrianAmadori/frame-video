@@ -9,9 +9,11 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Adds a clip from a video file to the selected Frame Video tracks, at the playhead.
-    /// The clip plays the file's own frame video. A file that doesn't import as a frame video yet is set to import as one, which bakes it.
-    /// The track's menu offers this because Timeline takes a dropped frame video by itself, but not a dropped video file or folder.
     /// </summary>
+    /// <remarks>
+    /// A file that doesn't import as a frame video yet is set to import as one, which bakes it.
+    /// The track's menu offers this because Timeline takes a dropped frame video by itself, but not a dropped video file or folder.
+    /// </remarks>
     [MenuEntry("Add Frame Video From Video File...")]
     class AddFrameVideoFromVideoFile : TrackAction
     {
@@ -39,8 +41,8 @@ namespace Brian.FrameVideo
 
     /// <summary>
     /// Adds a clip from an image folder to the selected Frame Video tracks, at the playhead.
-    /// It reuses the frame video encoded from that folder, or opens the encode wizard, which encodes the images into a video file and bakes it.
     /// </summary>
+    /// <remarks>It reuses the frame video encoded from that folder, or opens the encode wizard.</remarks>
     [MenuEntry("Add Frame Video From Image Folder...")]
     class AddFrameVideoFromImageFolder : TrackAction
     {
@@ -72,10 +74,9 @@ namespace Brian.FrameVideo
     public static class FrameVideoTrackClips
     {
         /// <summary>
-        /// Adds a clip that shows <paramref name="video"/> to <paramref name="track"/>, starting at <paramref name="start"/> seconds.
-        /// The clip takes the video's name and length, but a clip whose video isn't baked keeps Timeline's default length.
-        /// The creation is one undo step.
+        /// Adds a clip that shows <paramref name="video"/> to <paramref name="track"/>, starting at <paramref name="start"/> seconds, in one undo step.
         /// </summary>
+        /// <remarks>The clip takes the video's name and length, but a clip whose video isn't baked keeps Timeline's default length.</remarks>
         public static TimelineClip AddClip(FrameVideoTrack track, FrameVideo video, double start)
         {
             TimelineClip clip = track.CreateClip<FrameVideoClip>();
@@ -104,7 +105,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the project path of a full file system path, such as Assets/Videos/Embers.mp4, or an empty string outside the project.
+        /// Returns the project path of a full path, or an empty string outside the project.
         /// </summary>
         internal static string ProjectPathOf(string fullPath)
         {
@@ -112,12 +113,11 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Adds a clip of the frame video that comes from <paramref name="sourcePath"/> to each Frame Video track, at the playhead.
-        /// Finds or makes the frame video through <see cref="FrameVideoSources.FindOrCreate"/>.
+        /// Adds a clip of the frame video from <paramref name="sourcePath"/> to each Frame Video track, at the playhead.
         /// </summary>
         internal static bool AddFromSource(IEnumerable<TrackAsset> tracks, string sourcePath)
         {
-            // Read the start now, because an image folder's encode wizard finishes later and the playhead may move.
+            // Read the start now, as the wizard may finish after the playhead moves.
             List<TrackAsset> trackList = tracks.ToList();
             double start = PlayheadTime(trackList);
 
@@ -135,7 +135,7 @@ namespace Brian.FrameVideo
             return true;
         }
 
-        /// <summary>Returns the time of the Timeline window's playhead, or the end of the tracks' last clip when the window has no director.</summary>
+        /// <summary>Returns the Timeline window's playhead time, or the tracks' end when the window has no director.</summary>
         static double PlayheadTime(IEnumerable<TrackAsset> tracks)
         {
             if (TimelineEditor.inspectedDirector != null)

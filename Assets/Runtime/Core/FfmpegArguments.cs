@@ -11,9 +11,7 @@ namespace Brian.FrameVideo
     /// </summary>
     public static class FfmpegArguments
     {
-        /// <summary>
-        /// How a process splits its command line into arguments, which decides how we quote a path.
-        /// </summary>
+        /// <summary>How a process splits its command line, which decides how we quote a path.</summary>
         public enum CommandLineRules
         {
             /// <summary>Windows: backslashes escape only before a double quote.</summary>
@@ -35,20 +33,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Returns the ffprobe arguments that print, as JSON, the first video stream of <paramref name="sourcePath"/>
-        /// and the container's duration.
-        /// </summary>
+        /// <summary>Returns the ffprobe arguments that print, as JSON, the first video stream and the duration.</summary>
         public static string Probe(string sourcePath, CommandLineRules rules)
         {
             return $"-v error -select_streams v:0 -show_streams -show_format -of json {Quote(sourcePath, rules)}";
         }
 
-        /// <summary>
-        /// Returns the ffmpeg arguments that decode the first video stream of <paramref name="sourcePath"/> (the one that <see cref="Probe"/> describes).
-        /// They write raw RGBA frames of <paramref name="width"/> x <paramref name="height"/> pixels at <paramref name="frameRate"/>, to standard output
-        /// or to <paramref name="outputPath"/>, with the bottom row first as Unity orders a texture's rows.
-        /// </summary>
+        /// <summary>Returns the ffmpeg arguments that decode the first video stream to RGBA frames, bottom row first.</summary>
         /// <param name="sourcePath">The video file to decode.</param>
         /// <param name="frameRate">The output frame rate as ffmpeg reads it: a number such as 30 or 12.5, or a fraction such as 30000/1001.</param>
         /// <param name="width">The output frame width in pixels.</param>
@@ -77,15 +68,12 @@ namespace Brian.FrameVideo
                 return arguments.ToString();
             }
 
-            // Skip ffmpeg's own 32 KB output buffer, so each frame reaches the reader in large pieces.
+            // Skip ffmpeg's 32 KB buffer, so frames reach the reader in large pieces.
             arguments.Append(" -avioflags direct -y ").Append(Quote(outputPath, rules));
             return arguments.ToString();
         }
 
-        /// <summary>
-        /// The color tags of an encoded video: BT.601 with limited range. ffmpeg assumes this matrix for an untagged video,
-        /// so a decoder that ignores the tags still gets the same RGB back.
-        /// </summary>
+        /// <summary>The color tags of an encoded video: BT.601 with limited range, which ffmpeg also assumes for an untagged video.</summary>
         const string ColorTags = "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range tv";
 
         /// <summary>The highest CRF that H.264 takes, and the quality scale that <see cref="EncodeImages"/> reads.</summary>
@@ -96,12 +84,13 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the ffmpeg arguments that encode a numbered image sequence into one video, and report progress on standard output.
-        /// Opaque images become H.264 in 4:2:0. Images with alpha become VP9 with alpha, which only a .webm holds.
-        /// An odd width or height grows by one column or row at the right or the bottom, because 4:2:0 needs even sizes.
-        /// The added pixels repeat the edge next to them, so the padding blends into the picture.
-        /// The encode leaves out <paramref name="droppedFrames"/> and keeps the times of the rest. A decode at <paramref name="frameRate"/>
-        /// then shows the frame before each dropped one again, as an exact copy.
         /// </summary>
+        /// <remarks>
+        /// Opaque images become H.264 in 4:2:0, and images with alpha become VP9 with alpha, which only a .webm holds.
+        /// An odd width or height grows by one column or row at the right or the bottom, repeating the edge, because 4:2:0 needs even sizes.
+        /// The encode leaves out <paramref name="droppedFrames"/> but keeps the times of the rest,
+        /// so a decode at <paramref name="frameRate"/> shows the frame before each dropped one again.
+        /// </remarks>
         /// <param name="inputPattern">The images, numbered from 0 with six digits, such as C:/Temp/%06d.png.</param>
         /// <param name="width">The images' width in pixels.</param>
         /// <param name="height">The images' height in pixels.</param>
@@ -117,9 +106,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the ffmpeg arguments of the overload without <paramref name="color"/>, plus the color step for linear float images such as EXR.
-        /// With a color step, ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
+        /// Returns the ffmpeg arguments of the overload without <paramref name="color"/>, plus the color step for linear images such as EXR.
         /// </summary>
+        /// <remarks>With a color step, ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.</remarks>
         /// <param name="color">The step from linear light to sRGB, or null for images that already hold display color.</param>
         public static string EncodeImages(string inputPattern, int width, int height, string frameRate, int quality, bool hasAlpha, IReadOnlyList<int> droppedFrames, LinearToSrgb color, string outputPath, CommandLineRules rules)
         {
@@ -138,19 +127,18 @@ namespace Brian.FrameVideo
             if (isOddSize)
                 filters = $"pad={width + addedColumns}:{height + addedRows}:0:0,fillborders=right={addedColumns}:bottom={addedRows}:mode=smear," + filters;
 
-            // Put the color step before the pad, so the padding repeats sRGB pixels.
-            // The frames stay float until scale turns them into YUV.
+            // Put color before the pad, so the padding repeats sRGB floats.
             if (color != null)
                 filters = LinearToSrgbFilters(color) + "," + filters;
 
-            // Put select first, so its frame number n counts the images as they are numbered.
+            // Select first, so its frame number n counts the images as numbered.
             bool dropsFrames = droppedFrames.Count > 0;
             if (dropsFrames)
                 filters = SelectAllBut(droppedFrames) + "," + filters;
 
             arguments.Append(" -vf ").Append(Quote(filters, rules));
 
-            // Keep the gaps with -fps_mode vfr, or ffmpeg fills each one with a copy that the encoder compresses again.
+            // Keep the gaps, or ffmpeg fills each with a copy to compress again.
             if (dropsFrames)
                 arguments.Append(" -fps_mode vfr");
 
@@ -173,17 +161,15 @@ namespace Brian.FrameVideo
             return arguments.ToString();
         }
 
-        /// <summary>
-        /// The filters that bring any EXR (half or float, with or without alpha) to 32-bit float RGBA without clipping light above 1.
-        /// zscale makes the change because swscale clips floats to 1 whenever it changes the pixel format. Any chain that reads EXR light starts with these.
-        /// </summary>
+        /// <summary>The filters that bring any EXR to 32-bit float RGBA without clipping light above 1.</summary>
+        /// <remarks>
+        /// zscale makes the change because swscale clips floats to 1 whenever it changes the pixel format.
+        /// Any chain that reads EXR light starts with these.
+        /// </remarks>
         public const string LinearFloatFilters = "zscale,format=gbrapf32le";
 
-        /// <summary>
-        /// Returns the filters that turn linear float frames into sRGB float frames: <see cref="LinearFloatFilters"/>, then unpremultiply when
-        /// <see cref="LinearToSrgb.unpremultiplies"/>, then the exposure, then the sRGB curve through lut1d and <see cref="SrgbCube"/>.
-        /// ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
-        /// </summary>
+        /// <summary>Returns the filters that turn linear float frames into sRGB float frames.</summary>
+        /// <remarks>ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.</remarks>
         public static string LinearToSrgbFilters(LinearToSrgb step)
         {
             StringBuilder filters = new StringBuilder(LinearFloatFilters).Append(',');
@@ -191,7 +177,7 @@ namespace Brian.FrameVideo
             if (step.unpremultiplies)
                 filters.Append("unpremultiply=inplace=1,");
 
-            // One exposure filter takes at most 3 stops either way, so a larger exposure chains 3-stop filters and ends with the rest.
+            // An exposure filter takes at most 3 stops, so larger exposures chain several.
             float remaining = step.exposure;
             while (Math.Abs(remaining) > MaxExposureStep)
             {
@@ -210,16 +196,14 @@ namespace Brian.FrameVideo
 
         static void AppendExposure(StringBuilder filters, float stops)
         {
-            // black=0 keeps each filter a plain multiply, so chained steps add up exactly.
-            // Three decimals at most, with a dot in any culture.
+            // black=0 keeps each filter a plain multiply, so chained steps add up.
             filters.Append("exposure=exposure=").Append(stops.ToString("0.###", CultureInfo.InvariantCulture)).Append(":black=0,");
         }
 
         /// <summary>
-        /// Returns the ffmpeg arguments that decode every image of the ffconcat list at <paramref name="concatListPath"/> in order, one frame each.
-        /// They write raw RGBA with the bottom row first, to standard output or to <paramref name="outputPath"/>.
-        /// With <paramref name="color"/>, linear images go through that color step first, and ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.
+        /// Returns the ffmpeg arguments that decode the images of an ffconcat list in order, one raw RGBA frame each, bottom row first.
         /// </summary>
+        /// <remarks>With <paramref name="color"/>, ffmpeg must run in the folder that holds <see cref="SrgbCube.FileName"/>.</remarks>
         /// <param name="concatListPath">The list, as <see cref="ConcatList"/> writes it.</param>
         /// <param name="color">The step from linear light to sRGB, or null to decode the pixels as they are.</param>
         /// <param name="outputPath">Where the frames go, such as a named pipe. Null for standard output.</param>
@@ -233,7 +217,7 @@ namespace Brian.FrameVideo
                 filters = LinearToSrgbFilters(color) + "," + filters;
 
             arguments.Append(" -vf ").Append(Quote(filters, rules));
-            // passthrough keeps one frame per image at the times that the list gives, without filling in or dropping frames.
+            // Keep one frame per image at the list's times.
             arguments.Append(" -fps_mode passthrough -f rawvideo -pix_fmt rgba");
 
             if (outputPath == null)
@@ -247,10 +231,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the text of an ffconcat list of <paramref name="images"/>, in order. Each image gets a file line, with the path in single quotes
-        /// and any single quote in it written as '\'', then a duration line. The duration line must be there because an image has no duration
-        /// of its own, and without one ffmpeg gives several images the same time and drops some of them.
+        /// Returns the text of an ffconcat list of <paramref name="images"/>, in order, with a file line and a duration line per image.
         /// </summary>
+        /// <remarks>
+        /// A single quote in a path becomes '\''.
+        /// The duration line must be there, or ffmpeg gives several images the same time and drops some of them.
+        /// </remarks>
         public static string ConcatList(IReadOnlyList<string> images)
         {
             StringBuilder list = new StringBuilder("ffconcat version 1.0\n");
@@ -288,12 +274,12 @@ namespace Brian.FrameVideo
             return frameRate.ToString("R", CultureInfo.InvariantCulture);
         }
 
-        /// <summary>
-        /// Returns <paramref name="argument"/> as one command-line argument under <paramref name="rules"/>.
+        /// <summary>Returns <paramref name="argument"/> as one command-line argument under <paramref name="rules"/>.</summary>
+        /// <remarks>
         /// On Windows, an empty argument or one with a space, a tab or a double quote is wrapped in double quotes.
         /// Its double quotes are escaped, and so are the backslashes before them or before the closing quote. Any other argument comes back as it is.
         /// On Unix, every argument is wrapped in double quotes, with its double quotes, backslashes, dollar signs and backticks escaped.
-        /// </summary>
+        /// </remarks>
         public static string Quote(string argument, CommandLineRules rules)
         {
             if (rules == CommandLineRules.Unix)
@@ -327,7 +313,7 @@ namespace Brian.FrameVideo
             if (!needsQuotes)
                 return argument;
 
-            // Backslashes count as escapes only before a double quote or the closing quote.
+            // Backslashes escape only before a double quote or the closing quote.
             StringBuilder quoted = new StringBuilder("\"");
             int backslashes = 0;
 

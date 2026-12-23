@@ -8,11 +8,13 @@ using Object = UnityEngine.Object;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Encodes an image folder (PNG, JPG, TGA, TIFF or EXR images) into one video file beside it, which a frame video then bakes from.
-    /// Opaque images become an H.264 .mp4, and images with alpha a VP9 .webm. The images go in natural order, at the frame rate asked for.
-    /// EXR images hold linear light, which an exposure and the sRGB curve turn into display color first.
-    /// The folder stays until the user moves it to the trash from <see cref="FrameVideoEncodeReviewWindow"/>.
+    /// Encodes an image folder into one video file beside it, which a frame video bakes.
     /// </summary>
+    /// <remarks>
+    /// Opaque images become an H.264 .mp4, and images with alpha a VP9 .webm. The images go in natural order.
+    /// EXR images go through an exposure and the sRGB curve first.
+    /// The folder stays until the user moves it to the trash from <see cref="FrameVideoEncodeReviewWindow"/>.
+    /// </remarks>
     public static class FrameVideoImageEncoder
     {
         const string ProgressTitle = "Encoding images to video";
@@ -26,19 +28,17 @@ namespace Brian.FrameVideo
         /// <summary>The highest exposure that the user can set, in stops either way.</summary>
         public const float MaxExposure = 8;
 
-        /// <summary>Counts the ffmpeg runs that <see cref="FindAlpha"/> starts to decode images, so a test can check that it skips them.</summary>
+        /// <summary>Counts the ffmpeg decodes that <see cref="FindAlpha"/> starts, so a test can check that it skips them.</summary>
         internal static int alphaDecodeCount;
 
-        /// <summary>
-        /// The longest ffmpeg command line that an encode passes, safely under the 32,767 characters that Windows allows.
-        /// The list of repeated images to leave out is what makes it long, at about 12 characters per image.
-        /// </summary>
+        /// <summary>The longest ffmpeg command line that an encode passes, under the 32,767 characters that Windows allows.</summary>
+        /// <remarks>The list of repeated images to leave out makes it long, at about 12 characters per image.</remarks>
         const int MaxArgumentsLength = 30000;
 
-        /// <summary>The H.264 CRF of an encode unless Preferences > Frame Video sets another. It is visually lossless for most effects.</summary>
+        /// <summary>The default H.264 CRF of an encode, visually lossless for most effects.</summary>
         public const int DefaultQuality = 12;
 
-        /// <summary>The H.264 CRF that a new encode starts at, set in Preferences > Frame Video. Lower is better quality and a larger file.</summary>
+        /// <summary>The H.264 CRF that a new encode starts at, set in Preferences > Frame Video. Lower is better and larger.</summary>
         public static int preferredQuality
         {
             get => Mathf.Clamp(EditorPrefs.GetInt(QualityPreferenceKey, DefaultQuality), 0, FfmpegArguments.MaxQuality);
@@ -46,13 +46,16 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Encodes the image folder at <paramref name="folderPath"/> into a video file that imports as a frame video, and bakes it.
-        /// With <paramref name="video"/>, the new encode replaces its video file and keeps its GUID, so every reference to the frame video stays.
-        /// When the images gained or lost alpha, the file first takes the other container's extension.
-        /// Without it, the video goes beside the folder as &lt;Folder&gt;.mp4 (or .webm), with a number added when the name is taken.
-        /// The encode settings go into the video's importer settings, and the bake settings that the user set stay.
-        /// Shows progress bars that the user can cancel. Returns the frame video, baked or not, or null when the encode was canceled or failed.
+        /// Encodes the image folder at <paramref name="folderPath"/> into a video file, and bakes it.
         /// </summary>
+        /// <remarks>
+        /// With <paramref name="video"/>, the new encode replaces its video file and keeps its GUID, so references to the frame video stay.
+        /// When the images gained or lost alpha, the file first takes the other container's extension.
+        /// Without it, the video goes beside the folder as &lt;Folder&gt;.mp4 or .webm, numbered when the name is taken.
+        /// The encode settings go into the video's importer settings. The bake settings that the user set stay.
+        /// Shows progress bars that the user can cancel.
+        /// </remarks>
+        /// <returns>The frame video, baked or not, or null when the encode was canceled or failed.</returns>
         /// <param name="folderPath">The image folder's asset path.</param>
         /// <param name="frameRate">The frames per second the images play at.</param>
         /// <param name="quality">The H.264 CRF, from 0 to 51.</param>
@@ -98,7 +101,7 @@ namespace Brian.FrameVideo
             string previousVideoPath = EncodedVideoPathOf(video);
             string folderGuid = AssetDatabase.AssetPathToGUID(folderPath);
 
-            // Pick the asset path first, so the progress bar and errors name the file that the user will see.
+            // Pick the path first, so progress and errors name the final file.
             string videoPath;
             if (previousVideoPath == null)
                 videoPath = AssetDatabase.GenerateUniqueAssetPath(folderPath + extension);
@@ -107,7 +110,7 @@ namespace Brian.FrameVideo
             else
                 videoPath = AssetDatabase.GenerateUniqueAssetPath(Path.ChangeExtension(previousVideoPath, extension).Replace('\\', '/'));
 
-            // Encode into a scratch folder, so a canceled or failed encode leaves the earlier video file as it was.
+            // Encode elsewhere first, so a canceled or failed encode keeps the earlier file.
             string scratchFolder = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             string scratchFile = Path.Combine(scratchFolder, Path.GetFileName(videoPath));
 
@@ -145,14 +148,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Copies the new encode at <paramref name="scratchFile"/> into the project as <paramref name="videoPath"/>, a video file that imports
-        /// as a frame video. Bakes it once, with the encode settings. Returns its frame video, baked or not.
+        /// Imports the new encode as <paramref name="videoPath"/>, bakes it once, and returns its frame video, baked or not.
         /// </summary>
         static FrameVideo ImportNewEncode(string scratchFile, string videoPath, EncodeSettings settings)
         {
             string videoFile = FrameVideoSources.PhysicalPath(videoPath);
 
-            // Write the .meta first, because a video file in Assets without one would import as a VideoClip.
+            // Write the .meta first, or the file would import as a VideoClip.
             string guid = FrameVideoImporter.WriteMeta(videoFile);
 
             try
@@ -166,7 +168,7 @@ namespace Brian.FrameVideo
                 throw;
             }
 
-            // Skip the bake of the first import, because the encode settings come next and their import bakes the video once.
+            // Skip this import's bake, as the next import with the encode settings bakes.
             FrameVideoImports.deferredBakeGuid = guid;
 
             try
@@ -182,12 +184,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Replaces the earlier encode at <paramref name="previousVideoPath"/> with the new one at <paramref name="scratchFile"/>,
-        /// and bakes it with the encode settings.
-        /// Renames the file to <paramref name="videoPath"/> when the container changes, and keeps its GUID, so every reference to its frame video stays.
+        /// Replaces the earlier encode with the new one, and bakes it with the encode settings.
+        /// </summary>
+        /// <remarks>
+        /// Renames the file to <paramref name="videoPath"/> when the container changes, and keeps its GUID, so references to its frame video stay.
         /// When that bake doesn't finish, the earlier encode comes back with its name and its settings.
         /// Returns the frame video, baked or not, or null when the rename fails.
-        /// </summary>
+        /// </remarks>
         static FrameVideo ReplaceEncode(string scratchFile, string previousVideoPath, string videoPath, EncodeSettings settings)
         {
             FrameVideoImporter previousImporter = (FrameVideoImporter)AssetImporter.GetAtPath(previousVideoPath);
@@ -219,20 +222,20 @@ namespace Brian.FrameVideo
 
             FrameVideoFileRetry.WhileLocked(() => File.Copy(backupFile, FrameVideoSources.PhysicalPath(previousVideoPath), true));
 
-            // Don't force this bake, because after a cancel the earlier encode must wait for its Bake button.
+            // Don't force this bake, so after a cancel it waits for the Bake button.
             return ImportWithEncodeSettings(previousVideoPath, previousSettings, false);
         }
 
         /// <summary>
-        /// Renames the video file at <paramref name="fromPath"/> to <paramref name="toPath"/>, keeping its GUID and .meta, without baking its content.
-        /// Returns true when the paths are the same or the rename worked. Logs why it failed otherwise.
+        /// Renames the video file at <paramref name="fromPath"/> to <paramref name="toPath"/> without baking it.
+        /// Returns false and logs why when the rename fails.
         /// </summary>
         static bool MoveVideoFile(string fromPath, string toPath)
         {
             if (fromPath == toPath)
                 return true;
 
-            // Hold off the bake, as a rename can import the file again before its new content is copied in.
+            // Hold off the bake, as a rename can import the old content.
             FrameVideoImports.deferredBakeGuid = AssetDatabase.AssetPathToGUID(fromPath);
             string error;
 
@@ -252,14 +255,14 @@ namespace Brian.FrameVideo
             return false;
         }
 
-        /// <summary>
-        /// Records the encode settings in the importer settings of the video file at <paramref name="videoPath"/>, then imports it, which bakes it.
+        /// <summary>Records the encode settings in the importer settings, and imports the file to bake it.</summary>
+        /// <remarks>
         /// With <paramref name="forcesBake"/>, it bakes even while baking is paused, for an encode the user asked for.
         /// Returns its frame video, baked or not.
-        /// </summary>
+        /// </remarks>
         static FrameVideo ImportWithEncodeSettings(string videoPath, EncodeSettings encode, bool forcesBake)
         {
-            // Set the fields through SerializedObject, because a field set directly never reaches the .meta.
+            // Set the fields through SerializedObject, or they never reach the .meta.
             FrameVideoImporter importer = (FrameVideoImporter)AssetImporter.GetAtPath(videoPath);
             SerializedObject settings = new SerializedObject(importer);
             settings.FindProperty(nameof(FrameVideoImporter.encodedFromGuid)).stringValue = encode.folderGuid;
@@ -279,12 +282,14 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Encodes <paramref name="images"/>, in their order, into the video file at <paramref name="videoFile"/>.
-        /// Replaces the file only when the encode succeeds.
-        /// Returns false when the encode is canceled or fails, and logs why it failed.
-        /// Leaves out an image whose file repeats the image before it. The decode at <paramref name="frameRate"/> fills its place with an exact copy
-        /// of the frame before, which the bake stores once (an encoded repeat wouldn't be exact).
-        /// EXR images go through <paramref name="exposure"/> and the sRGB curve first, which needs an ffmpeg with zscale.
+        /// Returns false when the encode fails or is canceled.
         /// </summary>
+        /// <remarks>
+        /// Replaces the file only when the encode succeeds. Logs why a failed encode failed.
+        /// Leaves out an image whose file repeats the image before it. The decode fills its place with an exact copy of the frame before,
+        /// which the bake stores once.
+        /// EXR images go through <paramref name="exposure"/> and the sRGB curve first, which needs an ffmpeg with zscale.
+        /// </remarks>
         public static bool Encode(string ffmpegPath, string ffprobePath, IReadOnlyList<string> images, float frameRate, int quality, bool hasAlpha, float exposure, string videoFile)
         {
             string extension = Path.GetExtension(images[0]).ToLowerInvariant();
@@ -299,17 +304,17 @@ namespace Brian.FrameVideo
                     if (!FrameVideoFfmpeg.HasFilter(ffmpegPath, "zscale"))
                         throw new InvalidDataException(NoZscaleMessage);
 
-                    // Undo EXR's premultiplied alpha only in images with alpha, as opaque images have nothing to divide.
+                    // Unpremultiply only images with alpha, as opaque ones have nothing to divide.
                     color = new LinearToSrgb { exposure = exposure, unpremultiplies = hasAlpha };
                 }
 
                 Directory.CreateDirectory(tempFolder);
 
-                // Write the sRGB table where ffmpeg runs, because lut1d reads it by its bare name and no path needs escaping.
+                // Write the sRGB table where ffmpeg runs, so lut1d takes a bare name.
                 if (color != null)
                     File.WriteAllText(Path.Combine(tempFolder, SrgbCube.FileName), SrgbCube.Text());
 
-                // Copy each image under its place in the natural order, because ffmpeg reads an image sequence by numbered names.
+                // Copy the images to numbered names, which ffmpeg reads as a sequence.
                 for (int i = 0; i < images.Count; i++)
                 {
                     bool isSameKind = IsSameImageKind(Path.GetExtension(images[i]).ToLowerInvariant(), extension);
@@ -323,7 +328,7 @@ namespace Brian.FrameVideo
                 }
 
                 ReadImageSize(ffprobePath, images[0], out int width, out int height);
-                // Double each % in the project's path, because ffmpeg reads every % in the pattern as part of the number format.
+                // Double each % in the path, or ffmpeg reads it as a number format.
                 string pattern = Path.Combine(tempFolder.Replace("%", "%%"), "%06d" + extension);
                 string encodeFrameRate = FfmpegArguments.FormatFrameRate(frameRate);
                 List<int> repeatedImages = FindRepeatedImages(images);
@@ -337,7 +342,7 @@ namespace Brian.FrameVideo
                     arguments = FfmpegArguments.EncodeImages(pattern, width, height, encodeFrameRate, quality, hasAlpha, repeatedImages, color, tempVideo, FfmpegArguments.HostRules);
                 }
 
-                // Count only the encoded frames, because ffmpeg's progress leaves out the repeated images.
+                // Count only the encoded frames, as ffmpeg's progress skips the repeated images.
                 int encodedFrames = images.Count - repeatedImages.Count;
 
                 using (FfmpegProcess ffmpeg = new FfmpegProcess(ffmpegPath, arguments, tempFolder))
@@ -368,11 +373,12 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns the index of each of <paramref name="images"/> whose file holds the same bytes as the image before it, in rising order.
-        /// Never lists the last image, so a video that leaves the listed images out keeps its length.
-        /// A repeat saved with other bytes for the same pixels isn't found, and is encoded like any other image.
-        /// Reads only the images whose file length matches the image before, so a folder without repeats costs one length lookup per image.
+        /// Returns the index of each image whose bytes repeat the image before it, in rising order.
         /// </summary>
+        /// <remarks>
+        /// Never lists the last image, so a video that leaves the listed images out keeps its length.
+        /// A repeat saved with other bytes for the same pixels isn't found.
+        /// </remarks>
         internal static List<int> FindRepeatedImages(IReadOnlyList<string> images)
         {
             List<int> repeated = new List<int>();
@@ -386,6 +392,7 @@ namespace Brian.FrameVideo
                 long length = new FileInfo(images[i]).Length;
                 byte[] current = null;
 
+                // Read the bytes only when the lengths match, to skip reading most images.
                 if (length == previousLength)
                 {
                     if (previous == null)
@@ -418,11 +425,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Returns whether any of <paramref name="images"/> has a pixel that isn't fully opaque, or null when the user canceled the check.
-        /// An image saved without an alpha channel counts as opaque without a check of its pixels.
-        /// PNG and JPG decode in Unity. TGA, TIFF and EXR decode in ffmpeg, all in one run, and only when the first image's pixel format has alpha,
-        /// because a sequence from one export shares its format. Throws <see cref="InvalidDataException"/> when an image can't be read.
+        /// Returns whether any image has a pixel that isn't fully opaque, or null when the user cancels.
         /// </summary>
+        /// <remarks>
+        /// An image saved without an alpha channel counts as opaque without a check of its pixels.
+        /// TGA, TIFF and EXR decode in ffmpeg only when the first image's pixel format has alpha, because a sequence from one export shares its format.
+        /// Throws <see cref="InvalidDataException"/> when an image can't be read.
+        /// </remarks>
         public static bool? FindAlpha(string ffmpegPath, string ffprobePath, IReadOnlyList<string> images)
         {
             if (IsUnityImage(images[0]))
@@ -441,7 +450,7 @@ namespace Brian.FrameVideo
                 string listPath = Path.Combine(listFolder, "images.ffconcat");
                 File.WriteAllText(listPath, FfmpegArguments.ConcatList(images));
 
-                // Decode without the color step, because exposure and the sRGB curve leave alpha as it is.
+                // Decode without the color step, as it leaves alpha as it is.
                 string Arguments(string outputPath)
                 {
                     return FfmpegArguments.DecodeImages(listPath, null, outputPath, FfmpegArguments.HostRules);
@@ -465,7 +474,7 @@ namespace Brian.FrameVideo
                             throw new InvalidDataException($"ffmpeg decoded {i} of the {images.Count} images, and {Path.GetFileName(images[i])} isn't the size of the first.");
                         }
 
-                        // Check the 8-bit alpha, because an alpha of 0.999 rounds to 255 and the video shows it as opaque.
+                        // Check the 8-bit alpha, as 0.999 rounds to 255 and plays as opaque.
                         for (int alpha = 3; alpha < frame.Length; alpha += 4)
                         {
                             if (frame[alpha] < 255)
@@ -520,8 +529,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads the size of <paramref name="image"/>, in Unity for PNG and JPG, and through ffprobe for TGA, TIFF and EXR.
-        /// Throws <see cref="InvalidDataException"/> when the image can't be read.
+        /// Reads the size of <paramref name="image"/> in pixels. Throws <see cref="InvalidDataException"/> when the image can't be read.
         /// </summary>
         internal static void ReadImageSize(string ffprobePath, string image, out int width, out int height)
         {
@@ -550,8 +558,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Probes the TGA, TIFF or EXR file at <paramref name="image"/> with ffprobe. Throws <see cref="InvalidDataException"/> when ffprobe can't read it
-        /// or can't name its pixel format, as with a single-channel float TIFF.
+        /// Probes the TGA, TIFF or EXR file at <paramref name="image"/> with ffprobe.
+        /// Throws <see cref="InvalidDataException"/> when ffprobe can't read it or name its pixel format.
         /// </summary>
         internal static FfmpegProbe ProbeImage(string ffprobePath, string image)
         {
@@ -581,7 +589,7 @@ namespace Brian.FrameVideo
             return extension == ".png" || extension == ".jpg" || extension == ".jpeg";
         }
 
-        /// <summary>Returns the extension of an encoded video: .webm for images with alpha, as only its VP9 keeps alpha, and .mp4 for the rest.</summary>
+        /// <summary>Returns .webm for images with alpha, since only VP9 keeps alpha, and .mp4 otherwise.</summary>
         public static string VideoExtension(bool hasAlpha)
         {
             if (hasAlpha)
@@ -590,10 +598,8 @@ namespace Brian.FrameVideo
             return ".mp4";
         }
 
-        /// <summary>
-        /// Returns the asset path of the video file whose frame video is <paramref name="video"/>, when an earlier encode made it.
-        /// Returns null when there is none, or when the file no longer imports as a frame video.
-        /// </summary>
+        /// <summary>Returns the asset path of an encoded <paramref name="video"/>, or null.</summary>
+        /// <remarks>Returns null when it wasn't encoded, or no longer imports as a frame video.</remarks>
         static string EncodedVideoPathOf(FrameVideo video)
         {
             bool wasEncoded = video != null && !string.IsNullOrEmpty(video.encodedFromGuid);

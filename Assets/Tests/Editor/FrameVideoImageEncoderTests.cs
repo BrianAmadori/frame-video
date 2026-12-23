@@ -49,7 +49,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_ImagesNamedOutOfOrder_PlayInNaturalOrder()
         {
-            // f1, f2, f10, f3 and f4 hold gray 0, 64, 255, 128 and pure red. Natural order is f1, f2, f3, f4, f10.
+            // f1, f2, f10, f3, f4 play as f1, f2, f3, f4, f10.
             Color32[] colors = { Gray(0), Gray(64), Gray(255), Gray(128), new Color32(255, 0, 0, 255) };
             string[] names = { "f1", "f2", "f10", "f3", "f4" };
             List<string> images = WriteImages(folder, names, colors, 16, 8);
@@ -69,7 +69,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_ImagesWithAlpha_GiveAWebmThatKeepsTheAlpha()
         {
-            // 16x8 images, transparent on the left half and opaque white on the right, encode to VP9 with alpha.
+            // Transparent on the left half, opaque white on the right.
             Color32 TransparentLeftHalf(int x, int y)
             {
                 if (x < 8)
@@ -108,7 +108,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeThenBake_OddSize_PadsToEvenWithTheEdgeColorAndBakesTheEvenSize()
         {
-            // 15x9 gray images pad to 16x10 by repeating the gray edge, and bake at 16x10.
+            // 15x9 gray pads to 16x10 with its edge color, and bakes at 16x10.
             List<string> images = WriteImages(folder, new[] { "a0", "a1" }, new[] { Gray(200), Gray(200) }, 15, 9);
             string videoFile = Path.Combine(folder, "Odd.mp4");
             Assert.IsTrue(FrameVideoImageEncoder.Encode(ffmpegPath, ffprobePath, images, 30, 12, false, 0, videoFile));
@@ -139,7 +139,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_AfterEncodingAFolder_PairsEachImageWithItsBakedFrame()
         {
-            // f1, f2, f10, f3 hold gray 0, 64, 255, 128. Frame 2 is f3 on both sides, within H.264 and BC1 rounding.
+            // Frame 2 is f3 on both sides, within H.264 and BC1 rounding.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f1", "f2", "f10", "f3" }, new[] { Gray(0), Gray(64), Gray(255), Gray(128) }, 64, 48);
@@ -165,7 +165,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_VideoTooSmallForUnitysImporter_BakesFromTheFileAnyway()
         {
-            // Unity's Windows video importer refuses 16x8, but the encoded file imports as a frame video from its first import.
+            // Unity's Windows importer refuses 16x8, but the file bakes anyway.
             string imageFolder = AssetFolder + "/Tiny";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "t0", "t1", "t2" }, new[] { Gray(40), Gray(120), Gray(200) }, 16, 8);
@@ -183,7 +183,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_AgainAfterTheBakeRateChanged_KeepsTheImagesRateAndTheBakeRate()
         {
-            // The images play at 30 fps. The author then bakes at 15 fps, and encodes again a quality step better.
+            // Images at 30 fps, baked at 15, encoded again at CRF 11.
             string imageFolder = AssetFolder + "/Rates";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "r0", "r1", "r2", "r3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
@@ -212,7 +212,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_ImagesThatGainedAlpha_RenameTheVideoToWebmAndKeepItsGuid()
         {
-            // Images that gain alpha rename Images.mp4 to Images.webm, which keeps its GUID and every reference, then bake in BC7.
+            // Gaining alpha renames to Images.webm, keeping the GUID, and bakes in BC7.
             string imageFolder = AssetFolder + "/Images";
             string physicalFolder = FrameVideoSources.PhysicalPath(imageFolder);
             Directory.CreateDirectory(physicalFolder);
@@ -239,7 +239,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_AgainButTheBakeIsCanceled_KeepsTheEarlierEncodeAndItsSettings()
         {
-            // Encoding again at CRF 11 is canceled during its bake, so Images.mp4 goes back to the CRF 12 bytes and settings.
+            // A canceled bake puts back the CRF 12 bytes and settings.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "c0", "c1", "c2" }, new[] { Gray(0), Gray(128), Gray(255) }, 64, 48);
@@ -260,7 +260,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_AfterTheVideoImportsAgain_ShowsTheNewImport()
         {
-            // Changing the bake rate imports the video again, which replaces its frame video. The open review follows it to the new one.
+            // A new bake rate reimports the video, and the review follows.
             string imageFolder = AssetFolder + "/Images";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteImages(FrameVideoSources.PhysicalPath(imageFolder), new[] { "f0", "f1", "f2", "f3" }, new[] { Gray(0), Gray(64), Gray(128), Gray(192) }, 64, 48);
@@ -284,7 +284,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindRepeatedImages_RepeatsAndALastRepeat_ListsAllButTheLast()
         {
-            // a, a, b, b, b: images 1 and 3 repeat the image before. Image 4 repeats too, but the last image always stays.
+            // Images 1, 3 and 4 repeat, but the last image always stays.
             string a = WriteImage(Path.Combine(folder, "a.png"), 8, 8, (x, y) => Gray(64));
             string b = WriteImage(Path.Combine(folder, "b.png"), 8, 8, (x, y) => Gray(128));
             List<string> images = new List<string>();
@@ -303,7 +303,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FindRepeatedImages_SameLengthOtherBytes_IsNoRepeat_AndARepeatAfterALengthChangeIsFound()
         {
-            // abc, abd, abd, abcd, abcd, z: images 2 and 4 repeat. Image 1 matches only image 0's length.
+            // Image 1 matches image 0 only in length.
             string[] contents = { "abc", "abd", "abd", "abcd", "abcd", "z" };
             List<string> images = new List<string>();
 
@@ -320,7 +320,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeAndBake_RepeatedImages_BakesEveryFrameAndStoresTheRepeatOnce([Values(false, true)] bool hasAlpha)
         {
-            // Image 1 repeats image 0, so the encode leaves it out and the bake stores it once.
+            // Image 1 repeats image 0, so the encode leaves it out.
             byte alpha = hasAlpha ? (byte)128 : (byte)255;
             Color32[] colors =
             {

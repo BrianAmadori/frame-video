@@ -81,7 +81,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Parse_Ffv1InMkvWithAlphaMode_KeepsItsAlphaAndTheDefaultDecoder()
         {
-            // Trimmed from real ffprobe output for FFV1 in yuva420p inside an .mkv: Matroska adds the alpha_mode tag to any stream with alpha.
+            // Real ffprobe output: Matroska tags alpha_mode on any stream with alpha.
             FfmpegProbe probe = FfmpegProbe.Parse(StreamJson("\"codec_name\": \"ffv1\", \"width\": 16, \"height\": 16, \"pix_fmt\": \"yuva420p\", \"avg_frame_rate\": \"10/1\", \"tags\": { \"alpha_mode\": \"1\" }"));
 
             Assert.IsTrue(probe.hasAlpha);
@@ -99,7 +99,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Parse_VideoTurnedSideways_SwapsWidthAndHeight()
         {
-            // A phone video stored 1920x1080 with a -90 degree display matrix decodes upright at 1080x1920.
+            // A phone video at 1920x1080 turned -90 degrees decodes upright at 1080x1920.
             FfmpegProbe probe = FfmpegProbe.Parse(StreamJson("\"width\": 1920, \"height\": 1080, \"pix_fmt\": \"yuv420p\", \"avg_frame_rate\": \"30/1\", \"side_data_list\": [ { \"side_data_type\": \"Display Matrix\", \"rotation\": -90 } ]"));
 
             Assert.AreEqual(1080, probe.width);
@@ -132,7 +132,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void HasAlphaChannel_TheFormatsEXRTGAAndTIFFDecodeTo()
         {
-            // EXR decodes to gbrap or gbrp in 16 or 32-bit float, TGA to bgra or bgr24, and 16-bit TIFF to rgba64le or rgb48le.
+            // The formats EXR, TGA and 16-bit TIFF decode to.
             string[] alphaFormats = { "gbrapf32le", "gbrapf16le", "bgra", "rgba64le" };
             string[] opaqueFormats = { "gbrpf32le", "gbrpf16le", "bgr24", "rgb48le" };
 

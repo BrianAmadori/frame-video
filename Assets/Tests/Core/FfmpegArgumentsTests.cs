@@ -11,7 +11,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_ScalesToTheFrameSizeAtTheRateAndFlipsRowsBottomUp()
         {
-            // in.mp4 at 30 fps and 960x540 decodes its first video stream with fps, scale and vflip, to raw RGBA on standard output.
+            // Through fps, scale and vflip to raw RGBA on standard output.
             string arguments = FfmpegArguments.Decode("in.mp4", "30", 960, 540, null, null, Windows);
 
             Assert.AreEqual("-v error -nostdin -i in.mp4 -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -", arguments);
@@ -36,7 +36,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Decode_OnUnix_AlwaysQuotesThePathAndEscapesShellCharacters()
         {
-            // Bob's clips/in $1.mp4: the apostrophe is literal inside double quotes, and the dollar sign gets a backslash.
+            // The apostrophe stays literal in double quotes, and $ gets a backslash.
             string arguments = FfmpegArguments.Decode("Bob's clips/in $1.mp4", "30", 960, 540, null, null, Unix);
 
             Assert.AreEqual("-v error -nostdin -i \"Bob's clips/in \\$1.mp4\" -map 0:v:0 -vf fps=30,scale=960:540,vflip -f rawvideo -pix_fmt rgba -", arguments);
@@ -93,7 +93,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_WithAlpha_WritesVp9WithAlphaAtTheMatchingCrf()
         {
-            // CRF 12 of H.264's 51 is 12 * 63 / 51 = 14.8, so VP9 gets CRF 15 of its 63.
+            // 12 * 63 / 51 = 14.8, so VP9 gets CRF 15.
             string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 64, 64, "30", 12, true, NoDrops, "Smoke/Images.webm", Windows);
 
             Assert.AreEqual(
@@ -131,7 +131,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_DroppedFramesOnUnix_EscapesTheFilterBackslashes()
         {
-            // Mono splits the arguments again without a shell, which gives ffmpeg the filter with one backslash before each comma.
+            // Mono splits it again without a shell, leaving one backslash per comma.
             int[] dropped = { 1, 6 };
             string arguments = FfmpegArguments.EncodeImages("T/%06d.png", 1136, 768, "30", 12, false, dropped, "Ember/Images.mp4", Unix);
 
@@ -167,9 +167,9 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LinearToSrgbFilters_WritesTheExposureWithADotAndAtMostThreeDecimals()
         {
-            // Under de-DE, 1.25 stays 1.25, 0.1234 rounds to 0.123, and 0 is 0.
+            // Under de-DE: 1.25 stays, 0.1234 rounds to 0.123, and 0 is 0.
             System.Globalization.CultureInfo culture = System.Globalization.CultureInfo.CurrentCulture;
-            // Set here because Unity's test runner doesn't apply [SetCulture] to the test's thread.
+            // Set here, since Unity's test runner ignores [SetCulture].
             System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
 
             try
@@ -187,7 +187,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void LinearToSrgbFilters_ExposureBeyond3Stops_ChainsFiltersOfAtMost3()
         {
-            // One filter takes -3 to 3. So -5.14 is -3 then -2.14, 8 is 3, 3, 2, and -3 stays one.
+            // One filter takes -3 to 3, so -5.14 is -3 then -2.14, and 8 is 3, 3, 2.
             Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=-3:black=0,exposure=exposure=-2.14:black=0,lut1d=file=srgb.cube:interp=linear",
                             FfmpegArguments.LinearToSrgbFilters(new LinearToSrgb { exposure = -5.14f }));
             Assert.AreEqual("zscale,format=gbrapf32le,exposure=exposure=3:black=0,exposure=exposure=3:black=0,exposure=exposure=2:black=0,lut1d=file=srgb.cube:interp=linear",
@@ -215,7 +215,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EncodeImages_DroppedFramesOddWidthAndAColorStep_SelectsThenColorsThenPads()
         {
-            // select counts the images as numbered, so it comes first. The pad then repeats sRGB pixels, not linear ones.
+            // Select counts the images as numbered, and the pad repeats sRGB pixels.
             int[] dropped = { 1, 6 };
             LinearToSrgb color = new LinearToSrgb { exposure = -1, unpremultiplies = true };
             string arguments = FfmpegArguments.EncodeImages("T/%06d.exr", 1135, 768, "30", 12, true, dropped, color, "Fire/Images.webm", Windows);
@@ -278,7 +278,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void ConcatList_PathWithAnApostrophe_ClosesTheQuoteAroundAnEscapedOne()
         {
-            // It's becomes 'It'\''s': the quote ends, an escaped ' follows, and a new quote starts.
+            // The quote ends, an escaped ' follows, and a new quote starts.
             Assert.AreEqual("ffconcat version 1.0\nfile 'C:/It'\\''s/a.exr'\nduration 1\n", FfmpegArguments.ConcatList(new[] { "C:/It's/a.exr" }));
         }
 

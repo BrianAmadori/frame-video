@@ -18,8 +18,8 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_FollowsThePowerCurveAbove()
         {
-            // 0.5 encodes to 0.735357, which is 187.5 of 255, so 188.
-            // 0.25 encodes to 0.537099, which is 136.96 of 255, so 137.
+            // 0.5 encodes to 0.735357, so 188 of 255.
+            // 0.25 encodes to 0.537099, so 137 of 255.
             Assert.AreEqual(0.735357, SrgbCube.Encode(0.5), 1e-5);
             Assert.AreEqual(0.537099, SrgbCube.Encode(0.25), 1e-5);
             Assert.AreEqual(1, SrgbCube.Encode(1), 1e-12);
@@ -32,7 +32,7 @@ namespace Brian.FrameVideo.Tests
         {
             string[] lines = SrgbCube.Text().Split('\n');
 
-            // The text ends with a newline, which leaves one empty entry after the last line.
+            // Ending with a newline leaves one empty entry after the last line.
             Assert.AreEqual(4098, lines.Length);
             Assert.AreEqual("", lines[4097]);
             Assert.AreEqual("LUT_1D_SIZE 4096", lines[0]);
@@ -43,14 +43,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Text_Entry8_IsOnTheStraightSegment()
         {
-            // Entry 8 is input 8 / 4095 = 0.0019536, below 0.0031308, so it encodes to 12.92 x 8 / 4095 = 0.0252405.
+            // Entry 8 is 8 / 4095 = 0.0019536, below 0.0031308, so it encodes to 12.92 x 8 / 4095.
             Assert.AreEqual("0.0252405 0.0252405 0.0252405", SrgbCube.Text().Split('\n')[9]);
         }
 
         [Test]
         public void Text_WritesADotForDecimalsInAnyCulture()
         {
-            // Set here because Unity's test runner doesn't apply [SetCulture] to the test's thread.
+            // Set here, since Unity's test runner ignores [SetCulture].
             CultureInfo culture = CultureInfo.CurrentCulture;
             CultureInfo.CurrentCulture = new CultureInfo("de-DE");
 

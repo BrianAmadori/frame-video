@@ -6,11 +6,13 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// A video baked into BC1 or BC7 frames, which a <see cref="FrameVideoSurface"/> shows.
+    /// </summary>
+    /// <remarks>
     /// It is the main object of a video file that the Frame Video importer imports. The import bakes the frames into a stream file
     /// among Unity's import results, so only the video file and its .meta go into version control.
     /// For a format that Unity imports, set the importer in the video's inspector, with Assets > Create > Frame Video, or by dropping the video on a frame video field.
     /// An image folder is first encoded into a video file beside it.
-    /// </summary>
+    /// </remarks>
     public class FrameVideo : ScriptableObject
     {
         [Header("Bake settings")]
@@ -138,7 +140,8 @@ namespace Brian.FrameVideo
             encodeExposure = settings.encodeExposure;
         }
 
-        /// <summary>The video's length in seconds. A video baked with motion lasts as long as its decoded frames, which is the source's length.</summary>
+        /// <summary>The video's length in seconds.</summary>
+        /// <remarks>A video baked with motion lasts as long as its decoded frames, which is the source's length.</remarks>
         public float length
         {
             get
@@ -156,7 +159,7 @@ namespace Brian.FrameVideo
         /// <summary>True when the video baked with motion, so its stored frames follow <see cref="FrameVideoTiming.MotionPositionAt"/>.</summary>
         internal bool hasMotionTiming => motionInterval > 0 && motionSourceFrames > 0;
 
-        /// <summary>A stream file path that replaces <see cref="streamPath"/>, so a test can read a stream file baked outside the project.</summary>
+        /// <summary>A path that replaces <see cref="streamPath"/>, so a test can read a stream file baked outside the project.</summary>
         [NonSerialized]
         internal string streamPathOverride;
 
@@ -165,8 +168,8 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Returns the index of the frame shown at <paramref name="time"/> seconds, following <see cref="wrap"/> past the end.
-        /// Call it only on a baked video.
         /// </summary>
+        /// <remarks>Call it only on a baked video.</remarks>
         public int FrameAt(float time)
         {
             if (hasMotionTiming)
@@ -177,10 +180,12 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// The full path of the stream file that holds the frames, or null when there is none.
+        /// </summary>
+        /// <remarks>
         /// In the editor, it is the stream file that the latest import of the video file wrote among Unity's import results, or null when that import didn't bake.
         /// An import that writes different frames writes them to a new file, so the path changes with them.
         /// In a build, it is StreamingAssets/FrameVideos/&lt;streamId&gt;.fvstream, which the build step copies there.
-        /// </summary>
+        /// </remarks>
         public string streamPath
         {
             get
@@ -191,7 +196,7 @@ namespace Brian.FrameVideo
 #if UNITY_EDITOR
                 return FrameVideoArtifacts.StreamPathOf(streamId);
 #else
-                // Build the path once per stream ID, because surfaces read it every frame.
+                // Build the path once per stream ID, as surfaces read it every frame.
                 bool isBuilt = buildStreamPathValue != null && buildStreamPathId == streamId;
                 if (isBuilt)
                     return buildStreamPathValue;

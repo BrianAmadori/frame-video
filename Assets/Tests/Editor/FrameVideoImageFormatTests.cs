@@ -10,11 +10,11 @@ using Object = UnityEngine.Object;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Image folders of EXR, TGA and TIFF. The tests write their images at run time: EXR through ffmpeg from raw planar floats,
-    /// TGA with Unity's encoder, and TIFF through ffmpeg from a PNG.
-    /// Expected EXR colors follow the sRGB curve: linear 0.5 is 0.735357, so 188 of 255, and linear 0.25 is 0.537099, so 137.
-    /// </summary>
+    /// <summary>Image folders of EXR, TGA and TIFF, written at run time.</summary>
+    /// <remarks>
+    /// EXR comes through ffmpeg from raw planar floats, TGA from Unity's encoder, and TIFF through ffmpeg from a PNG.
+    /// Expected EXR colors follow the sRGB curve: linear 0.5 is 188 of 255, and linear 0.25 is 137.
+    /// </remarks>
     public class FrameVideoImageFormatTests
     {
         const string AssetFolder = "Assets/FrameVideoImageFormatTests";
@@ -82,7 +82,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(false, -5f, 99, TestName = "Half 4 at exposure -5 keeps its light through two exposure filters: 99")]
         public void Encode_HalfExrAbove1_KeepsTheLightUntilTheExposure(bool hasAlphaChannel, float exposure, int expected)
         {
-            // A scaler that clips to 1 before the exposure would give 4 -> 1 -> 0.25, 0.125 or 0.03125: 137, 99 or 50.
+            // Clipping to 1 first would give 0.25, 0.125 or 0.03125, so 137, 99 or 50.
             List<string> images = WriteExrs(folder, "h", 2, 16, 8, (x, y) => Rgba(4, 1), hasAlphaChannel, true);
             string videoFile = Path.Combine(folder, "Half.mp4");
 
@@ -134,7 +134,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Encode_PremultipliedExr_UnpremultipliesSoTheEdgeKeepsItsColor()
         {
-            // The left half stores color 0.25 at alpha 0.5, which is straight color 0.5: 188, at alpha 128. The right half is opaque 0.5.
+            // Color 0.25 at alpha 0.5 is straight 0.5, so 188 at alpha 128.
             List<string> images = WriteExrs(folder, "p", 2, 16, 8, (x, y) => x < 8 ? Rgba(0.25f, 0.5f) : Rgba(0.5f, 1), true, false);
             string videoFile = Path.Combine(folder, "Edge.webm");
 
@@ -144,7 +144,7 @@ namespace Brian.FrameVideo.Tests
             FfmpegProbe probe = FfmpegProbe.Parse(FfmpegProcess.Run(ffprobePath, FfmpegArguments.Probe(videoFile, FfmpegArguments.HostRules)));
             byte[] frame = Decode(videoFile, 16, 8, probe.decoder)[0];
 
-            // Columns 1 to 5 stay clear of the chroma that 4:2:0 shares with the opaque half.
+            // Columns 1 to 5 avoid the chroma that 4:2:0 shares with the opaque half.
             for (int y = 0; y < 8; y++)
             {
                 for (int x = 1; x < 6; x++)
@@ -305,7 +305,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void Review_ExrFolder_ShowsTheImagesAtTheDraftExposure_AndEncodesAgainAtIt()
         {
-            // At exposure -1, linear 0.5 shows as 137 in the images at once, and in the frame video after the new encode.
+            // Linear 0.5 at exposure -1 is 137, first in the images, then in the video.
             string imageFolder = AssetFolder + "/Fire";
             Directory.CreateDirectory(FrameVideoSources.PhysicalPath(imageFolder));
             WriteExrs(FrameVideoSources.PhysicalPath(imageFolder), "fire_", 3, 64, 48, (x, y) => Rgba(0.5f, 1), false, false);
@@ -403,7 +403,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        /// <summary>A picture whose rows and columns all differ, so a flipped or mirrored decode shows. With alpha, the alpha falls along x.</summary>
+        /// <summary>A picture whose rows and columns all differ, so a flipped or mirrored decode shows.</summary>
         static Func<int, int, Color32> Picture(bool hasAlpha)
         {
             return (x, y) => new Color32((byte)(x * 8), (byte)(y * 16), (byte)(128 + x * 2 - y * 4), hasAlpha ? (byte)(255 - x * 6) : (byte)255);
@@ -425,7 +425,7 @@ namespace Brian.FrameVideo.Tests
             List<string> paths = new List<string>();
             Color32[] pixels = new Color32[width * height];
 
-            // The same layout WriteImage gives the PNGs, so a TGA that decodes flipped shows against them.
+            // The PNGs' layout, so a TGA that decodes flipped shows against them.
             for (int y = 0; y < height; y++)
             {
                 for (int x = 0; x < width; x++)
@@ -454,10 +454,8 @@ namespace Brian.FrameVideo.Tests
             return paths;
         }
 
-        /// <summary>
-        /// Writes <paramref name="count"/> EXR images through ffmpeg from raw planar floats: gbrpf32le without an alpha channel, gbrapf32le with one,
-        /// stored as half floats when <paramref name="isHalf"/>. It doesn't convert the floats with a format filter, because that would clip them to 1.
-        /// </summary>
+        /// <summary>Writes <paramref name="count"/> EXR images through ffmpeg from raw planar floats, as half floats when <paramref name="isHalf"/>.</summary>
+        /// <remarks>It skips a format filter for the floats, because that would clip them to 1.</remarks>
         List<string> WriteExrs(string directory, string prefix, int count, int width, int height, Func<int, int, float[]> rgbaAt, bool hasAlphaChannel, bool isHalf)
         {
             int planes = hasAlphaChannel ? 4 : 3;
@@ -494,7 +492,7 @@ namespace Brian.FrameVideo.Tests
             return paths;
         }
 
-        /// <summary>The bytes of a little-endian TIFF of one 32-bit float channel, a format ffmpeg can't decode: a header, one IFD, then the pixels.</summary>
+        /// <summary>Returns a little-endian TIFF of one 32-bit float channel, a format ffmpeg can't decode.</summary>
         static byte[] FloatTiff(int width, int height, float value)
         {
             ushort[,] entries =

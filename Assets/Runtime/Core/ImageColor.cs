@@ -1,6 +1,6 @@
 namespace Brian.FrameVideo
 {
-    /// <summary>What the pixels of an image folder hold, which decides whether an encode turns them into display color first.</summary>
+    /// <summary>Whether an image folder holds display color, or linear light that an encode converts first.</summary>
     public enum ImageColor
     {
         /// <summary>Display color, 8 or 16 bits per channel: PNG, JPG, TGA and TIFF.</summary>
