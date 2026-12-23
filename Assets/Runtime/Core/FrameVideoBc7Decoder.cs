@@ -2,17 +2,16 @@ namespace Brian.FrameVideo
 {
     /// <summary>
     /// Decodes BC7 blocks on the CPU, all eight modes, as the format's specification lays them out.
-    /// A rate-distortion pass over BC7 blocks needs it to weigh each candidate block's error against the pixels the encoder was given.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A block's mode is the position of the lowest set bit of its first byte. A first byte of 0 is the reserved mode, which decodes to
-    /// transparent black. Then come the partition, the rotation and the index selection, as the mode has them, the endpoints channel by channel
-    /// (red for every endpoint, then green, blue and alpha), the P-bits, and the indices. Each subset's first pixel in the partition, its anchor,
-    /// stores its index with one bit less.
+    /// The mode of a block is the position of the lowest set bit of its first byte. A first byte of 0 is the reserved mode, which decodes to transparent black.
+    /// After the mode come the partition, the rotation and the index selection (when the mode has them), then the endpoints channel by channel
+    /// (red for every endpoint, then green, blue and alpha), the P-bits, and the indices.
+    /// The first pixel of each subset in the partition (its anchor) stores its index with one bit less.
     /// </para>
     /// <para>
-    /// The code is plain pointer code over ints, with read-only tables and no managed objects, so Burst compiles it, and plain dotnet builds it.
+    /// Burst compiles the code, and plain dotnet builds it, because it is plain pointer code over ints with read-only tables and no managed objects.
     /// </para>
     /// </remarks>
     public static unsafe class FrameVideoBc7Decoder
@@ -23,8 +22,7 @@ namespace Brian.FrameVideo
         /// <summary>The size of one decoded block: 16 RGBA32 pixels, 4 rows of 4.</summary>
         public const int BlockPixelBytes = 64;
 
-        // Per mode 0 to 7: subsets, partition bits, rotation bits, index selection bits, color bits, alpha bits,
-        // a P-bit per endpoint, a P-bit per subset, index bits, second index bits.
+        // The layout of each mode, one value per mode 0 to 7 in each table.
         static readonly byte[] Subsets = { 3, 2, 3, 2, 1, 1, 1, 2 };
         static readonly byte[] PartitionBits = { 4, 6, 6, 6, 0, 0, 0, 6 };
         static readonly byte[] RotationBits = { 0, 0, 0, 0, 2, 2, 0, 0 };
@@ -222,7 +220,7 @@ namespace Brian.FrameVideo
         };
 
         /// <summary>
-        /// Decodes one BC7 block into 16 RGBA32 pixels, 4 rows of 4. Returns false for the reserved mode, a first byte of 0,
+        /// Decodes one BC7 block into 16 RGBA32 pixels, 4 rows of 4. Returns false for the reserved mode (a first byte of 0),
         /// whose pixels come out (0, 0, 0, 0). Every other block decodes and returns true.
         /// </summary>
         public static bool Decode(byte* block, byte* rgba)
@@ -328,7 +326,7 @@ namespace Brian.FrameVideo
                 secondIndices[pixel] = secondIndexBits > 0 ? (byte)Bits(low, high, ref position, pixel == 0 ? secondIndexBits - 1 : secondIndexBits) : (byte)0;
             }
 
-            // Which index and how many bits colors and alpha use. Mode 4's index selection swaps the two.
+            // Pick the index and the bit count for colors and alpha. Mode 4's index selection swaps the two.
             byte* colorIndices = indices;
             byte* alphaIndices = indices;
             int colorIndexBits = indexBits;

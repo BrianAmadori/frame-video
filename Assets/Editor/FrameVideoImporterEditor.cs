@@ -185,7 +185,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>True when a bake in <paramref name="format"/> runs an RDO pass, so the format reads the compression strength.</summary>
+        /// <summary>Returns true when a bake in <paramref name="format"/> runs an RDO pass, so the compression strength counts.</summary>
         internal static bool SupportsRdo(FrameVideoBlockFormat format)
         {
             return format.supportsBc1Rdo || format.supportsBc7Rdo;

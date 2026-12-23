@@ -1,12 +1,12 @@
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// The BC7 rate-distortion pass, <see cref="FrameVideoBc7Rdo.Apply"/>, as Burst-compiled code when com.unity.burst is installed,
-    /// and as managed code otherwise. The bake runs it on each frame before LZ4 packs the frame.
+    /// Runs the BC7 rate-distortion pass, <see cref="FrameVideoBc7Rdo.Apply"/>, as Burst-compiled code when com.unity.burst is installed,
+    /// and as managed code otherwise.
     /// </summary>
     /// <remarks>
-    /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code,
-    /// so the pass keeps a class of its own, apart from the BC1 pass's, Boludin's and the LZ4 encoder's.
+    /// The pass keeps a class of its own, apart from the BC1 pass, Boludin and the LZ4 encoder. Burst compiles every Burst entry of a class
+    /// as one group, and one error drops the whole group to managed code.
     /// </remarks>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
@@ -23,8 +23,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code,
-        /// so a test can check that Burst takes the pass's calls.
+        /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code.
         /// </summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]

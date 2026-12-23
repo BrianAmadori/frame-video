@@ -41,7 +41,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CompressionStrength_IsEnabledForBc1AndBc7()
         {
-            // The inspector greys the field out only for a format no RDO pass rewrites. Both formats now have a pass.
+            // The inspector greys the field out only for a format that no RDO pass rewrites, and both formats have one.
             Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc1));
             Assert.IsTrue(FrameVideoImporterEditor.SupportsRdo(FrameVideoBlockFormat.Bc7));
         }
@@ -308,7 +308,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void CopiedVideo_BakesOnItsOwn()
         {
-            // The copy keeps the importer, and bakes under its own GUID. Unity stores import results by content, so the two identical bakes may share one file.
+            // The copy keeps the importer and bakes under its own GUID, though Unity may store both identical bakes in one file.
             FrameVideo original = ImportFrameVideo("White64x48", 64, 48);
             string originalPath = AssetDatabase.GetAssetPath(original);
             string copyPath = $"{AssetFolder}/Copy.mp4";

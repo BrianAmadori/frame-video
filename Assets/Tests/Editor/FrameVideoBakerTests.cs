@@ -86,8 +86,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_UnalignedFrame_PadsToWholeBlocksAndKeepsThePictureInPlace()
         {
-            // A 6x6 black frame with a white 2x2 square at its top-right corner pads to 8x8, crops with UV 6/8 x 6/8,
-            // and reads back with the square where it was. The repeated edges fill block 3 with white, so only block 3 is stored.
+            // A 6x6 frame with a white top-right square pads to 8x8, and the repeated edges fill only block 3.
             byte[] frame = Frame(6, 6, Black, 4, 4, 2, White);
             string streamPath = Path.Combine(folder, "Padded.fvstream");
 
@@ -108,8 +107,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_StreamFileLockedForAMoment_WritesItOnceFreed()
         {
-            // A 1-frame bake leaves a stream that another process holds for 300 ms, without sharing delete, as an antivirus scan does.
-            // A 2-frame bake to the same path waits the lock out and writes over it.
+            // Another process holds the first bake's stream for 300 ms, like an antivirus scan, and the second bake waits it out.
             string streamPath = Path.Combine(folder, "Locked.fvstream");
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, streamPath));
@@ -136,8 +134,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_Canceled_DeletesThePartialStreamAndKeepsTheEarlierBakeResult()
         {
-            // A 1-frame bake succeeds first. A cancel at the first frame of a 2-frame bake then ends it after it created its stream file,
-            // which goes, and the frame video keeps the 1-frame bake result.
+            // A cancel during a second bake deletes its stream file, and the frame video keeps the first bake result.
             byte[] frame = Frame(16, 8, Black, 4, 0, 4, White);
             Assert.AreEqual(FrameVideoBakeResult.Baked, TestFrameVideos.Bake(video, new[] { frame }, 16, 8, false, Path.Combine(folder, "Baked.fvstream")));
             Assert.AreEqual(1, video.frameCount);
@@ -196,8 +193,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_RateAboveTheSources_StoresEachRepeatedFrameOnce()
         {
-            // A 2-second test pattern at 10 fps, baked at 20 fps, shows each source frame twice: 40 frames, at most 20 of them stored.
-            // Which frames pair up is ffmpeg's rounding, so only the counts are checked.
+            // Baking 10 fps at 20 fps gives 40 frames with at most 20 stored, and ffmpeg's rounding picks the pairs.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=32x16:rate=10 -t 2", "pattern10.mkv");
             string streamPath = Path.Combine(folder, "Pattern10.fvstream");
@@ -226,8 +222,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeVideoFile_WhiteTopRightQuarter_ReadsBackWithTheTopRowsOnTop()
         {
-            // A 32x16 black video with white at x 16..31 in its top 8 rows, as ffmpeg draws it from the top down.
-            // Unity's rows run bottom-up, so the rebuilt frame is black on the left, and on the right white above y 8 and black below.
+            // ffmpeg draws the white top-right quarter from the top down, and it must read back on top in Unity's bottom-up rows.
             string ffmpegPath = FindFfmpegOrIgnore(out string ffprobePath);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i color=c=black:s=32x16:r=10:d=1,drawbox=x=16:y=0:w=16:h=8:color=white:t=fill", "quarter.mkv");
             string streamPath = Path.Combine(folder, "Quarter.fvstream");
@@ -261,8 +256,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void BakeFrames_PackedBlocks_CompressAsTheyWouldInTheirWholeFrame()
         {
-            // An 8x8 frame stores blocks 0 and 3, each a different gradient. Packed into a chunk and compressed there,
-            // they come out byte for byte as Unity compresses them in the whole frame.
+            // Blocks 0 and 3, packed into a chunk, compress byte for byte as in their whole frame.
             byte[] frame = new byte[8 * 8 * 4];
             for (int y = 0; y < 8; y++)
             {
@@ -314,9 +308,7 @@ namespace Brian.FrameVideo.Tests
             CollectionAssert.AreEqual(File.ReadAllBytes(inlineStream), File.ReadAllBytes(backgroundStream));
         }
 
-        // BC1: 23 frames of 512x512 store 12,288 of their 16,384 blocks each, the black band a quarter of the rows. That is 282,624 blocks,
-        // past one 262,144-block chunk, so frames wait on two chunks. BC7: 7 frames of 256x128. 23 and 7 are no multiple of 4 threads.
-        // Frame 5 repeats frame 4, as a held drawing does.
+        // The BC1 frames run past one 262,144-block chunk, the frame counts aren't multiples of 4 threads, and frame 5 repeats frame 4.
         [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Lz4)]
         [TestCase(true, 256, 128, 7, FrameVideoLosslessPass.Lz4)]
         [TestCase(false, 512, 512, 23, FrameVideoLosslessPass.Boludin)]
@@ -354,7 +346,7 @@ namespace Brian.FrameVideo.Tests
             }
         }
 
-        // 23 BC1 frames of 512x512 run past one chunk, so frames take their blocks and pixels from two chunks. Frame 5 repeats frame 4.
+        // The 23 BC1 frames run past one chunk, so frames take blocks and pixels from two, and frame 5 repeats frame 4.
         [Test]
         public unsafe void BakeFrames_CompressionStrength_WritesThePlainBlocksAfterThePassOverTheirOwnPixels()
         {
@@ -380,7 +372,7 @@ namespace Brian.FrameVideo.Tests
         unsafe delegate int PassCall(byte* blocks, byte* pixels, int count, byte* scratch);
 
         /// <summary>
-        /// Bakes the pattern frames plain, then at <paramref name="strength"/> on one thread and on four, and checks the two RDO bakes are the same file,
+        /// Bakes the pattern frames plain, then at <paramref name="strength"/> on one thread and on four. Checks that the two RDO bakes are the same file,
         /// smaller than the plain one, and that each frame is the plain frame's blocks after <paramref name="pass"/> over their own pixels.
         /// Returns how many blocks the pass changed.
         /// </summary>
@@ -485,7 +477,7 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Frames of diagonal gradients that move a pixel per frame, with a black band where no block is stored, and frame 5 a copy of frame 4.
+        /// Returns frames of diagonal gradients that move a pixel per frame, with a black band where no block is stored, and frame 5 a copy of frame 4.
         /// With alpha, the gradient's alpha runs across each row.
         /// </summary>
         static List<byte[]> PatternFrames(int width, int height, int frameCount, bool hasAlpha)
@@ -526,8 +518,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void FfmpegProcess_DisposedWithFramesUnread_StopsReadingAhead()
         {
-            // A 10-second 64x32 pattern holds 300 frames. After one is read, the read-ahead fills its free buffers and waits for one,
-            // as a canceled bake leaves it. Disposing kills ffmpeg and ends that wait, so Dispose returns.
+            // After one frame, the read-ahead waits for a free buffer like a canceled bake, and Dispose must end that wait.
             string ffmpegPath = FindFfmpegOrIgnore(out string _);
             string videoPath = MakeVideo(ffmpegPath, "-f lavfi -i testsrc=size=64x32:rate=30 -t 10", "long.mkv");
             byte[] frame = new byte[64 * 32 * 4];

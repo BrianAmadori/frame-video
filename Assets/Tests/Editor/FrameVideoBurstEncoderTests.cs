@@ -4,8 +4,8 @@ using NUnit.Framework;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// The bake's encoders run as Burst-compiled code on its worker threads when com.unity.burst is installed, and as managed code otherwise.
-    /// Burst compiles each class's entries as one group, and one error drops the whole class to managed code, so each class is checked.
+    /// Tests that the bake's encoders run as Burst-compiled code on its worker threads when com.unity.burst is installed, and as managed code otherwise.
+    /// Each class is checked, because Burst compiles each class's entries as one group, and one error drops the whole class to managed code.
     /// </summary>
     public class FrameVideoBurstEncoderTests
     {
@@ -47,8 +47,8 @@ namespace Brian.FrameVideo.Tests
 #endif
 
         /// <summary>
-        /// On a new thread, calls <paramref name="isBurst"/> until it reports Burst-compiled code or runs out of tries, 100 ms apart,
-        /// while Burst may still be compiling. Returns its last report: 1 for Burst-compiled code, 0 for managed code.
+        /// Calls <paramref name="isBurst"/> on a new thread until it reports Burst-compiled code or runs out of tries, 100 ms apart, while Burst may still be compiling.
+        /// Returns its last report: 1 for Burst-compiled code, 0 for managed code.
         /// </summary>
         static int IsBurstOnWorkerThread(IsBurstCall isBurst, int tries)
         {

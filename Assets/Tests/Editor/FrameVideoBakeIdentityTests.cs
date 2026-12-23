@@ -17,7 +17,7 @@ namespace Brian.FrameVideo.Tests
     /// <remarks>
     /// The hashes depend on the ffmpeg build and on Unity's compressor, so they stay on this machine, in
     /// %LOCALAPPDATA%\FrameVideoBench\identity\&lt;commit&gt;-&lt;time&gt;.txt, and never in the repo. The test is Explicit, so a normal run skips it.
-    /// Run it twice on the same commit first: two runs that differ mean the compressor isn't deterministic here, and a comparison proves nothing.
+    /// Run it twice on the same commit first, because two runs that differ mean the compressor isn't deterministic here, and then a comparison proves nothing.
     /// </remarks>
     [Explicit("Writes bake hashes outside the repo, to compare a branch with main. Run it by name.")]
     public class FrameVideoBakeIdentityTests
@@ -35,7 +35,7 @@ namespace Brian.FrameVideo.Tests
             public int maxSize;
         }
 
-        // The clips run at 15 fps, so a rate of 30 shows every frame twice and makes held frames. A max size of 32 scales the 62x38 clip down.
+        // The 15 fps clips bake at 30 to make held frames, and a max size of 32 scales one down.
         static readonly BakeCase[] Matrix =
         {
             new BakeCase { name = "bc1-none",                format = FrameVideoFormat.Auto, lossless = FrameVideoLosslessPass.None },
@@ -74,8 +74,7 @@ namespace Brian.FrameVideo.Tests
             if (!FrameVideoFfmpeg.TryFind(out string ffmpegPath, out string ffprobePath, out FrameVideoFfmpeg.Location _))
                 Assert.Ignore("ffmpeg wasn't found. Set its path in Preferences > Frame Video.");
 
-            // testsrc2 moves, so motion finds vectors. The alpha clip has a transparent band that slides across, so BC7 skips its blocks.
-            // FFV1 is lossless, so the clips decode the same every time.
+            // testsrc2 moves for motion, the alpha clip's sliding clear band makes empty blocks, and lossless FFV1 decodes the same every time.
             string opaqueClip = MakeClip(ffmpegPath, "-f lavfi -i testsrc2=size=62x38:rate=15 -t 2 -pix_fmt yuv444p", "opaque.mkv");
             string alphaClip = MakeClip(ffmpegPath,
                 "-f lavfi -i testsrc2=size=62x38:rate=15 -t 2 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(mod(X+3*N,62),20),0,if(lt(Y,10),128,255))'\" -pix_fmt bgra",

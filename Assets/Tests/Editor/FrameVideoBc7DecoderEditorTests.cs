@@ -5,8 +5,9 @@ using UnityEngine.Rendering;
 namespace Brian.FrameVideo.Tests
 {
     /// <summary>
-    /// <see cref="FrameVideoBc7Decoder"/> against Unity's own BC7 decode, on 1,024 pseudo-random blocks per mode. Random blocks give every mode,
-    /// partition, rotation and index selection, which Unity's encoder alone might never write: modes 0 and 2 appeared in neither BC7 study clip.
+    /// Tests <see cref="FrameVideoBc7Decoder"/> against Unity's own BC7 decode, on 1,024 pseudo-random blocks per mode.
+    /// Random blocks give every mode, partition, rotation and index selection, which Unity's encoder alone might never write.
+    /// Modes 0 and 2 appeared in neither BC7 study clip.
     /// </summary>
     public unsafe class FrameVideoBc7DecoderEditorTests
     {

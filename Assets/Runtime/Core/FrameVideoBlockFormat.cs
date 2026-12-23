@@ -40,7 +40,7 @@ namespace Brian.FrameVideo
         /// <summary>True when the bake's <see cref="FrameVideoBc1Rdo"/> pass may rewrite the format's blocks: BC1 only.</summary>
         public readonly bool supportsBc1Rdo;
 
-        /// <summary>True when the bake's <see cref="FrameVideoBc7Rdo"/> pass may rewrite the format's blocks: BC7 only.</summary>
+        /// <summary>True when the <see cref="FrameVideoBc7Rdo"/> pass may rewrite the format's blocks, which is only for BC7.</summary>
         public readonly bool supportsBc7Rdo;
 
         /// <summary>BC1 (DXT1): 8 bytes per 4x4 block, opaque. Unity's <c>TextureFormat.DXT1</c>.</summary>

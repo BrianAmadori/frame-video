@@ -26,8 +26,7 @@ namespace Brian.FrameVideo
     }
 
     /// <summary>
-    /// Bakes a video file, which ffmpeg decodes, into a stream file of compressed frames, with a frame video's bake settings.
-    /// <see cref="FrameVideoImporter"/> bakes each video file it imports through it.
+    /// Bakes a video file into a stream file of compressed frames, with a frame video's bake settings. ffmpeg decodes the video file.
     /// </summary>
     public static class FrameVideoBaker
     {
@@ -43,27 +42,27 @@ namespace Brian.FrameVideo
         const int CompressedChunkBuffers = 3;
 
         /// <summary>
-        /// Packing pads and scans a frame's block rows on a third of the cores, at least 2. ffmpeg and Unity's compressor run at the same time,
-        /// and packing on more cores slows them down: on 20 cores, 6 threads baked fastest.
+        /// Limits the padding and scanning of a frame's block rows to a third of the cores, at least 2. More threads slow down ffmpeg
+        /// and Unity's compressor, which run at the same time. On 20 cores, 6 threads baked fastest.
         /// </summary>
         static readonly ParallelOptions PackingOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 3) };
 
         /// <summary>
-        /// LZ4 packs frames on a third of the cores, at least 2, beside ffmpeg and Unity's compressor. Each frame is its own LZ4 block, so frames pack apart,
-        /// and the writer puts them into the file in frame order. On a 1080p BC7 video, packing one frame after another took 3 times as long as compressing.
+        /// The threads that LZ4 packs frames on: a third of the cores, at least 2, beside ffmpeg and Unity's compressor.
+        /// Frames pack apart because each one is its own LZ4 block, and the writer puts them into the file in frame order.
+        /// On a 1080p BC7 video, packing one frame after another took 3 times as long as compressing.
         /// </summary>
         static readonly int Lz4Threads = Math.Max(2, Environment.ProcessorCount / 3);
 
-        /// <summary>The threads LZ4 packs frames on, when set above 0, in place of <see cref="Lz4Threads"/>. Tests set it to compare thread counts.</summary>
+        /// <summary>The threads that LZ4 packs frames on in place of <see cref="Lz4Threads"/>, when set above 0.</summary>
         internal static int Lz4ThreadsForTests;
 
         /// <summary>
-        /// The threads Boludin packs on, when set above 0, in place of one per core. Boludin packs after the frames are written, when nothing else runs.
-        /// Tests set it to compare thread counts.
+        /// The threads that Boludin packs on in place of one per core, when set above 0. Boludin packs after the frames are written, when nothing else runs.
         /// </summary>
         internal static int BoludinThreadsForTests;
 
-        /// <summary>Boludin's loops as kernels, Burst-compiled when com.unity.burst is installed. Made on first use.</summary>
+        /// <summary>Boludin's loops as kernels, which Burst compiles when com.unity.burst is installed. Created on first use.</summary>
         static unsafe FrameVideoBoludinKernels BoludinKernels => boludinKernels ?? (boludinKernels = new FrameVideoBoludinKernels(
             FrameVideoBoludinBurst.SplitUses, FrameVideoBoludinBurst.AddWords, FrameVideoBoludinBurst.Rehash, FrameVideoBoludinBurst.EncodeWords));
 
@@ -79,16 +78,16 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Bakes the video file at <paramref name="videoPath"/> into a new stream file at <paramref name="streamPath"/>,
         /// with <paramref name="video"/>'s bake settings, and writes the bake result into <paramref name="video"/>.
-        /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size the settings ask for.
-        /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate, or for a video encoded from images, the images' rate.
-        /// Deletes the stream file when the bake doesn't finish, so no partial stream stays. Logs why a bake failed.
+        /// ffprobe reads the video's size, frame rate and alpha. ffmpeg decodes it at the frame rate and size that the settings ask for.
+        /// A <see cref="FrameVideo.frameRate"/> of 0 keeps the video's own frame rate, or the images' rate for a video encoded from images.
+        /// Deletes the stream file when the bake doesn't finish, and logs why a bake failed.
         /// </summary>
         /// <param name="video">The frame video whose settings the bake follows, and which receives the bake result.</param>
         /// <param name="ffmpegPath">The ffmpeg executable.</param>
         /// <param name="ffprobePath">The ffprobe executable.</param>
         /// <param name="videoPath">The video file to bake.</param>
         /// <param name="streamPath">The new stream file to write.</param>
-        /// <param name="decodesInBackground">True to decode on a background thread while compressing. False is for comparing the two in tests.</param>
+        /// <param name="decodesInBackground">True to decode on a background thread while compressing. False decodes on the main thread, to compare the two.</param>
         public static FrameVideoBakeResult BakeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, string streamPath, bool decodesInBackground = true)
         {
             string videoName = Path.GetFileName(videoPath);
@@ -97,13 +96,12 @@ namespace Brian.FrameVideo
                 (settings, readFrame, expectedFrameCount) => BakeFrames(video, settings, readFrame, streamPath, videoName, expectedFrameCount));
         }
 
-        /// <summary>Bakes the frames <paramref name="readFrame"/> gives, which <see cref="DecodeVideoFile"/> hands it, and returns how the bake ended.</summary>
+        /// <summary>Bakes the frames that <paramref name="readFrame"/> gives, and returns how the bake ended.</summary>
         delegate FrameVideoBakeResult DecodedFramesBake(FrameSettings settings, FrameReader readFrame, int expectedFrameCount);
 
         /// <summary>
         /// Reads the video file at <paramref name="videoPath"/> with ffprobe, starts ffmpeg decoding it at the frame rate and size
-        /// <paramref name="video"/>'s settings ask for, and hands the frames to <paramref name="bake"/>.
-        /// Logs why the decode failed.
+        /// that <paramref name="video"/>'s settings ask for, and hands the frames to <paramref name="bake"/>. Logs why the decode failed.
         /// </summary>
         static FrameVideoBakeResult DecodeVideoFile(FrameVideo video, string ffmpegPath, string ffprobePath, string videoPath, bool decodesInBackground, DecodedFramesBake bake)
         {
@@ -120,7 +118,7 @@ namespace Brian.FrameVideo
 
                 FrameVideoBlockFormat format = FrameVideoFormatChoice.Pick(video.format, probe.hasAlpha);
 
-                // The source's own rate passes to ffmpeg as the fraction ffprobe printed, so a rate such as 30000/1001 stays exact.
+                // Pass the source's own rate to ffmpeg as the fraction that ffprobe printed, so a rate such as 30000/1001 stays exact.
                 string frameRate = probe.frameRate;
                 float framesPerSecond = probe.framesPerSecond;
                 if (video.frameRate > 0)
@@ -130,7 +128,7 @@ namespace Brian.FrameVideo
                 }
                 else if (!string.IsNullOrEmpty(video.encodedFromGuid) && video.encodeFrameRate > 0)
                 {
-                    // An encode leaves out each image that repeats the one before, which lowers the video's average rate below the images' rate.
+                    // Use the images' rate, because an encode leaves out repeated images, which lowers the video's average rate.
                     frameRate = FfmpegArguments.FormatFrameRate(video.encodeFrameRate);
                     framesPerSecond = video.encodeFrameRate;
                 }
@@ -150,7 +148,7 @@ namespace Brian.FrameVideo
                         if (!hasEnded)
                             return read;
 
-                        // A failed decode ends the output early, so the exit code decides before the last frame counts as the end.
+                        // Check the exit code before a short read counts as the end, because a failed decode also ends the output early.
                         ffmpeg.CheckExitCode();
                         if (read > 0)
                             throw new InvalidDataException($"ffmpeg ended inside a frame of {videoName}.");
@@ -165,7 +163,7 @@ namespace Brian.FrameVideo
                         framesPerSecond = framesPerSecond,
                         format = format,
                         blackThreshold = video.blackThreshold,
-                        // ffmpeg decodes every GIF to RGBA, so an opaque GIF's frames get their alpha set too.
+                        // Set the alpha of an opaque GIF too, because ffmpeg decodes every GIF to RGBA.
                         isSourceOpaque = !probe.hasAlpha && !IsGif(probe),
                         decodesInBackground = decodesInBackground,
                     };
@@ -186,7 +184,7 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Reads the size, frame rate and alpha of the video file at <paramref name="videoPath"/> with ffprobe.
-        /// A GIF's rate and alpha come from the file instead: ffprobe reports every GIF as having alpha, and a rate that misses its frames' delays.
+        /// A GIF's rate and alpha come from the file instead, because ffprobe reports every GIF as having alpha, and a rate that misses its frames' delays.
         /// Its rate becomes 100 / gcd(delays), so every frame shows for exactly its delay, and it has alpha when it shows transparency.
         /// Throws <see cref="IOException"/> or <see cref="InvalidDataException"/> when the file can't be read.
         /// </summary>
@@ -211,26 +209,26 @@ namespace Brian.FrameVideo
             return probe.codecName == "gif";
         }
 
-        /// <summary>What the frames a bake reads look like, and how the bake treats them.</summary>
+        /// <summary>Describes the frames that a bake reads, and how the bake treats them.</summary>
         internal struct FrameSettings
         {
-            /// <summary>The width of each frame <see cref="FrameReader"/> gives, in pixels.</summary>
+            /// <summary>The width of each frame that <see cref="FrameReader"/> gives, in pixels.</summary>
             public int contentWidth;
 
-            /// <summary>The height of each frame <see cref="FrameReader"/> gives, in pixels.</summary>
+            /// <summary>The height of each frame that <see cref="FrameReader"/> gives, in pixels.</summary>
             public int contentHeight;
 
-            /// <summary>The frames per second the frames play at.</summary>
+            /// <summary>The frames per second that the frames play at.</summary>
             public float framesPerSecond;
 
-            /// <summary>The format the frames bake to. One with alpha keeps the frames' alpha, an opaque one makes every pixel opaque.</summary>
+            /// <summary>The format that the frames bake to. One with alpha keeps the frames' alpha, and an opaque one makes every pixel opaque.</summary>
             public FrameVideoBlockFormat format;
 
-            /// <summary>The brightest channel value an opaque frame's empty blocks may hold.</summary>
+            /// <summary>The brightest channel value that an opaque frame's empty blocks may hold.</summary>
             public int blackThreshold;
 
             /// <summary>
-            /// True when every frame <see cref="FrameReader"/> gives already has alpha 255, as ffmpeg's frames of a source without alpha do.
+            /// True when every frame that <see cref="FrameReader"/> gives already has alpha 255, as ffmpeg's frames of a source without alpha do.
             /// False makes an opaque bake set every pixel's alpha to 255 itself.
             /// </summary>
             public bool isSourceOpaque;
@@ -243,10 +241,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Bakes every frame <paramref name="readFrame"/> gives into a new stream file at <paramref name="streamPath"/>,
-        /// and writes the bake result into <paramref name="video"/> once every frame is baked.
-        /// Deletes the stream file when the bake doesn't finish, so no partial stream stays.
-        /// Shows a progress bar the user can cancel. Logs how long each step took, or why the bake failed.
+        /// Bakes every frame that <paramref name="readFrame"/> gives into a new stream file at <paramref name="streamPath"/>,
+        /// and writes the bake result into <paramref name="video"/> once every frame is baked. Deletes the stream file when the bake doesn't finish.
+        /// Shows a progress bar that the user can cancel. Logs how long each step took, or why the bake failed.
         /// </summary>
         /// <param name="video">The frame video that receives the bake result.</param>
         /// <param name="settings">The frames' size, rate and format, and how to compress them.</param>
@@ -267,7 +264,7 @@ namespace Brian.FrameVideo
             }
             finally
             {
-                // An exception WriteFrames doesn't catch also leaves a partial file, so the delete runs here.
+                // Delete here too, because an exception that WriteFrames doesn't catch also leaves a partial file.
                 if (result != FrameVideoBakeResult.Baked)
                     FrameVideoFileRetry.DeleteLeftover(streamPath);
             }
@@ -303,11 +300,10 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Settles the stream file's lossless pass after the frames are written, as LZ4 or unpacked, and returns what it kept, for example
-        /// "Boludin, 42.9% (LZ4: 58.4%)". For Auto or Boludin, it packs the stream with Boludin, BC1 or BC7, and replaces the file
-        /// when Boludin is kept: always when forced, and when it is smaller with Auto.
+        /// Settles the stream file's lossless pass after the frames are written as LZ4 or unpacked. Returns what it kept, for example "Boludin, 42.9% (LZ4: 58.4%)".
+        /// For Auto or Boludin, it packs the stream with Boludin, and replaces the file when Boludin is kept: always when forced, and with Auto when it is smaller.
         /// </summary>
-        /// <param name="video">The frame video being baked, whose <see cref="FrameVideo.losslessPass"/> asks for the pass.</param>
+        /// <param name="video">The frame video being baked, whose <see cref="FrameVideo.losslessPass"/> picks the pass.</param>
         /// <param name="streamPath">The written stream file, which this may replace.</param>
         /// <param name="header">The written stream's header, replaced by the Boludin stream's header when Boludin is kept.</param>
         static string ApplyLosslessPass(FrameVideo video, string streamPath, ref FrameVideoStreamHeader header)
@@ -377,9 +373,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Writes every frame <paramref name="readFrame"/> gives into a new stream file at <paramref name="outputPath"/>, and hands back its header.
+        /// Writes every frame that <paramref name="readFrame"/> gives into a new stream file at <paramref name="outputPath"/>, and hands back its header.
         /// Leaves <paramref name="video"/> as it is, and leaves a partial file at <paramref name="outputPath"/> when the bake doesn't finish.
-        /// Shows a progress bar the user can cancel. Logs how long each step took, or why the bake failed.
+        /// Shows a progress bar that the user can cancel. Logs how long each step took, or why the bake failed.
         /// </summary>
         /// <param name="video">The frame video being baked, named in the log.</param>
         /// <param name="settings">The frames' size, rate and format, and how to compress them.</param>
@@ -392,8 +388,7 @@ namespace Brian.FrameVideo
             out FrameVideoStreamHeader header, out double motionWarpedShare)
         {
             motionWarpedShare = 0;
-            // The frame table is written beside the frames, then appended. It goes to the project's Temp folder, so an output in Unity's
-            // import results gets no file of its own beside it.
+            // Keep the frames under Temp, outside the import results, until the frame table that goes first is written.
             string frameDataPath = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject());
             Stopwatch total = Stopwatch.StartNew();
             Stopwatch compressTime = new Stopwatch();
@@ -442,14 +437,14 @@ namespace Brian.FrameVideo
                         {
                             using (FileStream frameData = CreateTempFile(frameDataPath, FileAccess.ReadWrite))
                             {
-                                // LZ4 packs every pass but None. Boludin, when the lossless pass tries it, packs from the written stream afterwards.
+                                // Pack with LZ4 unless the lossless pass is None. Boludin packs from the written stream afterwards.
                                 FrameVideoFramePacker framePacker = video.losslessPass == FrameVideoLosslessPass.None ? null : (FrameVideoFramePacker)FrameVideoLz4Encoder.Pack;
                                 FrameVideoStreamWriter streamWriter = new FrameVideoStreamWriter(file, frameData, header, framePacker);
 
-                                // The lossy pass, such as RDO at the compression strength, or none: a format no pass rewrites ignores the strength.
+                                // Get the lossy pass, which is null when the format has none or the strength is 0.
                                 IFrameVideoBlockPass pass = FrameVideoBlockPasses.For(format, video.compressionStrength);
 
-                                // The pass runs on each frame just before LZ4 packs it, on the same threads.
+                                // Run the pass on the LZ4 threads, on each frame just before LZ4 packs it.
                                 int lz4Threads = Lz4ThreadsForTests > 0 ? Lz4ThreadsForTests : Lz4Threads;
                                 if (framePacker == null && pass == null)
                                     lz4Threads = 1;
@@ -491,7 +486,7 @@ namespace Brian.FrameVideo
                                                 encoder.Encode(item.chunk, blocks);
                                                 compressTime.Stop();
 
-                                                // A pass such as RDO needs the pixels each block was compressed from, so the writer takes the chunk and gives its buffer back.
+                                                // Hand the chunk to the writer, because a pass such as RDO needs the pixels that each block was compressed from.
                                                 if (pass != null && pass.needsPixels)
                                                 {
                                                     writer.AddChunk(blocks, item.chunk.blockCount, item.chunk);
@@ -517,7 +512,7 @@ namespace Brian.FrameVideo
                                         }
                                     }
 
-                                    // Every stored frame was read by now, so every field has started. They go to the stream before it finishes.
+                                    // Every motion field has started by now, because every stored frame was read.
                                     string motionStep = "";
                                     if (motion != null)
                                     {
@@ -550,7 +545,7 @@ namespace Brian.FrameVideo
                                     if (pass != null)
                                     {
                                         double changedShare = 100.0 * writer.passChangedBlocks / Math.Max(1, writer.passStoredBlocks);
-                                        // The share counts the blocks the stream stores, so a held frame counts once. The time per frame counts the frames the pass ran on.
+                                        // Count the share over the blocks that the stream stores, and the time over the frames that the pass ran on.
                                         rdoStep = $"; RDO ({format.name}) at compression strength {video.compressionStrength} changed {changedShare:0.0}% of the stored blocks in {writer.passTime.TotalSeconds:0.0} s "
                                                   + $"over up to {writer.packThreadCount} threads, {writer.passTime.TotalMilliseconds / Math.Max(1, writer.passFrames):0.0} ms per frame over {writer.passFrames} frames";
                                         if (framePacker == null)
@@ -582,7 +577,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>The bake's motion settings from <paramref name="video"/>'s, clamped to the ranges a stream holds.</summary>
+        /// <summary>Returns the bake's motion settings from <paramref name="video"/>'s, clamped to the ranges that a stream holds.</summary>
         internal static FrameVideoMotionSettings MotionSettingsOf(FrameVideo video)
         {
             return new FrameVideoMotionSettings
@@ -594,13 +589,13 @@ namespace Brian.FrameVideo
             };
         }
 
-        /// <summary>Motion fields build on half the cores, at least 2: the search is the heaviest step of a motion bake.</summary>
+        /// <summary>The most motion fields that build at once: half the cores, at least 2, because the search is the heaviest step of a motion bake.</summary>
         static readonly int MotionThreads = Math.Max(2, Environment.ProcessorCount / 2);
 
-        /// <summary>The most motion fields that build at once, when set above 0, in place of <see cref="MotionThreads"/>. Tests set it to compare thread counts.</summary>
+        /// <summary>The most motion fields that build at once in place of <see cref="MotionThreads"/>, when set above 0.</summary>
         internal static int MotionThreadsForTests;
 
-        /// <summary>Returns true to cancel a bake at its next frame, as the progress bar's Cancel button does. Tests replace it.</summary>
+        /// <summary>Returns true to cancel a bake at its next frame, like the progress bar's Cancel button.</summary>
         internal static Func<bool> CancelsForTests = () => false;
 
         static string FrameProgressInfo(string sourceName, int frame, int expectedFrameCount)
@@ -613,7 +608,7 @@ namespace Brian.FrameVideo
 
         static float FrameProgress(int frame, int expectedFrameCount)
         {
-            // ffprobe's duration only estimates the frame count, so the bar stops short of full until the frames end.
+            // Stop the bar short of full until the frames end, because ffprobe's duration only estimates the frame count.
             if (expectedFrameCount <= 0)
                 return 0;
 
@@ -621,16 +616,14 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Copies the picture rows of one block row, RGBA32 bytes with the bottom row first, into the padded frame at the same place,
+        /// Copies the picture rows of one block row (RGBA32 bytes, bottom row first) into the padded frame at the same place,
         /// and fills that block row's padding on the right and top by repeating the picture's edge pixels.
-        /// Calls for different block rows touch different rows, so they may run at the same time.
+        /// Several threads can pad different block rows at once, because each block row touches its own rows.
         /// </summary>
         /// <param name="forcesOpaque">True to set every pixel's alpha to 255, for an opaque bake of frames that may hold other alpha.</param>
         static void PadBlockRow(byte[] pixels, int contentWidth, int contentHeight, int width, bool forcesOpaque, byte[] padded, int blockRow)
         {
-            // Repeated edges keep bilinear sampling at the crop from blending in black or transparent pixels.
-            // The padding is under 4 pixels, so each padding pixel repeats a picture pixel of the same 4x4 block.
-            // A block's stored-or-empty decision on the padded frame is therefore the same as on the picture alone.
+            // The padding is under 4 pixels, so it never changes whether a block is stored.
             int contentRowBytes = contentWidth * 4;
             int rowBytes = width * 4;
             int firstRow = blockRow * FrameVideoBlockMap.BlockPixels;
@@ -648,13 +641,14 @@ namespace Brian.FrameVideo
 
                 Buffer.BlockCopy(pixels, y * contentRowBytes, padded, target, contentRowBytes);
 
+                // Repeat the edges, so bilinear sampling at the crop doesn't blend in black or transparent pixels.
                 int edgePixel = target + contentRowBytes - 4;
                 for (int column = contentRowBytes; column < rowBytes; column += 4)
                 {
                     Buffer.BlockCopy(padded, edgePixel, padded, target + column, 4);
                 }
 
-                // An opaque bake keeps every pixel opaque, so BC1 never encodes punch-through alpha.
+                // Make every pixel opaque in an opaque bake, so BC1 never encodes punch-through alpha.
                 if (!forcesOpaque)
                     continue;
 
@@ -695,7 +689,7 @@ namespace Brian.FrameVideo
         /// <summary>
         /// Reads frames, pads each to whole blocks, finds its stored blocks, and packs them into chunks, one frame per <see cref="Step"/>.
         /// It runs on a background thread once started, or one step at a time from <see cref="TakeNext"/>.
-        /// It touches no Unity object, so it is safe off the main thread.
+        /// It's safe off the main thread, because it touches no Unity object.
         /// </summary>
         sealed class FrameProducer : IDisposable
         {
@@ -718,7 +712,7 @@ namespace Brian.FrameVideo
                 Failed,
             }
 
-            /// <summary>One result of the producer, in the order it happened.</summary>
+            /// <summary>One result of the producer, in the order that it happened.</summary>
             public sealed class Item
             {
                 public ItemKind kind;
@@ -863,13 +857,13 @@ namespace Brian.FrameVideo
                 {
                     packer.Flush(AddChunk);
 
-                    // The main thread reads the step times once it takes End, so they stop first.
+                    // Stop the step times first, because the main thread reads them once it takes End.
                     packTime.Stop();
                     items.Add(new Item { kind = ItemKind.End });
                     return false;
                 }
 
-                // Each block row is padded and scanned while its pixels are still in the core's cache.
+                // Pad and scan each block row while its pixels are still in the core's cache.
                 Parallel.For(0, header.height / FrameVideoBlockMap.BlockPixels, PackingOptions, blockRow =>
                 {
                     PadBlockRow(contentPixels, header.contentWidth, header.contentHeight, header.width, forcesOpaque, paddedPixels, blockRow);
@@ -878,8 +872,7 @@ namespace Brian.FrameVideo
 
                 FrameVideoPackedFrame packed = packer.AddFrame(paddedPixels, header.width, header.height, storedBlocks, AddChunk);
 
-                // The writer keeps a frame until the chunk its last blocks went into fills, so it gets the frame's runs,
-                // which are few for a mostly empty frame, and gives them back once the frame is written.
+                // Hand the writer the frame's runs, which are small, because it keeps the frame until its last chunk fills.
                 if (!freeRuns.TryTake(out List<int> blockRuns))
                     blockRuns = new List<int>();
 
@@ -897,16 +890,15 @@ namespace Brian.FrameVideo
             }
 
             /// <summary>
-            /// Returns a free chunk buffer. Makes a new one while fewer than <see cref="MaxChunkBuffers"/> exist,
-            /// then waits for the main thread to give one back, which holds a background producer to a few chunks ahead.
+            /// Returns a free chunk buffer. Creates a new one while fewer than <see cref="MaxChunkBuffers"/> exist, then waits for the main thread to give one back.
+            /// This keeps a background producer only a few chunks ahead.
             /// </summary>
             byte[] TakeBuffer()
             {
                 if (freeBuffers.TryTake(out byte[] buffer))
                     return buffer;
 
-                // Without a background thread, the main thread compresses a frame's chunks only after the frame is packed,
-                // so a frame bigger than every buffer together would wait for itself. It gets new buffers instead.
+                // Without a background thread, create new buffers, because chunks compress only after their whole frame is packed.
                 bool canCreate = createdBuffers < MaxChunkBuffers || thread == null;
                 if (canCreate)
                 {
@@ -933,8 +925,7 @@ namespace Brian.FrameVideo
         /// Cuts the compressed chunks back into frames and writes each frame once all its blocks are back, in frame order.
         /// It runs on a background thread once started, or inline in each call. It touches no Unity object.
         /// Frames pack with LZ4 on several threads while it cuts the next ones, and go into the file in frame order.
-        /// With a lossy pass, such as RDO, each frame's blocks go through it on the packing thread, just before LZ4.
-        /// When the pass needs pixels, the writer cuts the chunks' pixels into frames too.
+        /// A lossy pass such as RDO runs on each frame on the same thread, just before LZ4. When the pass needs pixels, the writer cuts the chunks' pixels into frames too.
         /// </summary>
         sealed class FrameWriter : IDisposable
         {
@@ -954,7 +945,7 @@ namespace Brian.FrameVideo
                 public FrameVideoChunk chunk;
             }
 
-            /// <summary>One frame between cutting and writing: the frame as the stream stores it, and for a pass that needs them, its blocks' pixels.</summary>
+            /// <summary>One frame between cutting and writing: the frame as the stream stores it, and its blocks' pixels for a pass that needs them.</summary>
             sealed class PackingFrame
             {
                 public readonly FrameVideoPendingFrame frame = new FrameVideoPendingFrame();
@@ -983,15 +974,15 @@ namespace Brian.FrameVideo
             /// <summary>The most frames going through the pass and LZ4 at once.</summary>
             public int packThreadCount => packing.threadCount;
 
-            /// <summary>The stored blocks the pass gave other bytes, over the frames the stream stores: a held frame, stored once, counts once.</summary>
+            /// <summary>The stored blocks that the pass gave other bytes, over the frames that the stream stores. A held frame counts once, because it is stored once.</summary>
             public long passChangedBlocks { get; private set; }
 
-            /// <summary>The stored blocks of the frames the stream stores, while a pass runs.</summary>
+            /// <summary>The stored blocks of the frames that the stream stores, while a pass runs.</summary>
             public long passStoredBlocks { get; private set; }
 
             /// <summary>
-            /// The frames the pass ran on: every frame with a stored block. A held frame counts, since the pass runs before the writer finds it repeats
-            /// the frame before. An empty frame doesn't.
+            /// The frames that the pass ran on, which are the frames with a stored block. A held frame counts, because the pass runs
+            /// before the writer finds that it repeats the frame before.
             /// </summary>
             public int passFrames { get; private set; }
 
@@ -1019,7 +1010,7 @@ namespace Brian.FrameVideo
             /// <param name="sourceName">The source's name, for errors.</param>
             /// <param name="packThreads">The most frames going through the pass and LZ4 at once.</param>
             /// <param name="pass">The lossy pass each frame goes through before LZ4, or null for none.</param>
-            /// <param name="recycleChunkPixels">Receives each chunk's pixel buffer that <see cref="AddChunk"/> handed over, once its pixels are copied.</param>
+            /// <param name="recycleChunkPixels">Receives the pixel buffer of each chunk handed to <see cref="AddChunk"/>, once its pixels are copied.</param>
             public FrameWriter(FrameVideoStreamWriter streamWriter, int blockSize, int chunkBlockBytes, Action<List<int>> recycleRuns, string sourceName, int packThreads,
                 IFrameVideoBlockPass pass, Action<byte[]> recycleChunkPixels)
             {
@@ -1047,7 +1038,7 @@ namespace Brian.FrameVideo
                 {
                     foreach (Item item in items.GetConsumingEnumerable())
                     {
-                        // After a failure or a stop, chunk buffers still go back, so the main thread and the producer never wait for one forever.
+                        // Still give chunk buffers back after a failure or a stop, or the main thread and the producer would wait forever.
                         bool isSkipped = failure != null || isStopping;
                         if (isSkipped)
                         {
@@ -1092,8 +1083,8 @@ namespace Brian.FrameVideo
 
             /// <summary>
             /// Adds the next chunk's compressed blocks, in a buffer from <see cref="TakeBlockBuffer"/>, which goes back once cut.
-            /// With a pass that needs pixels, <paramref name="chunk"/> is the chunk the blocks were compressed from, whose pixel buffer goes back once its pixels are copied.
-            /// Without, it is null.
+            /// With a pass that needs pixels, <paramref name="chunk"/> is the chunk that the blocks were compressed from, and its pixel buffer goes back
+            /// once its pixels are copied. Without one, it is null.
             /// </summary>
             public void AddChunk(byte[] blocks, int blockCount, FrameVideoChunk chunk)
             {
@@ -1135,7 +1126,7 @@ namespace Brian.FrameVideo
                     thread.Join();
                 }
 
-                // After a failure or a cancel, frames may still be packing. They touch only their own buffers, and are dropped.
+                // Drop the frames that may still be packing after a failure or a cancel, because they touch only their own buffers.
                 packing.Dispose();
             }
 
@@ -1216,13 +1207,13 @@ namespace Brian.FrameVideo
             {
                 while (slicer.TryTakeFrame(out List<int> blockRuns, out byte[] blockData, out int offset))
                 {
-                    // The slicers' data moves at the next chunk, so the frame and its pixels are copied out before it packs.
+                    // Copy the frame and its pixels out before it packs, because the slicers' data moves at the next chunk.
                     PackingFrame frame = freeFrames.Count > 0 ? freeFrames.Pop() : new PackingFrame(pass != null ? pass.scratchBytes : 0);
                     streamWriter.PrepareFrame(blockRuns, blockData, offset, frame.frame);
 
                     if (pixelSlicer != null)
                     {
-                        // Both slicers get the same frames and chunks, so a frame's pixels are ready whenever its blocks are.
+                        // A frame's pixels are ready whenever its blocks are, because both slicers get the same frames and chunks.
                         if (!pixelSlicer.TryTakeFrame(out List<int> _, out byte[] pixelData, out int pixelOffset))
                             throw new InvalidOperationException($"A frame of {sourceName} got its compressed blocks back, but not its pixels.");
 
