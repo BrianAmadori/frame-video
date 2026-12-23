@@ -3,12 +3,11 @@ using UnityEngine;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Project Settings > Frame Video: the project-wide settings that ship with builds, in <see cref="FrameVideoSettings"/>.
-    /// The page edits the defaults until the first change, which creates the asset at <see cref="AssetPath"/>.
-    /// A video's inspector sets that video's Load Type here too, through <see cref="SetLoadType"/>.
-    /// The per-machine settings, such as the ffmpeg path, stay in Preferences > Frame Video.
-    /// </summary>
+    /// <summary>Draws Project Settings > Frame Video, which edits the <see cref="FrameVideoSettings"/> that ship with builds.</summary>
+    /// <remarks>
+    /// Shows the defaults until the first change, which creates the asset at <see cref="AssetPath"/>.
+    /// The settings of one machine, such as the ffmpeg path, are in Preferences > Frame Video.
+    /// </remarks>
     static class FrameVideoSettingsProvider
     {
         /// <summary>Where the first edit creates the settings asset.</summary>
@@ -30,7 +29,7 @@ namespace Brian.FrameVideo
         [InitializeOnLoadMethod]
         static void ApplyAfterScriptReload()
         {
-            // Resources.Load can't run while the editor is still loading the domain.
+            // Delay it, because Resources.Load can't run while the editor loads the domain.
             EditorApplication.delayCall += () => FrameVideoSettings.Current.Apply();
         }
 
@@ -41,7 +40,7 @@ namespace Brian.FrameVideo
 
             EditorGUILayout.LabelField("Auto Load Type Settings", EditorStyles.boldLabel);
 
-            // The default label column cuts off the longest label, so it widens to fit it.
+            // Widen the label column, because the default cuts off the longest label.
             float labelWidth = EditorGUIUtility.labelWidth;
             EditorGUIUtility.labelWidth = Mathf.Max(labelWidth, EditorStyles.label.CalcSize(MaxAutoFileLabel).x + 8);
 
@@ -68,10 +67,8 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Sets the Load Type of the videos imported from <paramref name="guids"/> in <paramref name="settings"/>, and saves the asset when it is one.
-        /// Their importers stay as they are, so the videos aren't imported or baked again.
-        /// </summary>
+        /// <summary>Sets the Load Type of the video files with these <paramref name="guids"/>, without importing them again.</summary>
+        /// <remarks>When <paramref name="settings"/> is an asset, records an undo step and saves it.</remarks>
         internal static void SetLoadType(FrameVideoSettings settings, string[] guids, FrameVideoLoadType loadType)
         {
             bool isAsset = EditorUtility.IsPersistent(settings);
@@ -89,7 +86,7 @@ namespace Brian.FrameVideo
             AssetDatabase.SaveAssetIfDirty(settings);
         }
 
-        /// <summary>The current settings as an asset: the one in Resources, or the defaults saved as the asset at <see cref="AssetPath"/>.</summary>
+        /// <summary>Returns the current settings as an asset, which it creates when there is none.</summary>
         internal static FrameVideoSettings CurrentAsset()
         {
             FrameVideoSettings settings = FrameVideoSettings.Current;

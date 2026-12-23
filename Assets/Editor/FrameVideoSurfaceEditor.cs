@@ -4,11 +4,11 @@ using UnityEngine.UI;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// The <see cref="FrameVideoSurface"/> inspector. It shows the texture property only on an object with a renderer,
-    /// and warns when the renderer's material lacks it. It also warns when another UI graphic on the object
-    /// keeps the surface's frames from showing, and offers to replace that graphic with a <see cref="FrameVideoImage"/>.
-    /// </summary>
+    /// <summary>Draws the inspector of a <see cref="FrameVideoSurface"/>, and warns when the frames can't show right.</summary>
+    /// <remarks>
+    /// Shows the texture property only on an object with a renderer.
+    /// Offers a motion material, or a <see cref="FrameVideoImage"/> in place of another UI graphic.
+    /// </remarks>
     [CustomEditor(typeof(FrameVideoSurface))]
     class FrameVideoSurfaceEditor : Editor
     {
@@ -16,7 +16,7 @@ namespace Brian.FrameVideo
 
         static readonly GUIContent FramesReadLateLabel = new GUIContent("Frames Read Late", "Frames the surface waited for since it was enabled, because the read-ahead hadn't read them yet. The first frame and a jump count. Steady playback, forward or backward, shouldn't add to it. A frame that fails to read isn't counted: it's an error.");
 
-        /// <summary>Keeps the frames-read-late count current while the game plays.</summary>
+        /// <summary>Keeps the count of frames read late current in play mode.</summary>
         public override bool RequiresConstantRepaint()
         {
             return Application.isPlaying;
@@ -61,11 +61,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Warns about a renderer setup on which the frames don't show as the scene suggests: no material at the slot,
-        /// a material without the texture property, a [NoScaleOffset] property that can't crop the bake's padding,
-        /// or tiling above 1, which stretches the clamped frame's edges instead of repeating it.
-        /// </summary>
+        /// <summary>Warns when the renderer's setup can't show the frames right, and offers a motion material when the video needs one.</summary>
         static void WarnAboutRendererSetup(FrameVideoSurface surface, Renderer renderer)
         {
             Material[] materials = renderer.sharedMaterials;
@@ -109,9 +105,9 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// For a video baked with motion on a material whose shader ignores it, says the video plays stepped at its stored rate,
-        /// and offers a new material with the motion shader. The old material, which other renderers may share, stays as it is.
+        /// Offers to create a motion material, or to import its sample, when <paramref name="material"/> ignores the video's motion.
         /// </summary>
+        /// <remarks>Doesn't change <paramref name="material"/>, because other renderers may share it.</remarks>
         static void OfferMotionMaterial(FrameVideoSurface surface, Renderer renderer, Material material)
         {
             if (!NeedsMotionMaterial(surface.video, material))
@@ -140,7 +136,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Offers to import the package sample with the motion graphs, or says where to get them when Package Manager doesn't list it.</summary>
+        /// <summary>Offers to import the sample with the motion graphs, or says where to find them.</summary>
         static void OfferSampleImport(string sampleName)
         {
             UnityEditor.PackageManager.UI.Sample? sample = FrameVideoMotionMaterial.FindSample(sampleName);
@@ -157,18 +153,19 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>True when <paramref name="video"/> is baked with motion and <paramref name="material"/>'s shader has no motion field to show it with.</summary>
+        /// <summary>Returns true when <paramref name="video"/> is baked with motion and <paramref name="material"/>'s shader can't show it.</summary>
         internal static bool NeedsMotionMaterial(FrameVideo video, Material material)
         {
             bool hasMotion = video != null && video.isBaked && video.motionInterval > 0;
             return hasMotion && material != null && !FrameVideoMotionMaterial.ShowsMotion(material.shader);
         }
 
-        /// <summary>
-        /// Creates a material asset with the motion shader of the project's pipeline beside the renderer's scene or prefab, or in Assets, and puts it in the
-        /// surface's material slot, as one undo step. It copies the old material's color and the frame property's tiling and offset,
-        /// and blends with alpha when the video has it. The old material asset isn't touched.
-        /// </summary>
+        /// <summary>Creates a motion material for the project's pipeline and sets it on the surface's slot.</summary>
+        /// <remarks>
+        /// Saves it next to the renderer's scene or prefab, or in Assets. Returns null when it can't find the motion shader.
+        /// Keeps the look of <paramref name="oldMaterial"/>, which doesn't change.
+        /// One undo step reverts the slot and the texture property, but keeps the asset.
+        /// </remarks>
         internal static Material CreateMotionMaterial(FrameVideoSurface surface, Renderer renderer, Material oldMaterial)
         {
             FrameVideoMotionMaterial.Pipeline pipeline = FrameVideoMotionMaterial.CurrentPipeline;
@@ -190,7 +187,7 @@ namespace Brian.FrameVideo
             materials[surface.materialIndex] = material;
             renderer.sharedMaterials = materials;
 
-            // The motion shader names its frame _BaseMap.
+            // Use _BaseMap, because the motion shaders use that name for the frame.
             if (surface.textureProperty != "_BaseMap")
             {
                 Undo.RecordObject(surface, "Create Motion Material");
@@ -202,7 +199,7 @@ namespace Brian.FrameVideo
             return material;
         }
 
-        /// <summary>The folder of the renderer's scene or prefab asset, or Assets when it has none on disk.</summary>
+        /// <summary>Returns the folder of the renderer's scene or prefab, or Assets when that isn't saved inside Assets.</summary>
         static string FolderOf(Renderer renderer)
         {
             string path = renderer.gameObject.scene.path;
@@ -216,10 +213,8 @@ namespace Brian.FrameVideo
             return System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
         }
 
-        /// <summary>
-        /// True when an axis maps the mesh's 0 to 1 UVs outside the frame's 0 to 1: the mapped range, from offset to offset plus tiling,
-        /// reaches below 0 or above 1. That also covers a flipped axis (negative tiling).
-        /// </summary>
+        /// <summary>Returns true when an axis maps the mesh's 0 to 1 UVs outside the frame.</summary>
+        /// <remarks>The mapped range goes from offset to offset plus tiling, so a flipped axis (negative tiling) counts too.</remarks>
         internal static bool ReachesPastFrame(float tiling, float offset)
         {
             float start = Mathf.Min(offset, offset + tiling);
@@ -228,7 +223,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Swaps <paramref name="graphic"/> for a <see cref="FrameVideoImage"/> with the same color, raycast target and maskable setting,
+        /// Replaces <paramref name="graphic"/> with a <see cref="FrameVideoImage"/> of the same color, raycast target and maskable setting,
         /// as one undo step.
         /// </summary>
         static void ReplaceWithFrameVideoImage(Graphic graphic)
@@ -252,7 +247,7 @@ namespace Brian.FrameVideo
 
             Undo.CollapseUndoOperations(undoGroup);
 
-            // The surface hands its frame to the new image on its next update.
+            // Ask for an update, so the surface sets its frame on the new image.
             EditorApplication.QueuePlayerLoopUpdate();
         }
     }

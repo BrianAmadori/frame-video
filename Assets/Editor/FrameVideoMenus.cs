@@ -18,11 +18,10 @@ namespace Brian.FrameVideo
             return SelectedSource() != null;
         }
 
-        /// <summary>
-        /// Sets the selected video file to import as a frame video, which bakes it, and selects it.
-        /// On a folder of images, selects the frame video encoded from it, or opens the encode wizard when there is none,
-        /// which encodes the images into a video beside the folder first.
-        /// </summary>
+        /// <summary>Selects the frame video of the selected video file or image folder, and creates it first when needed.</summary>
+        /// <remarks>
+        /// Sets a video file's importer to Frame Video, which bakes it. Opens the encode wizard for an image folder without a frame video.
+        /// </remarks>
         [MenuItem(CreateFrameVideoPath, false, 400)]
         static void CreateFrameVideo()
         {
@@ -35,7 +34,8 @@ namespace Brian.FrameVideo
             EditorGUIUtility.PingObject(video);
         }
 
-        /// <summary>Makes a UI object with a surface and its image under the selected canvas object, or under a canvas it finds or makes.</summary>
+        /// <summary>Creates a UI object with a surface and its image, under the selected object.</summary>
+        /// <remarks>When that object isn't under a canvas, uses the canvas that it finds, or creates one.</remarks>
         [MenuItem("GameObject/UI/Frame Video", false, 2010)]
         static void CreateUiFrameVideo(MenuCommand command)
         {

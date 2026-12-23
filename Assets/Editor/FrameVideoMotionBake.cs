@@ -7,11 +7,13 @@ using System.Threading.Tasks;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Stands between the decoder and the bake for a video baked with motion: it passes on every Nth decoded frame, which the bake compresses
-    /// and stores, plus the last decoded frame when the decode ends between them, so the video ends on the source's last frame.
-    /// It builds each pair's motion field from the two stored frames and the decoded frames between them, on worker threads.
-    /// Fields build apart and land in pair order, so the stream doesn't depend on the thread count.
+    /// Passes on the decoded frames that a video with motion stores, and builds the motion fields between them on worker threads.
     /// </summary>
+    /// <remarks>
+    /// Stores every Nth decoded frame and the last one, so the video ends on the source's last frame.
+    /// Builds each motion field from its two stored frames and the decoded frames between them.
+    /// The fields come out in pair order, so the stream file doesn't depend on the thread count.
+    /// </remarks>
     sealed class FrameVideoMotionBake : IDisposable
     {
         readonly FrameVideoBaker.FrameReader source;
@@ -30,16 +32,16 @@ namespace Brian.FrameVideo
         bool hasEnded;
         int decodedFrames;
 
-        /// <param name="source">The decoder's frames, every one, at the content size.</param>
+        /// <param name="source">Gives every decoded frame, at the content size.</param>
         /// <param name="contentWidth">The decoded frames' width.</param>
         /// <param name="contentHeight">The decoded frames' height.</param>
-        /// <param name="width">The stream's padded width, which the field covers.</param>
-        /// <param name="height">The stream's padded height.</param>
-        /// <param name="hasAlpha">True for a BC7 video with alpha, whose search ignores invisible color and whose check scores over gray.</param>
-        /// <param name="blackThreshold">An opaque video's black threshold: blocks the bake stores as black are black in the frames the search and the check see too.</param>
+        /// <param name="width">The stream file's padded width, which the motion field covers.</param>
+        /// <param name="height">The stream file's padded height.</param>
+        /// <param name="hasAlpha">True for a video with alpha, where the motion search ignores invisible color and its check scores over gray.</param>
+        /// <param name="blackThreshold">An opaque video's black threshold. Its empty blocks turn black for the motion search too.</param>
         /// <param name="settings">The motion settings.</param>
-        /// <param name="threads">The most fields that build at once, each on one thread.</param>
-        /// <param name="kernels">The search's loops, such as their Burst entry points.</param>
+        /// <param name="threads">How many motion fields can build at once, each on one thread.</param>
+        /// <param name="kernels">The loops of the motion search, such as their Burst versions.</param>
         public FrameVideoMotionBake(FrameVideoBaker.FrameReader source, int contentWidth, int contentHeight, int width, int height, bool hasAlpha, int blackThreshold,
             FrameVideoMotionSettings settings, int threads, FrameVideoMotionKernels kernels)
         {
@@ -57,20 +59,22 @@ namespace Brian.FrameVideo
             threadCount = Math.Max(1, threads);
         }
 
-        /// <summary>The most fields that build at once.</summary>
+        /// <summary>How many motion fields can build at once.</summary>
         public readonly int threadCount;
 
-        /// <summary>The fields' build time summed over their threads.</summary>
+        /// <summary>The build time of the motion fields, summed over their threads.</summary>
         public TimeSpan buildTimeTotal => TimeSpan.FromTicks(Interlocked.Read(ref buildTicks));
 
-        /// <summary>The number of frames the decoder gave so far, stored or not.</summary>
+        /// <summary>How many frames were decoded so far, stored or not.</summary>
         public int decodedFrameCount => decodedFrames;
 
         /// <summary>
-        /// A <see cref="FrameVideoBaker.FrameReader"/>: fills <paramref name="buffer"/> with the next stored frame, reading past the frames between,
-        /// and returns its size, 0 once the frames ended, or -1 when the read was canceled. When the decode ends among the frames between,
-        /// the last of them is the video's last frame, so it is stored too, and its pair is shorter than the interval.
+        /// Fills <paramref name="buffer"/> with the next stored frame and returns its size, as a <see cref="FrameVideoBaker.FrameReader"/> does.
         /// </summary>
+        /// <remarks>
+        /// Returns 0 once the frames end, or -1 when the read was canceled.
+        /// When the decode ends between two stored frames, stores the last decoded one too, so its motion pair is shorter than the interval.
+        /// </remarks>
         public int Read(byte[] buffer, Func<bool> isCanceled)
         {
             if (hasEnded)
@@ -109,8 +113,7 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Ends the frames after the decode ended: with frames read past the last stored one, the last of them becomes the last stored frame,
-        /// and its content goes into <paramref name="buffer"/>. Returns its size, or 0 when there was none.
+        /// Stores the last decoded frame, unless it is stored already, and copies it into <paramref name="buffer"/>. Returns its size, or 0.
         /// </summary>
         int EndAmongFramesBetween(byte[] buffer)
         {
@@ -136,10 +139,11 @@ namespace Brian.FrameVideo
             lastStored = stored;
         }
 
-        /// <summary>
-        /// Waits for every field and returns their stored bytes in pair order. Throws what a build threw.
-        /// <paramref name="warpedBlocks"/> and <paramref name="blockCount"/> count over every pair.
-        /// </summary>
+        /// <summary>Waits for every motion field and returns their stored bytes in pair order.</summary>
+        /// <remarks>
+        /// Throws the exception of a build that failed.
+        /// <paramref name="warpedBlocks"/> and <paramref name="blockCount"/> count the motion blocks of every pair.
+        /// </remarks>
         public List<byte[]> Finish(out long warpedBlocks, out long blockCount, out long storedBytes)
         {
             List<byte[]> fields = new List<byte[]>(builds.Count);
@@ -161,7 +165,7 @@ namespace Brian.FrameVideo
 
         void StartBuild(byte[] a, byte[][] frames, byte[] b)
         {
-            // Waits for a free slot, so at most threadCount fields hold their frames at once.
+            // Wait for a free slot, so at most threadCount fields keep their frames in memory.
             slots.Wait();
             builds.Add(Task.Run(() =>
             {
@@ -179,7 +183,9 @@ namespace Brian.FrameVideo
             }));
         }
 
-        /// <summary>A copy of a decoded frame at the padded size, its edges repeated into the padding, as the bake pads the frames it stores.</summary>
+        /// <summary>
+        /// Returns a padded copy of a decoded frame, with its edges repeated and its empty blocks black, as the stream file shows it.
+        /// </summary>
         byte[] Padded(byte[] content)
         {
             byte[] padded = new byte[width * height * 4];
@@ -202,7 +208,7 @@ namespace Brian.FrameVideo
             return padded;
         }
 
-        /// <summary>Makes every block the bake stores as empty, at or below the black threshold, opaque black, as the stream shows it.</summary>
+        /// <summary>Turns every empty block opaque black, as the stream file shows it.</summary>
         void BlackOutEmptyBlocks(byte[] padded)
         {
             int blocksWide = width / FrameVideoBlockMap.BlockPixels;
@@ -230,7 +236,7 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>Waits for the fields still building, as after a cancel, so none runs on once the bake ends.</summary>
+        /// <summary>Waits for the motion fields that are still building, so none outlives the bake.</summary>
         public void Dispose()
         {
             for (int i = 0; i < builds.Count; i++)
@@ -241,7 +247,7 @@ namespace Brian.FrameVideo
                 }
                 catch (AggregateException)
                 {
-                    // Finish reports a build's failure. A bake that ends early has its own reason.
+                    // Ignore it, because Finish throws it too, or the bake already ended for another reason.
                 }
             }
 

@@ -2,25 +2,24 @@ using System;
 
 namespace Brian.FrameVideo
 {
-    /// <summary>
-    /// Turns a chunk's pixels into compressed blocks of one format. The bake encodes every chunk through one, on the main thread.
-    /// </summary>
+    /// <summary>Compresses the pixels of chunks into blocks of one block format.</summary>
+    /// <remarks>Use it from the main thread only.</remarks>
     interface IFrameVideoBlockEncoder : IDisposable
     {
-        /// <summary>The format the encoder writes.</summary>
+        /// <summary>The block format that the chunks are compressed to.</summary>
         FrameVideoBlockFormat format { get; }
 
         /// <summary>
-        /// Encodes <paramref name="chunk"/> and writes its blocks into <paramref name="blocks"/> in slot order, <see cref="FrameVideoBlockFormat.blockBytes"/>
-        /// per packed block.
+        /// Compresses <paramref name="chunk"/> into <paramref name="blocks"/>, in slot order,
+        /// with <see cref="FrameVideoBlockFormat.blockBytes"/> bytes per block.
         /// </summary>
         void Encode(FrameVideoChunk chunk, byte[] blocks);
     }
 
-    /// <summary>Picks the encoder a bake uses for a format. Every bake asks here.</summary>
+    /// <summary>Picks the encoder for a block format. Get it here, so every bake uses the same one.</summary>
     static class FrameVideoBlockEncoders
     {
-        /// <summary>A new encoder to <paramref name="format"/>, which the caller disposes: Unity's compressor for BC1 and BC7.</summary>
+        /// <summary>Returns a new encoder for <paramref name="format"/>, which the caller must dispose. It uses Unity's compressor.</summary>
         public static IFrameVideoBlockEncoder For(FrameVideoBlockFormat format)
         {
             return new FrameVideoChunkCompressor(format);

@@ -1,14 +1,13 @@
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Boludin's table-build and packing loops, <see cref="FrameVideoBoludinKernels"/>, as Burst-compiled code when com.unity.burst is installed,
-    /// and as managed code otherwise. The bake passes them to <see cref="FrameVideoBoludinPacker.Pack"/> as kernels.
-    /// Burst replaces calls to a <c>[BurstCompile]</c> method with native code (a Burst direct call), from any thread, delegates included.
+    /// Runs the loops of <see cref="FrameVideoBoludinKernels"/> as Burst-compiled code when com.unity.burst is installed,
+    /// and as managed code otherwise.
     /// </summary>
     /// <remarks>
-    /// Burst compiles every Burst entry of a class as one group, and one error drops the whole group to managed code,
-    /// so Boludin's loops keep a class of their own, apart from the LZ4 encoder's, and the class holds nothing but Burst entries:
-    /// the kernels object that wraps them lives in the baker.
+    /// Burst replaces calls to a <c>[BurstCompile]</c> method with native code (a Burst direct call), from any thread and through delegates too.
+    /// Keep only these entries here, apart from the LZ4 encoder's, and create the kernels object that wraps them in another class.
+    /// Burst compiles all the entries of a class as one group, and one error drops the whole group to managed code.
     /// </remarks>
 #if FRAME_VIDEO_BURST
     [Unity.Burst.BurstCompile]
@@ -52,10 +51,8 @@ namespace Brian.FrameVideo
             return FrameVideoBoludinKernels.EncodeWords(words, storedCount, kindCount, codes, destination, cursor, positionWords, positionValues, positionMask);
         }
 
-        /// <summary>
-        /// Sets <paramref name="isBurst"/> to 1 when this call ran as Burst-compiled code, and to 0 when it ran as managed code,
-        /// so a test can check that Burst takes Boludin's calls.
-        /// </summary>
+        /// <summary>Sets <paramref name="isBurst"/> to 1 in Burst-compiled code, and to 0 in managed code.</summary>
+        /// <remarks>It is there to test that Burst takes Boludin's calls.</remarks>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstCompile(CompileSynchronously = true)]
 #endif
@@ -65,7 +62,7 @@ namespace Brian.FrameVideo
             MarkManaged(ref isBurst);
         }
 
-        /// <summary>Clears the flag. Burst removes calls to a <c>[BurstDiscard]</c> method, so only managed code runs it.</summary>
+        /// <summary>Clears the flag in managed code only, because Burst removes calls to a <c>[BurstDiscard]</c> method.</summary>
 #if FRAME_VIDEO_BURST
         [Unity.Burst.BurstDiscard]
 #endif
