@@ -7,10 +7,10 @@ using UnityEngine.Rendering;
 namespace Brian.FrameVideo
 {
     /// <summary>
-    /// Shows a frame by uploading only its stored blocks and their runs, and placing them on the GPU.
-    /// Each surface on this path owns one, and disposes it when it releases its frame.
+    /// Shows a frame by uploading only its stored blocks and runs, and placing them on the GPU.
     /// </summary>
     /// <remarks>
+    /// Each surface on this path owns one, and disposes it when it releases its frame.
     /// A compute shader writes every block of a block target, one texel per 4x4 block, with as many bytes per texel as a compressed block has:
     /// R32G32_UInt for an 8-byte block, R32G32B32A32_UInt for a 16-byte one.
     /// <see cref="Graphics.CopyTexture(Texture, int, int, Texture, int, int)"/> then copies the target's bits into the compressed texture as they are.
@@ -48,10 +48,10 @@ namespace Brian.FrameVideo
         static readonly int SourceBc7Id = Shader.PropertyToID("_SourceBc7");
         static readonly int ReadBackId = Shader.PropertyToID("_ReadBack");
 
-        /// <summary>
-        /// The self-test's result per texture format, once it has run. It is kept per format, not per block size,
-        /// because two formats of one block size (BC1 and ETC2 RGB) can differ in whether the GPU samples them and in how a copy into them behaves.
-        /// </summary>
+        /// <summary>The self-test's result per texture format, once it has run.</summary>
+        /// <remarks>
+        /// It is kept per format, not per block size, because BC1 and ETC2 RGB can differ in what the GPU samples and copies.
+        /// </remarks>
         static readonly Dictionary<int, bool> SelfTestPassed = new Dictionary<int, bool>();
 
         static ComputeShader ScatterShader;
@@ -68,12 +68,12 @@ namespace Brian.FrameVideo
         ComputeBuffer runBuffer;
         ComputeBuffer blockBuffer;
 
-        /// <summary>
-        /// Returns true when frames of <paramref name="textureFormat"/> can take the GPU path on this device.
-        /// That needs a 4x4 block with a known self-test block, compute shaders, a proven graphics API, a writable target format,
-        /// a texture format that the GPU samples, the compute shader, and a passed self-test.
+        /// <summary>Returns true when frames of <paramref name="textureFormat"/> can take the GPU path on this device.</summary>
+        /// <remarks>
         /// Runs the self-test the first time it is asked about a format, so call it from the main thread.
-        /// </summary>
+        /// The path needs a 4x4 block with a known self-test block, compute shaders, a proven graphics API, a writable target format,
+        /// a texture format that the GPU samples, the compute shader, and a passed self-test.
+        /// </remarks>
         public static bool IsSupported(TextureFormat textureFormat)
         {
             if (!isEnabled || !FrameVideoBlockFormat.TryOf((int)textureFormat, out FrameVideoBlockFormat format))
@@ -84,7 +84,7 @@ namespace Brian.FrameVideo
             if (SelfTestPassed.TryGetValue(format.textureFormat, out bool passed))
                 return passed;
 
-            // Take only 4x4 formats with a known block, because the target has one texel per 4x4 block.
+            // Only 4x4 formats, as the target has one texel per 4x4 block.
             bool isFourByFour = format.blockWidth == FrameVideoBlockMap.BlockPixels && format.blockHeight == FrameVideoBlockMap.BlockPixels;
 
             bool canTry = isFourByFour
@@ -107,27 +107,25 @@ namespace Brian.FrameVideo
             SelfTestPassed.Clear();
         }
 
-        /// <summary>
-        /// Shows <paramref name="frame"/> in <paramref name="texture"/>.
-        /// Uploads its runs and stored blocks, places them, and copies the result into the texture.
-        /// The texture must have the stream's size and format, and must not be readable,
-        /// because a readable texture keeps a CPU copy that this doesn't update.
-        /// </summary>
+        /// <summary>Shows <paramref name="frame"/> in <paramref name="texture"/> through the GPU.</summary>
+        /// <remarks>
+        /// The texture must have the stream's size and format. It must not be readable, because this doesn't update a readable texture's CPU copy.
+        /// </remarks>
         public void Upload(FrameVideoStoredFrame frame, FrameVideoStreamHeader header, Texture2D texture)
         {
             int blockSize = header.blockSize;
             int blocksWide = header.width / FrameVideoBlockMap.BlockPixels;
             int blocksHigh = header.height / FrameVideoBlockMap.BlockPixels;
 
-            // Both buffers need at least one element, even for a frame with no stored block.
+            // Both buffers need at least one element.
             EnsureCapacity(ref runBuffer, Math.Max(1, frame.runCount * FrameVideoBlockMap.IntsPerRun), sizeof(int), ComputeBufferType.Structured);
             EnsureCapacity(ref blockBuffer, Math.Max(1, frame.storedLength / sizeof(int)), sizeof(int), ComputeBufferType.Raw);
 
-            // Skip an empty frame, because its run array may be missing, and SetData rejects that even for 0 elements.
+            // SetData rejects a missing run array, even for 0 elements.
             if (frame.runCount > 0)
                 runBuffer.SetData(frame.runs, 0, 0, frame.runCount * FrameVideoBlockMap.IntsPerRun);
 
-            // The indices count bytes, because the stored blocks may start at any byte after the block map.
+            // The indices count bytes, as the stored blocks may start at any byte.
             if (frame.storedLength > 0)
                 blockBuffer.SetData(frame.data, frame.storedStart, 0, frame.storedLength);
 
@@ -155,7 +153,7 @@ namespace Brian.FrameVideo
             }
             finally
             {
-                // The commands run in order, so the pool can hand the target to the next surface at once.
+                // The commands run in order, so the target can return now.
                 RenderTexture.ReleaseTemporary(target);
             }
         }
@@ -171,7 +169,7 @@ namespace Brian.FrameVideo
             ScatterShader.SetTexture(kernel, blockSize == Bc1BlockSize ? TargetBc1Id : TargetBc7Id, target);
             ScatterShader.Dispatch(kernel, (blocksWide + ThreadGroupSize - 1) / ThreadGroupSize, (blocksHigh + ThreadGroupSize - 1) / ThreadGroupSize, 1);
 
-            // Use the element overload, because the plain one rejects a target 4 times smaller than the texture.
+            // The plain overload rejects a target 4 times smaller than the texture.
             Graphics.CopyTexture(target, 0, 0, texture, 0, 0);
         }
 
@@ -223,11 +221,10 @@ namespace Brian.FrameVideo
             buffer = new ComputeBuffer(grown, stride, type);
         }
 
-        /// <summary>
-        /// Reads a compressed texture's blocks back from the GPU, in the block order that <see cref="Texture2D.LoadRawTextureData(byte[])"/> takes.
-        /// Waits for the GPU, so use it for tests and checks only, and only where <see cref="IsSupported"/> is true for the texture's format.
-        /// </summary>
+        /// <summary>Reads a compressed texture's blocks back from the GPU, for tests and checks only.</summary>
         /// <remarks>
+        /// Returns them in the block order that <see cref="Texture2D.LoadRawTextureData(byte[])"/> takes, and waits for the GPU.
+        /// Call it only where <see cref="IsSupported"/> is true for the texture's format.
         /// It copies the texture into a block target and reads that with a compute kernel,
         /// because AsyncGPUReadback can't read integer formats on every API.
         /// </remarks>
@@ -269,11 +266,9 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Returns true when the GPU decodes the right colors from a 2x2-block frame that this places and copies into a compressed texture.
-        /// The left two blocks are stored and the right two are empty. Catches an API that drops or garbles the copy.
-        /// </summary>
+        /// <summary>Returns true when the GPU decodes the right colors from a 2x2-block frame that this places.</summary>
         /// <remarks>
+        /// The left two blocks are stored and the right two are empty, which catches an API that drops or garbles the copy into a compressed texture.
         /// It checks decoded colors, which is what a surface shows, rather than bytes, which would need a copy back out of the texture too.
         /// The stored blocks decode to the format's known color from <see cref="TryKnownBlock"/>, and the empty blocks to black,
         /// opaque or transparent as the format's empty block is.
@@ -295,7 +290,7 @@ namespace Brian.FrameVideo
                 emptyBlock = format.EmptyBlock(),
             };
 
-            // A 3-byte block map in front puts the stored blocks at an odd offset, as a real frame's map does.
+            // A 3-byte map puts the stored blocks at an odd offset.
             const int StoredStart = 3;
             byte[] data = new byte[StoredStart + 2 * blockSize];
             Buffer.BlockCopy(solidBlock, 0, data, StoredStart, blockSize);
@@ -321,7 +316,7 @@ namespace Brian.FrameVideo
 
             try
             {
-                // Use sRGB like a surface's frame texture, as the tolerance covers the small shift of near red.
+                // sRGB like a surface, as the tolerance covers near red.
                 texture = new Texture2D(pixels, pixels, textureFormat, false, false);
                 texture.hideFlags = HideFlags.HideAndDontSave;
                 texture.Apply(false, true);
@@ -370,8 +365,8 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Finds the self-test's block for <paramref name="format"/>, one that decodes to <paramref name="decoded"/> in every pixel.
-        /// Returns false for a format without a known block, which then never takes the GPU path.
+        /// Finds the self-test's block for <paramref name="format"/>, which decodes to <paramref name="decoded"/> in every pixel.
+        /// Returns false for a format without one.
         /// </summary>
         internal static bool TryKnownBlock(FrameVideoBlockFormat format, out byte[] block, out Color32 decoded)
         {
@@ -385,7 +380,7 @@ namespace Brian.FrameVideo
 
             if (format.Equals(FrameVideoBlockFormat.Bc7))
             {
-                // Mode 6, with every endpoint channel and both p-bits at 1 and every index 0, is opaque white.
+                // Mode 6 with every endpoint bit and p-bit at 1 is opaque white.
                 block = new byte[FrameVideoBlockFormat.Bc7.blockBytes];
                 block[0] = 0xC0;
                 for (int i = 1; i < 8; i++)
@@ -407,7 +402,7 @@ namespace Brian.FrameVideo
 
             if (format.Equals(FrameVideoBlockFormat.Etc2Rgba))
             {
-                // EAC base 255, multiplier 1 and table 0 give 255 - 3 = 252 at index 0.
+                // EAC base 255 and table 0 give 255 - 3 = 252.
                 block = new byte[16];
                 block[0] = 0xFF;
                 block[1] = 0x10;
@@ -418,7 +413,7 @@ namespace Brian.FrameVideo
 
             if (format.textureFormat == FrameVideoStreamFormat.Astc4x4TextureFormat)
             {
-                // An opaque red void-extent block, the same for ASTC with or without alpha.
+                // Opaque red, for ASTC with or without alpha.
                 block = FrameVideoBlockFormat.AstcVoidExtent(ushort.MaxValue, 0, 0, ushort.MaxValue);
                 decoded = new Color32(255, 0, 0, 255);
                 return true;

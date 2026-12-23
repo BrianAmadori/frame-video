@@ -27,10 +27,11 @@ namespace Brian.FrameVideo
         /// <summary>The size of a compressed block, in bytes.</summary>
         public readonly int blockBytes;
 
-        /// <summary>
-        /// True when the format keeps alpha. A block is then empty when all its pixels have an alpha of 0, and the bake keeps the source's alpha.
-        /// False for an opaque format. A block is then empty when all its pixels are at or below the black threshold, and the bake makes them opaque.
-        /// </summary>
+        /// <summary>True when the format keeps alpha, false for an opaque format.</summary>
+        /// <remarks>
+        /// With alpha, a block is empty when all its pixels have an alpha of 0, and the bake keeps the source's alpha.
+        /// In an opaque format, a block is empty when all its pixels are at or below the black threshold, and the bake makes them opaque.
+        /// </remarks>
         public readonly bool hasAlpha;
 
         /// <summary>True when the format stores light above 1, as BC6H does. It is false for every format so far.</summary>
@@ -70,11 +71,11 @@ namespace Brian.FrameVideo
             this.supportsBc1Rdo = supportsBc1Rdo;
         }
 
-        /// <summary>
-        /// Returns an ASTC format with 16 bytes per block of <paramref name="size"/> by <paramref name="size"/> pixels, with or without alpha.
-        /// The opaque and the alpha format share one texture format, so they are equal.
+        /// <summary>Returns an ASTC format of <paramref name="size"/> by <paramref name="size"/> blocks, with or without alpha.</summary>
+        /// <remarks>
+        /// Every ASTC block takes 16 bytes. The opaque and the alpha format share one texture format, so they are equal.
         /// Only <see cref="hasAlpha"/> and <see cref="EmptyBlock"/> differ.
-        /// </summary>
+        /// </remarks>
         /// <param name="size">
         /// The side of the footprint in pixels, 4, 5, 6 or 8. Any other size throws <see cref="ArgumentOutOfRangeException"/>.
         /// </param>
@@ -132,18 +133,18 @@ namespace Brian.FrameVideo
             return false;
         }
 
-        /// <summary>
-        /// Returns the compressed block that fills a frame's empty blocks: opaque black in an opaque format, transparent black in a format with alpha.
-        /// The bake writes this constant instead of compressing an empty block, so the empty block is the same whatever the compressor.
+        /// <summary>Returns the block that fills a frame's empty blocks: opaque black, or transparent black with alpha.</summary>
+        /// <remarks>
+        /// The bake writes this constant instead of compressing an empty block, so every compressor gives the same one.
         /// Throws <see cref="InvalidOperationException"/> for a format without one.
-        /// </summary>
+        /// </remarks>
         public byte[] EmptyBlock()
         {
             // Both BC1 endpoints and every index at 0 decode to opaque black.
             if (textureFormat == Bc1.textureFormat)
                 return new byte[8];
 
-            // BC7 mode 6 (a 1 after six 0 bits), with every endpoint, p-bit and index at 0, decodes to (0, 0, 0, 0).
+            // BC7 mode 6 (0x40) with every other bit 0 is transparent black.
             if (textureFormat == Bc7.textureFormat)
             {
                 byte[] block = new byte[16];
@@ -157,15 +158,15 @@ namespace Brian.FrameVideo
             // The EAC alpha block comes first, then the ETC2 color block.
             if (textureFormat == Etc2Rgba.textureFormat)
             {
-                // Alpha base 0 with every 3-bit index at 0 gives 0 + (-3), clamped to 0.
+                // Alpha base 0 plus -3 at index 0 clamps to 0.
                 byte[] block = new byte[16];
-                // Multiplier 1 and table 0, because decoders may treat a multiplier of 0 differently.
+                // Multiplier 1, as decoders may treat 0 differently.
                 block[1] = 0x10;
                 Buffer.BlockCopy(Etc2Black(), 0, block, 8, 8);
                 return block;
             }
 
-            // Use one void-extent block for every footprint, because its layout doesn't depend on the block's size.
+            // One void-extent block fits every footprint.
             if (IsAstc)
                 return AstcVoidExtent(0, 0, 0, hasAlpha ? (ushort)0 : ushort.MaxValue);
 

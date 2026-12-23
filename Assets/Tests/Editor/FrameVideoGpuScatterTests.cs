@@ -10,10 +10,10 @@ using Random = System.Random;
 
 namespace Brian.FrameVideo.Tests
 {
-    /// <summary>
-    /// Checks the GPU path against <see cref="FrameVideoBlockMap.Expand"/>, which the CPU path uploads.
+    /// <summary>Checks the GPU path against <see cref="FrameVideoBlockMap.Expand"/>, which the CPU path uploads.</summary>
+    /// <remarks>
     /// Tests that need the GPU path are ignored on a device that can't take it, such as a -nographics run.
-    /// </summary>
+    /// </remarks>
     public class FrameVideoGpuScatterTests
     {
         string folder;
@@ -49,7 +49,7 @@ namespace Brian.FrameVideo.Tests
         {
             IgnoreUnlessSupported(format);
 
-            // A dense, a sparse and an empty frame of 16x8 blocks, so a stored block must not survive into the next frame.
+            // Dense, sparse, then empty, so a stale block would fail the test.
             const int BlocksWide = 16;
             const int BlocksHigh = 8;
             int blockSize = BlockFormatOf(format).blockBytes;
@@ -109,7 +109,7 @@ namespace Brian.FrameVideo.Tests
                     CollectionAssert.AreEqual(expanded, shown, $"frame {frame}");
                 }
 
-                // Frame 0 after the last frame is a seek back, so every block of the last frame must go.
+                // A seek back from the last frame must clear all its blocks.
                 surface.Show(video, 0.5f / video.framesPerSecond);
                 int firstSize = TestFrameVideos.ReadUnpackedFrame(stream, header, 0, out byte[] firstData);
                 byte[] firstExpanded = new byte[header.expandedFrameSize];
@@ -136,7 +136,7 @@ namespace Brian.FrameVideo.Tests
                     Assert.IsTrue(fileHeader.hasMotion, "the video was baked with motion");
                     Assert.Greater(fileHeader.frameCount, 2);
 
-                    // Forward play swaps the next texture in, then a seek back to frame 0 uploads both again.
+                    // Forward play swaps the next texture in, then frame 0 uploads both again.
                     List<int> frames = new List<int>();
                     for (int frame = 0; frame < fileHeader.frameCount; frame++)
                     {
@@ -166,7 +166,7 @@ namespace Brian.FrameVideo.Tests
                             continue;
                         }
 
-                        // The next frame uploads right after the current one, through the same buffers, with no readback between them.
+                        // The next frame uploads right after the current one, with no readback between.
 
                         for (int attempt = 0; attempt < 200 && !textures.canBlend; attempt++)
                         {
@@ -219,7 +219,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(FrameVideoLosslessPass.None)]
         public void TakeStored_RunsPlacedOnTheCpu_MatchTake(FrameVideoLosslessPass pass)
         {
-            // Needs no GPU, because it checks that both layouts give the same frame after each lossless pass is undone.
+            // Needs no GPU, as it only compares the two layouts' frames after unpacking.
             FrameVideo video = Track(BakeSparse("Layouts", 5, pass));
 
             using (FrameVideoReader expandedReader = new FrameVideoReader())
@@ -292,7 +292,7 @@ namespace Brian.FrameVideo.Tests
         [TestCase(TextureFormat.BC7, TextureFormat.ASTC_4x4)]
         public void IsSupported_AfterAFormatOfTheSameBlockSizePasses_StillTestsItsOwnFormat(TextureFormat passing, TextureFormat unsampled)
         {
-            // A result kept per block size would let BC1's pass stand for ETC2 RGB, which this GPU can't sample.
+            // Kept per block size, the result for BC1 would also cover ETC2 RGB.
             FrameVideoGpuScatter.ForgetSelfTests();
             IgnoreUnlessSupported(passing);
             if (SystemInfo.IsFormatSupported(GraphicsFormatUtility.GetGraphicsFormat(unsampled, true), FormatUsage.Sample))
@@ -320,8 +320,8 @@ namespace Brian.FrameVideo.Tests
         }
 
         /// <summary>
-        /// Bakes opaque 64x32 frames, black except for a square that moves and grows, so each frame stores a few different blocks.
-        /// Uses <paramref name="pass"/> as the lossless pass, and checks that the stream got it.
+        /// Bakes black 64x32 frames with a square that moves and grows, so each frame stores a few different blocks.
+        /// Checks that the stream got <paramref name="pass"/>.
         /// </summary>
         FrameVideo BakeSparse(string name, int frameCount, FrameVideoLosslessPass pass = FrameVideoLosslessPass.Auto, bool withMotion = false)
         {

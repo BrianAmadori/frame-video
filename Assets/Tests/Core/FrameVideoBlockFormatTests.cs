@@ -105,7 +105,7 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void TryOf_Astc4x4_IsTheEntryWithAlpha()
         {
-            // The alpha entry stands for both, because the texture format doesn't say whether the video has alpha.
+            // The alpha entry stands for both, as the texture format can't tell them apart.
             Assert.IsTrue(FrameVideoBlockFormat.TryOf(48, out FrameVideoBlockFormat format));
 
             Assert.AreEqual(FrameVideoBlockFormat.Astc(4, true), format);
@@ -156,14 +156,14 @@ namespace Brian.FrameVideo.Tests
         [Test]
         public void EmptyBlock_Etc2Rgb_IsIndividualModeMinusEight()
         {
-            // Base colors 0, table 0, and index 11 in every pixel, which is -8, clamped to 0.
+            // Index 11 of table 0 is -8, so every pixel clamps to 0.
             CollectionAssert.AreEqual(new byte[] { 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF }, FrameVideoBlockFormat.Etc2Rgb.EmptyBlock());
         }
 
         [Test]
         public void EmptyBlock_Etc2Rgba_IsZeroAlphaThenBlack()
         {
-            // EAC index 0 of table 0 is -3, clamped to 0, then ETC2 RGB black.
+            // Alpha -3 clamps to 0, then ETC2 RGB black.
             byte[] expected = { 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
 
             CollectionAssert.AreEqual(expected, FrameVideoBlockFormat.Etc2Rgba.EmptyBlock());

@@ -58,10 +58,10 @@ namespace Brian.FrameVideo
         /// <summary>A <see cref="FrameVideoStreamHeader.compression"/> value: a frame is one LZ4 block, or stored unpacked when packing didn't make it smaller.</summary>
         public const int CompressionLz4 = 1;
 
-        /// <summary>
-        /// A <see cref="FrameVideoStreamHeader.compression"/> value, from version 3: a frame is one <see cref="FrameVideoBoludin"/> frame,
-        /// or stored unpacked when packing didn't make it smaller. For 8-byte and 16-byte blocks.
-        /// </summary>
+        /// <summary>A <see cref="FrameVideoStreamHeader.compression"/> value from version 3: a frame is one <see cref="FrameVideoBoludin"/> frame.</summary>
+        /// <remarks>
+        /// A frame is stored unpacked when packing didn't make it smaller. It works for 8-byte and 16-byte blocks.
+        /// </remarks>
         public const int CompressionBoludin = 2;
 
         /// <summary>The extension of a stream file.</summary>
@@ -83,10 +83,10 @@ namespace Brian.FrameVideo
         public const int Astc4x4TextureFormat = 48;
 
 
-        /// <summary>
-        /// Reads the header and the frame table from the start of <paramref name="stream"/>.
+        /// <summary>Reads the header and the frame table from the start of <paramref name="stream"/>.</summary>
+        /// <remarks>
         /// Throws <see cref="InvalidDataException"/> when the file isn't a stream that this code reads, or is damaged.
-        /// </summary>
+        /// </remarks>
         public static FrameVideoStreamHeader ReadHeader(Stream stream)
         {
             stream.Position = 0;
@@ -238,11 +238,13 @@ namespace Brian.FrameVideo
         }
 
         /// <summary>
-        /// Reads the field of motion pair <paramref name="pair"/> into <paramref name="field"/>, unpacked, and returns true.
-        /// Returns false and clears <paramref name="field"/> when the pair's field is empty, which means every block crossfades.
-        /// Pair k runs from frame k to frame k + 1. Reads through <paramref name="stream"/>, like <see cref="ReadFrame"/>.
-        /// Throws <see cref="InvalidDataException"/> when the field is damaged.
+        /// Reads and unpacks the field of motion pair <paramref name="pair"/> into <paramref name="field"/>.
+        /// Returns false, with <paramref name="field"/> cleared, when the field is empty.
         /// </summary>
+        /// <remarks>
+        /// An empty field means every block crossfades. Pair k runs from frame k to frame k + 1.
+        /// Reads through <paramref name="stream"/> like <see cref="ReadFrame"/>, and throws <see cref="InvalidDataException"/> when the field is damaged.
+        /// </remarks>
         /// <param name="stream">The open stream file.</param>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for that file.</param>
         /// <param name="pair">The pair to read, below <see cref="FrameVideoStreamHeader.motionPairCount"/>.</param>
@@ -298,13 +300,13 @@ namespace Brian.FrameVideo
         /// <summary>Reads a Boludin stream's word tables, which must fit the <paramref name="remaining"/> bytes of the file.</summary>
         static FrameVideoBoludinTables ReadBoludinTables(BinaryReader reader, long remaining, int blockSize)
         {
-            // Reject any other value of this reserved field, because only a newer or damaged writer sets it.
+            // Only a newer or damaged writer sets this reserved field.
             int flags = reader.ReadInt32();
             remaining -= sizeof(int);
             if (flags != 0)
                 throw new InvalidDataException($"The stream's word tables set flags {flags}, which this code doesn't read. Reimport the video file.");
 
-            // The texture format check leaves 8 or 16 bytes, so a block has 2 or 4 word kinds.
+            // 8 or 16 bytes per block give 2 or 4 word kinds.
             uint[][] words = new uint[blockSize >> 2][];
             for (int kind = 0; kind < words.Length; kind++)
             {
@@ -350,10 +352,10 @@ namespace Brian.FrameVideo
             return FrameVideoBlockFormat.TryOf(textureFormat, out FrameVideoBlockFormat format) ? format.blockBytes : 0;
         }
 
-        /// <summary>
-        /// Reads one frame's data as the file stores it into <paramref name="destination"/> and returns its size.
+        /// <summary>Reads one frame's data, as the file stores it, into <paramref name="destination"/> and returns its size.</summary>
+        /// <remarks>
         /// Pass the result to <see cref="UnpackFrame"/>, then to <see cref="FrameVideoBlockMap.Expand"/> to rebuild the full frame.
-        /// </summary>
+        /// </remarks>
         /// <param name="stream">The open stream file.</param>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for that file.</param>
         /// <param name="frame">The index of the frame to read.</param>
@@ -383,11 +385,11 @@ namespace Brian.FrameVideo
             return size;
         }
 
-        /// <summary>
-        /// Unpacks frame <paramref name="frame"/>'s stored data, as <see cref="ReadFrame"/> returned it, into <paramref name="frameData"/>,
-        /// and returns the frame's size, which is its block map plus its stored blocks. A frame that the file stores unpacked is copied as it is.
-        /// Throws <see cref="InvalidDataException"/> when the packed data is damaged.
-        /// </summary>
+        /// <summary>Unpacks frame <paramref name="frame"/>'s stored data into <paramref name="frameData"/> and returns the frame's size.</summary>
+        /// <remarks>
+        /// The stored data is what <see cref="ReadFrame"/> returned, and the size is the block map plus the stored blocks.
+        /// A frame that the file stores unpacked is copied as it is. Throws <see cref="InvalidDataException"/> when the packed data is damaged.
+        /// </remarks>
         /// <param name="header">The header <see cref="ReadHeader"/> returned for the file.</param>
         /// <param name="frame">The index of the frame.</param>
         /// <param name="packed">The frame's stored data, in a buffer of <see cref="FrameVideoStreamHeader.packedBufferSize"/> bytes.</param>
@@ -403,10 +405,12 @@ namespace Brian.FrameVideo
 
         /// <summary>
         /// Unpacks a frame like <see cref="UnpackFrame(FrameVideoStreamHeader, int, byte[], int, byte[])"/>, through <paramref name="decoder"/>.
-        /// The checks of every compression run here, so they are the same for every decoder.
-        /// When <paramref name="packed"/> is <paramref name="frameData"/> itself, as when a reader of an uncompressed stream reads a frame,
-        /// a frame that the file stores unpacked is already in place.
         /// </summary>
+        /// <remarks>
+        /// Every compression's checks run here, so they are the same for every decoder.
+        /// When <paramref name="packed"/> is <paramref name="frameData"/> itself, as for a stream without compression,
+        /// a frame that the file stores unpacked is already in place.
+        /// </remarks>
         public static unsafe int UnpackFrame(FrameVideoStreamHeader header, int frame, byte[] packed, int packedSize, byte[] frameData, FrameVideoFrameDecoder decoder)
         {
             int frameSize = header.frameSizes[frame];
@@ -480,10 +484,11 @@ namespace Brian.FrameVideo
         /// <summary>The bytes of one motion table entry: a 64-bit offset and a 32-bit size.</summary>
         const int MotionEntrySize = sizeof(long) + sizeof(int);
 
-        /// <summary>
-        /// Writes everything before the frame table: the fixed fields, the empty block, the word tables of a Boludin stream and, from version 5,
-        /// the motion fields. <see cref="HeaderSize"/> measures what this writes, so the two can't disagree.
-        /// </summary>
+        /// <summary>Writes everything before the frame table.</summary>
+        /// <remarks>
+        /// That is the fixed fields, the empty block, a Boludin stream's word tables and, from version 5, the motion fields.
+        /// <see cref="HeaderSize"/> measures what this writes, so the two can't disagree.
+        /// </remarks>
         /// <param name="includesWords">
         /// False to leave out a Boludin stream's words (up to 65,792 per word kind) while measuring. <see cref="FrameVideoBoludinTables.storedSize"/>
         /// counts them instead, and a layout test checks every header shape that the writer writes against it.
@@ -532,13 +537,13 @@ namespace Brian.FrameVideo
             }
         }
 
-        /// <summary>
-        /// Returns the size in bytes of the header and the frame table for <paramref name="header"/>, in its format version.
-        /// From version 2 it is what <see cref="WriteHeader"/> writes, measured rather than worked out, so a field added there is counted here.
-        /// </summary>
+        /// <summary>Returns the size in bytes of the header and the frame table, in the header's format version.</summary>
+        /// <remarks>
+        /// From version 2, it measures what <see cref="WriteHeader"/> writes instead of working it out, so a new field there is counted here.
+        /// </remarks>
         internal static long HeaderSize(FrameVideoStreamHeader header)
         {
-            // Version 1, which this code reads but no longer writes, has no compression field and 12-byte table entries.
+            // Version 1 has no compression field and 12-byte table entries.
             if (header.version < 2)
                 return 10 * sizeof(int) + header.blockSize + (long)header.frameCount * (sizeof(long) + sizeof(int));
 
@@ -551,7 +556,7 @@ namespace Brian.FrameVideo
                 fieldsSize = counter.Length;
             }
 
-            // Use the tables' own count, because a write per word would cost main thread time whenever a reader opens a stream.
+            // Count the words without writing them, which would slow every stream open.
             long wordsSize = header.compression == CompressionBoludin ? header.boludinTables.storedSize : 0;
             return fieldsSize + wordsSize + (long)header.frameCount * FrameEntrySize + (long)header.motionPairCount * MotionEntrySize;
         }
